@@ -1,0 +1,157 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Twin Demo</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700&family=Archivo+Black&display=swap">
+<style>
+/* Two flat colour lanes side by side. Score sits on the divider. One thumb drag moves both orbs in mirror. */
+:root {
+  --bg: #F2F4F7;
+  --laneA: #FFE9A6;
+  --laneB: #CADBFF;
+  --ink: #1B1F2A;
+  --muted: #5F6676;
+  --orbA: #FF5A2E;
+  --orbB: #2740FF;
+  --bar: #1B1F2A;
+  --card: #FFFFFF;
+  --display: "Archivo Black", Impact, sans-serif;
+  --body: "Archivo", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0F1218; --laneA: #3B3213; --laneB: #16264A; --ink: #F1F3F8; --muted: #9AA2B3;
+    --orbA: #FF7A52; --orbB: #6C85FF; --bar: #E9ECF4; --card: #1C212B; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0F1218; --laneA: #3B3213; --laneB: #16264A; --ink: #F1F3F8; --muted: #9AA2B3;
+  --orbA: #FF7A52; --orbB: #6C85FF; --bar: #E9ECF4; --card: #1C212B; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { background: var(--bg); }
+body { color: var(--ink); font-family: var(--body); font-weight: 500; padding-inline: 16px; padding-block: 16px 28px; -webkit-tap-highlight-color: transparent; }
+.app { max-width: 440px; margin-inline: auto; display: flex; flex-direction: column; gap: 14px; }
+.head { display: flex; justify-content: space-between; align-items: baseline; }
+h1 { margin: 0; font-family: var(--display); font-size: 1.7rem; letter-spacing: 0.02em; text-transform: uppercase; }
+.tag { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.field { position: relative; border-radius: 20px; overflow: hidden; }
+canvas { display: block; width: 100%; aspect-ratio: 100 / 150; touch-action: none; cursor: ew-resize; }
+.score { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); text-align: center; pointer-events: none; font-family: var(--display); font-size: 3.4rem; line-height: 1; color: var(--ink); font-variant-numeric: tabular-nums; }
+.score small { display: block; font-family: var(--body); font-weight: 700; font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
+.overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 70%, transparent); padding: 20px; }
+.overlay[hidden] { display: none !important; }
+.card { background: var(--card); border-radius: 20px; padding: 22px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 290px; box-shadow: 0 6px 0 var(--ink); border: 3px solid var(--ink); }
+.card h2 { margin: 0; font-family: var(--display); font-size: 1.7rem; text-transform: uppercase; }
+.card p { margin: 0; color: var(--muted); font-size: 0.95rem; line-height: 1.45; }
+.pair { display: flex; gap: 8px; align-items: center; }
+.o { width: 22px; height: 22px; border-radius: 50%; }
+.arr { font-family: var(--display); font-size: 1.2rem; }
+.cta { margin-top: 6px; min-height: 52px; padding-inline: 34px; border-radius: 14px; border: 3px solid var(--ink); background: var(--orbA); color: #fff; font-family: var(--display); font-size: 1.05rem; text-transform: uppercase; letter-spacing: 0.03em; cursor: pointer; box-shadow: 0 4px 0 var(--ink); }
+.cta:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
+.cta:focus-visible { outline: 3px solid var(--orbB); outline-offset: 3px; }
+.big { font-family: var(--display); font-size: 3rem; line-height: 1; }
+.fine { margin: 0; text-align: center; font-size: 0.8rem; color: var(--muted); text-wrap: balance; }
+</style>
+
+<div class="app">
+  <div class="head"><h1>Twin</h1><span class="tag">Playable demo</span></div>
+  <div class="field">
+    <canvas id="c" role="img" aria-label="Twin game. Drag left and right. The two orbs move in opposite directions. Pass through the gaps in both lanes."></canvas>
+    <div class="score"><span id="score">0</span><small>Best <span id="best">0</span></small></div>
+    <div class="overlay" id="start">
+      <div class="card">
+        <h2>Twin</h2>
+        <div class="pair"><span class="o" style="background:var(--orbA)"></span><span class="arr">&harr;</span><span class="o" style="background:var(--orbB)"></span></div>
+        <p>One finger moves both orbs, in opposite directions. Slip each one through the gaps.</p>
+        <button class="cta" id="go">Start</button>
+      </div>
+    </div>
+    <div class="overlay" id="over" hidden>
+      <div class="card">
+        <h2>Crossed</h2>
+        <div class="big" id="final">0</div>
+        <p id="msg"></p>
+        <button class="cta" id="again">Again</button>
+      </div>
+    </div>
+  </div>
+  <p class="fine">Drag anywhere on the board. When you line one orb up with its gap, the other drifts the opposite way. No ads or sound in this demo.</p>
+</div>
+
+<script>
+(function () {
+  var W = 100, H = 150, OY = 120, R = 3.4, LANE = 50, TH = 5;
+  var cv = document.getElementById("c"), ctx = cv.getContext("2d"), el = function (i) { return document.getElementById(i); };
+  var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var best = 0; try { best = +localStorage.getItem("twin-best") || 0; } catch (e) {} el("best").textContent = best;
+  var M;
+  function reset() { M = { state: "ready", t: 0, u: 0.5, uT: 0.5, rows: [], score: 0, next: 0.4, lane: 0, trail: [], flash: 0 }; el("score").textContent = 0; }
+  reset();
+  function gapW() { return Math.max(15, 22 - 0.12 * M.score); }
+  function speed() { return Math.min(112, 56 + 1.1 * M.score); }
+  function spawn() {
+    var gw = gapW(), g = gw / 2 + 4 + Math.random() * (LANE - gw - 8);
+    M.rows.push({ lane: M.lane, y: -TH, g: g, gw: gw, passed: false }); M.lane = 1 - M.lane;
+  }
+  function ax() { return 4 + (LANE - 8) * M.u; }
+  function bx() { return LANE + 4 + (LANE - 8) * (1 - M.u); }
+  function end() {
+    M.state = "over"; if (M.score > best) { best = M.score; try { localStorage.setItem("twin-best", best); } catch (e) {} }
+    el("best").textContent = best; el("final").textContent = M.score; el("msg").textContent = M.score >= best && M.score > 0 ? "New best." : "Best is " + best + ".";
+    el("over").hidden = false;
+  }
+  function step(dt) {
+    M.t += dt; var k = reduce ? 1 : 1 - Math.exp(-dt / 0.035); M.u += (M.uT - M.u) * k;
+    if (M.t >= M.next) { spawn(); M.next = M.t + Math.max(0.46, 0.74 - 0.008 * M.score); }
+    var v = speed();
+    M.rows.forEach(function (r) {
+      r.y += v * dt;
+      var ox = r.lane === 0 ? ax() : bx() - LANE; // x inside lane coordinates
+      if (!r.passed && r.y + TH >= OY - R && r.y <= OY + R) {
+        if (Math.abs(ox - r.g) > r.gw / 2 - R * 0.35) { M.flash = M.t; if (M.state === "play") end(); }
+      }
+      if (!r.passed && r.y > OY + R) { r.passed = true; M.score++; el("score").textContent = M.score; }
+    });
+    M.rows = M.rows.filter(function (r) { return r.y < H + 10; });
+    M.trail.push({ a: ax(), b: bx(), t: M.t }); while (M.trail.length && M.trail[0].t < M.t - 0.18) M.trail.shift();
+  }
+  function pos(e) { var r = cv.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); }
+  var drag = false;
+  cv.addEventListener("pointerdown", function (e) { drag = true; M.uT = pos(e); try { cv.setPointerCapture(e.pointerId); } catch (x) {} });
+  cv.addEventListener("pointermove", function (e) { if (drag || e.pointerType === "mouse") M.uT = pos(e); });
+  cv.addEventListener("pointerup", function () { drag = false; }); cv.addEventListener("pointercancel", function () { drag = false; });
+  window.addEventListener("keydown", function (e) { if (e.key === "ArrowLeft") M.uT = Math.max(0, M.uT - 0.12); if (e.key === "ArrowRight") M.uT = Math.min(1, M.uT + 0.12); });
+  function begin() { reset(); M.state = "play"; el("start").hidden = true; el("over").hidden = true; }
+  el("go").addEventListener("click", begin); el("again").addEventListener("click", begin);
+
+  var dpr = 1, cw = 0;
+  function resize() { dpr = Math.min(window.devicePixelRatio || 1, 3); cw = cv.clientWidth; cv.width = Math.round(cw * dpr); cv.height = Math.round(cw * 1.5 * dpr); }
+  new ResizeObserver(resize).observe(cv); resize();
+  function css(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (M.state === "play") step(dt);
+    if (window.__ttap) window.__ttap(M);
+    draw(now); requestAnimationFrame(frame);
+  }
+  function draw(now) {
+    var C = { a: css("--laneA"), b: css("--laneB"), bar: css("--bar"), oa: css("--orbA"), ob: css("--orbB"), bg: css("--bg") };
+    var k = cw / W; ctx.setTransform(dpr * k, 0, 0, dpr * k, 0, 0);
+    ctx.fillStyle = C.a; ctx.fillRect(0, 0, LANE, H); ctx.fillStyle = C.b; ctx.fillRect(LANE, 0, LANE, H);
+    ctx.fillStyle = C.bar; ctx.fillRect(LANE - 0.4, 0, 0.8, H);
+    ctx.globalAlpha = 0.18; ctx.fillStyle = C.bar; ctx.fillRect(0, OY + R + 2, W, 0.5); ctx.globalAlpha = 1;
+    M.rows.forEach(function (r) {
+      var x0 = r.lane * LANE; ctx.fillStyle = C.bar;
+      rr(x0 + 2, r.y, Math.max(0, r.g - r.gw / 2 - 2), TH, 1.6); ctx.fill();
+      rr(x0 + r.g + r.gw / 2, r.y, Math.max(0, LANE - 2 - (r.g + r.gw / 2)), TH, 1.6); ctx.fill();
+    });
+    M.trail.forEach(function (t, i) { var al = 0.25 * (i / M.trail.length); ctx.globalAlpha = al; ctx.fillStyle = C.oa; ctx.beginPath(); ctx.arc(t.a, OY, R, 0, 7); ctx.fill(); ctx.fillStyle = C.ob; ctx.beginPath(); ctx.arc(t.b, OY, R, 0, 7); ctx.fill(); }); ctx.globalAlpha = 1;
+    ctx.fillStyle = C.oa; ctx.beginPath(); ctx.arc(ax(), OY, R, 0, 7); ctx.fill();
+    ctx.fillStyle = C.ob; ctx.beginPath(); ctx.arc(bx(), OY, R, 0, 7); ctx.fill();
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+
+</body></html>

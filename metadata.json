@@ -1,0 +1,6 @@
+{
+  "name": "Twin",
+  "description": "One-thumb mirrored arcade game. Two worlds, one finger.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
