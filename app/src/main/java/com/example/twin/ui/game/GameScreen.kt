@@ -262,6 +262,16 @@ fun GameScreen(
                             }
                         }
                     },
+                    onRetrySeed = {
+                        if (!exitActionInFlight) {
+                            exitActionInFlight = true
+                            container.audioEngine.playUiTap()
+                            viewModel.maybeShowInterstitialBeforeExitOrRetry(activity) {
+                                exitActionInFlight = false
+                                viewModel.retrySameSeed()
+                            }
+                        }
+                    },
                     onMenu = {
                         if (!exitActionInFlight) {
                             exitActionInFlight = true

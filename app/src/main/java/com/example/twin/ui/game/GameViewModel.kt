@@ -93,6 +93,11 @@ class GameViewModel(
     private var watchedRewardedThisRun: Boolean = false
     private var activeRunId: String = UUID.randomUUID().toString()
     private var currentBestGhostBlob: ByteArray? = null
+    private var zenSavedMs: Long = 0L
+    private var firstDeathSummary: RunSummary? = null
+    private var runDayKey: String = ""
+    private var doubleCoinsInFlight: Boolean = false
+    private var continueInFlight: Boolean = false
 
     private var initSessionJob: Job? = null
     private var fpsCounter = 0
@@ -132,6 +137,8 @@ class GameViewModel(
         activeRunId = UUID.randomUUID().toString()
         usedContinueThisRun = false
         watchedRewardedThisRun = false
+        zenSavedMs = 0L
+        firstDeathSummary = null
 
         _uiState.value = GameUiState(
             mode = mode,
@@ -147,10 +154,9 @@ class GameViewModel(
 
         initSessionJob = viewModelScope.launch {
             val ghostBlob = if (s.showGhost && mode != GameMode.TUTORIAL && mode != GameMode.ZEN) {
-                if (mode == GameMode.DAILY) {
-                    container.twinRepository.getDailyBestPracticeGhostBlob(todayKey)
-                } else {
-                    container.twinRepository.getBestGhostBlob(mode)
+                when (mode) {
+                    GameMode.DAILY -> container.twinRepository.getDailyBestPracticeGhostBlob(todayKey)
+                    else -> container.twinRepository.getBestGhostBlobForSeed(mode, effectiveSeed)
                 }
             } else null
 
@@ -183,7 +189,27 @@ class GameViewModel(
             GameMode.DAILY, GameMode.PRACTICE_SEED -> state.seed
             else -> ((System.nanoTime() and 0x3FFFFFFFL).toInt().coerceAtLeast(1))
         }
+        // A retry is never the scored Daily attempt. Only the first run launched from the Daily "scored" button counts.
+        _uiState.update { it.copy(isDailyScoredAttempt = false) }
         startRun(reuseSeed = false, overrideSeed = newSeed)
+    }
+
+    fun retrySameSeed() {
+        val state = _uiState.value
+        _uiState.update { it.copy(isDailyScoredAttempt = false) }
+        viewModelScope.launch {
+            val s = settings.value
+            val todayKey = DailySchedule.utcDayKey(container.trustedClock.nowUtcMs())
+            val ghostBlob = if (s.showGhost && state.mode != GameMode.TUTORIAL && state.mode != GameMode.ZEN) {
+                when (state.mode) {
+                    GameMode.DAILY -> container.twinRepository.getDailyBestPracticeGhostBlob(todayKey)
+                    else -> container.twinRepository.getBestGhostBlobForSeed(state.mode, state.seed)
+                }
+            } else null
+            currentBestGhostBlob = ghostBlob
+            _uiState.update { it.copy(ghostActive = ghostBlob != null && s.showGhost) }
+            startRun(reuseSeed = false, overrideSeed = state.seed)
+        }
     }
 
     private fun startRun(reuseSeed: Boolean, overrideSeed: Int = _uiState.value.seed) {
@@ -195,6 +221,9 @@ class GameViewModel(
         activeRunId = UUID.randomUUID().toString()
         usedContinueThisRun = false
         watchedRewardedThisRun = false
+        zenSavedMs = 0L
+        firstDeathSummary = null
+        runDayKey = DailySchedule.utcDayKey(container.trustedClock.nowUtcMs())
 
         _uiState.update {
             it.copy(
@@ -239,7 +268,7 @@ class GameViewModel(
     fun onKeyNudge(direction: Int, dtSec: Double) {
         if (engine.phase == Phase.READY) startIfReady()
         if (engine.phase == Phase.PLAYING) {
-            val next = inputMapper.stepKey(engine.currentU(), direction, dtSec)
+            val next = inputMapper.stepKey(engine.currentTarget(), direction, dtSec)
             engine.setTarget(next)
         }
     }
@@ -248,6 +277,28 @@ class GameViewModel(
         if (engine.phase == Phase.PLAYING || engine.phase == Phase.COUNTDOWN) {
             engine.pause()
             _uiState.update { it.copy(phase = Phase.PAUSED, countdownNumber = 0) }
+            flushZenTime()
+        }
+    }
+
+    fun flushZenTime() {
+        if (engine.rules.mode != GameMode.ZEN) return
+        val totalMs = (engine.snapshot().elapsedPlaySec * 1000.0).toLong()
+        val delta = totalMs - zenSavedMs
+        if (delta < 1000L) return
+        zenSavedMs = totalMs
+        viewModelScope.launch {
+            val ids = runCatching { container.twinRepository.addZenTime(delta) }.getOrDefault(emptyList())
+            for (id in ids) {
+                container.playGamesManager.unlockAchievement(id)
+                val def = AchievementEvaluator.definitions.firstOrNull { it.id == id }
+                if (def != null) {
+                    container.audioEngine.playUnlock()
+                    _uiState.update { it.copy(achievementToast = "Achievement: ${def.title}") }
+                    delay(2600L)
+                    _uiState.update { it.copy(achievementToast = null) }
+                }
+            }
         }
     }
 
@@ -354,6 +405,7 @@ class GameViewModel(
             }
             is EngineEvent.TutorialFinished -> {
                 container.audioEngine.playNewBest()
+                _uiState.update { it.copy(phase = Phase.PAUSED) }
                 viewModelScope.launch {
                     container.settingsRepository.markTutorialCompleted()
                     _uiState.update { it.copy(tutorialCompletedNow = true) }
@@ -392,21 +444,39 @@ class GameViewModel(
             event.score >= AdPolicy.MIN_SCORE_FOR_CONTINUE &&
             !_uiState.value.isDailyScoredAttempt
 
+        val prior = firstDeathSummary
+        val toApply: RunSummary = if (usedContinueThisRun && prior != null) {
+            summary.copy(
+                passes = (summary.passes - prior.passes).coerceAtLeast(0),
+                nearMisses = (summary.nearMisses - prior.nearMisses).coerceAtLeast(0),
+                perfects = (summary.perfects - prior.perfects).coerceAtLeast(0),
+                durationMs = (summary.durationMs - prior.durationMs).coerceAtLeast(0L),
+                isContinuation = true
+            )
+        } else {
+            firstDeathSummary = summary
+            summary
+        }
+
         viewModelScope.launch {
             var result: RunApplyResult? = null
             var offerRelative = false
             try {
-                val todayKey = DailySchedule.utcDayKey(summary.timestampUtcMs)
+                val todayKey = if (event.mode == GameMode.DAILY && runDayKey.isNotEmpty()) {
+                    runDayKey
+                } else {
+                    DailySchedule.utcDayKey(toApply.timestampUtcMs)
+                }
                 val daysAway = if (s.lastPlayedDayKey.isNotBlank()) {
                     runCatching {
                         ChronoUnit.DAYS.between(LocalDate.parse(s.lastPlayedDayKey), LocalDate.parse(todayKey))
                     }.getOrDefault(0L)
                 } else 0L
 
-                result = container.twinRepository.applyRunSummary(summary, todayKey, daysAway)
+                result = container.twinRepository.applyRunSummary(toApply, todayKey, daysAway)
                 if (result.newBest) {
                     container.audioEngine.playNewBest()
-                    if (event.mode.leaderboardEligible && !summary.continued) {
+                    if (event.mode.leaderboardEligible && !toApply.continued) {
                         container.playGamesManager.submitScore(event.mode, event.score)
                     }
                 }
@@ -418,12 +488,13 @@ class GameViewModel(
                 val nextRunsCount = s.completedRunsCount + 1
                 offerRelative = !s.relativePromptShown &&
                     s.inputMode == InputMode.ABSOLUTE &&
-                    nextRunsCount >= 3
+                    nextRunsCount >= 3 &&
+                    !toApply.isContinuation
 
                 container.settingsRepository.update { cur ->
                     cur.copy(
-                        completedRunsCount = cur.completedRunsCount + 1,
-                        runsSinceLastInterstitial = cur.runsSinceLastInterstitial + 1,
+                        completedRunsCount = if (toApply.isContinuation) cur.completedRunsCount else cur.completedRunsCount + 1,
+                        runsSinceLastInterstitial = if (toApply.isContinuation) cur.runsSinceLastInterstitial else cur.runsSinceLastInterstitial + 1,
                         lastPlayedDayKey = todayKey,
                         relativePromptShown = cur.relativePromptShown || offerRelative
                     )
@@ -473,39 +544,49 @@ class GameViewModel(
     }
 
     fun requestContinueWithAd() {
-        if (!_uiState.value.continueAvailable || usedContinueThisRun) return
+        if (continueInFlight || !_uiState.value.continueAvailable || usedContinueThisRun) return
+        continueInFlight = true
         viewModelScope.launch {
-            container.audioEngine.setAdMuted(true)
-            val ok = container.adsManager.showRewarded("Continue Run")
-            container.audioEngine.setAdMuted(false)
-            if (ok) {
-                usedContinueThisRun = true
-                watchedRewardedThisRun = true
-                activeRunId = UUID.randomUUID().toString()
-                engine.continueAfterDeath()
-                _uiState.update {
-                    it.copy(
-                        phase = Phase.PLAYING,
-                        showGameOverCard = false,
-                        continueAvailable = false
-                    )
+            try {
+                container.audioEngine.setAdMuted(true)
+                val ok = container.adsManager.showRewarded("Continue Run")
+                if (ok) {
+                    usedContinueThisRun = true
+                    watchedRewardedThisRun = true
+                    activeRunId = UUID.randomUUID().toString()
+                    engine.continueAfterDeath()
+                    _uiState.update {
+                        it.copy(
+                            phase = Phase.PLAYING,
+                            showGameOverCard = false,
+                            continueAvailable = false
+                        )
+                    }
                 }
+            } finally {
+                container.audioEngine.setAdMuted(false)
+                continueInFlight = false
             }
         }
     }
 
     fun requestDoubleCoinsWithAd() {
         val apply = _uiState.value.runApplyResult ?: return
-        if (_uiState.value.doubleCoinsClaimed || apply.coinBreakdown.totalAwarded <= 0) return
+        if (doubleCoinsInFlight || _uiState.value.doubleCoinsClaimed || apply.coinBreakdown.totalAwarded <= 0) return
+        doubleCoinsInFlight = true
         viewModelScope.launch {
-            container.audioEngine.setAdMuted(true)
-            val ok = container.adsManager.showRewarded("Double Coins")
-            container.audioEngine.setAdMuted(false)
-            if (ok) {
-                watchedRewardedThisRun = true
-                val todayKey = DailySchedule.utcDayKey(container.trustedClock.nowUtcMs())
-                container.twinRepository.grantDoubleCoins(apply.coinBreakdown.totalAwarded, todayKey)
-                _uiState.update { it.copy(doubleCoinsClaimed = true, doubleCoinsAvailable = false) }
+            try {
+                container.audioEngine.setAdMuted(true)
+                val ok = container.adsManager.showRewarded("Double Coins")
+                if (ok) {
+                    watchedRewardedThisRun = true
+                    val todayKey = DailySchedule.utcDayKey(container.trustedClock.nowUtcMs())
+                    container.twinRepository.grantDoubleCoins(apply.coinBreakdown.totalAwarded, todayKey)
+                    _uiState.update { it.copy(doubleCoinsClaimed = true, doubleCoinsAvailable = false) }
+                }
+            } finally {
+                container.audioEngine.setAdMuted(false)
+                doubleCoinsInFlight = false
             }
         }
     }

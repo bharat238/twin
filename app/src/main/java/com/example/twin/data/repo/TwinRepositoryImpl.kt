@@ -142,6 +142,10 @@ class TwinRepositoryImpl(
         db.runDao().getById(best.runId)?.ghostBlob
     }
 
+    override suspend fun getBestGhostBlobForSeed(mode: GameMode, seed: Int): ByteArray? = withContext(Dispatchers.IO) {
+        db.runDao().getBestGhostForSeed(mode.name, seed)
+    }
+
     override suspend fun getDailyBestPracticeGhostBlob(dayKey: String): ByteArray? = withContext(Dispatchers.IO) {
         db.runDao().getBestGhostForDay(GameMode.DAILY.name, dayKey)
     }
@@ -164,6 +168,10 @@ class TwinRepositoryImpl(
                 )
             }
 
+            val priorDaily = db.dailyDao().get(todayKey)
+            val countsAsDailyScored = summary.isDailyScoredAttempt && priorDaily?.completed != true
+            val effective = summary.copy(isDailyScoredAttempt = countsAsDailyScored)
+
             // Ensure missions exist for today
             val currentMissions = db.missionDao().getForDay(todayKey).ifEmpty {
                 val rolled = MissionGenerator.rollForDay(todayKey)
@@ -172,36 +180,36 @@ class TwinRepositoryImpl(
             }.map { it.toDomain() }
 
             val runEntity = RunEntity(
-                id = summary.runId,
-                mode = summary.mode.name,
-                seed = summary.seed,
-                score = summary.score,
-                passes = summary.passes,
-                nearMisses = summary.nearMisses,
-                perfects = summary.perfects,
-                maxSync = summary.maxSync,
-                durationMs = summary.durationMs,
-                continued = summary.continued,
-                modifierId = summary.modifier?.id,
-                timestampUtc = summary.timestampUtcMs,
+                id = effective.runId,
+                mode = effective.mode.name,
+                seed = effective.seed,
+                score = effective.score,
+                passes = effective.passes,
+                nearMisses = effective.nearMisses,
+                perfects = effective.perfects,
+                maxSync = effective.maxSync,
+                durationMs = effective.durationMs,
+                continued = effective.continued,
+                modifierId = effective.modifier?.id,
+                timestampUtc = effective.timestampUtcMs,
                 dayKey = todayKey,
-                ghostBlob = summary.ghostBlob
+                ghostBlob = effective.ghostBlob
             )
             db.runDao().insertIfAbsent(runEntity)
 
-            val prevBestEntity = db.bestDao().get(summary.mode.name)
+            val prevBestEntity = db.bestDao().get(effective.mode.name)
             val previousBest = prevBestEntity?.score ?: 0
-            val eligibleForBest = !summary.continued && summary.mode != GameMode.TUTORIAL
-            val newBest = eligibleForBest && summary.score > previousBest
-            val beatGhost = eligibleForBest && previousBest > 0 && summary.score > previousBest
+            val eligibleForBest = !effective.continued && effective.mode != GameMode.TUTORIAL
+            val newBest = eligibleForBest && effective.score > previousBest
+            val beatGhost = eligibleForBest && previousBest > 0 && effective.score > previousBest
 
             if (newBest) {
                 db.bestDao().upsert(
                     BestEntity(
-                        mode = summary.mode.name,
-                        score = summary.score,
-                        runId = summary.runId,
-                        updatedAt = summary.timestampUtcMs
+                        mode = effective.mode.name,
+                        score = effective.score,
+                        runId = effective.runId,
+                        updatedAt = effective.timestampUtcMs
                     )
                 )
             }
@@ -212,12 +220,11 @@ class TwinRepositoryImpl(
             var graceWeek = profileRow.graceTokenWeek
             var graceUsed = profileRow.graceTokenUsed
 
-            if (summary.isDailyScoredAttempt) {
-                val dailyRow = db.dailyDao().get(todayKey)
+            if (countsAsDailyScored) {
                 val updatedDaily = DailyEntity(
                     dayKey = todayKey,
-                    attemptsUsed = (dailyRow?.attemptsUsed ?: 0) + 1,
-                    scoredResult = maxOf(dailyRow?.scoredResult ?: 0, summary.score),
+                    attemptsUsed = (priorDaily?.attemptsUsed ?: 0) + 1,
+                    scoredResult = maxOf(priorDaily?.scoredResult ?: 0, effective.score),
                     completed = true
                 )
                 db.dailyDao().upsert(updatedDaily)
@@ -241,19 +248,23 @@ class TwinRepositoryImpl(
             }
 
             val coinBreakdown = ComputeCoins.calculate(
-                summary = summary,
+                summary = effective,
                 dailyCoinsEarnedAlready = earnedTodayBefore,
                 dailyStreakAfterRun = newStreak
             )
 
             val updatedProfileRow = profileRow.copy(
                 coins = profileRow.coins + coinBreakdown.totalAwarded,
-                lifetimePasses = profileRow.lifetimePasses + summary.passes.toLong(),
-                lifetimeRuns = if (summary.mode == GameMode.TUTORIAL) profileRow.lifetimeRuns else profileRow.lifetimeRuns + 1,
-                lifetimeNearMisses = profileRow.lifetimeNearMisses + summary.nearMisses,
-                lifetimePerfects = profileRow.lifetimePerfects + summary.perfects,
-                playTimeMs = profileRow.playTimeMs + summary.durationMs,
-                zenTimeMs = if (summary.mode == GameMode.ZEN) profileRow.zenTimeMs + summary.durationMs else profileRow.zenTimeMs,
+                lifetimePasses = profileRow.lifetimePasses + effective.passes.toLong(),
+                lifetimeRuns = if (effective.mode == GameMode.TUTORIAL || effective.isContinuation) {
+                    profileRow.lifetimeRuns
+                } else {
+                    profileRow.lifetimeRuns + 1
+                },
+                lifetimeNearMisses = profileRow.lifetimeNearMisses + effective.nearMisses,
+                lifetimePerfects = profileRow.lifetimePerfects + effective.perfects,
+                playTimeMs = profileRow.playTimeMs + effective.durationMs,
+                zenTimeMs = if (effective.mode == GameMode.ZEN) profileRow.zenTimeMs + effective.durationMs else profileRow.zenTimeMs,
                 dailyStreak = newStreak,
                 lastDailyCompletedDay = lastDailyDay,
                 graceTokenWeek = graceWeek,
@@ -264,14 +275,14 @@ class TwinRepositoryImpl(
             db.profileDao().upsert(updatedProfileRow)
 
             // Update missions
-            val updatedMissions = MissionGenerator.applyRun(currentMissions, summary)
+            val updatedMissions = MissionGenerator.applyRun(currentMissions, effective)
             db.missionDao().upsertAll(updatedMissions.map { it.toEntity() })
 
             // Evaluate achievements
             val unlockedCosmeticsCount = db.unlockDao().getIds().size
             val alreadyAchievements = db.achievementDao().getUnlockedIds().toSet()
             val newAchIds = AchievementEvaluator.evaluateNewUnlocks(
-                summary = summary,
+                summary = effective,
                 profileAfterRun = updatedProfileRow.toDomain(),
                 ownedCosmeticCount = unlockedCosmeticsCount,
                 beatGhost = beatGhost,
@@ -279,7 +290,7 @@ class TwinRepositoryImpl(
                 alreadyUnlockedIds = alreadyAchievements
             )
             if (newAchIds.isNotEmpty()) {
-                val now = summary.timestampUtcMs
+                val now = effective.timestampUtcMs
                 db.achievementDao().insertAll(
                     newAchIds.map { AchievementEntity(it, now, syncedToPlayGames = false) }
                 )
@@ -414,7 +425,7 @@ class TwinRepositoryImpl(
                 val now = System.currentTimeMillis()
                 when (productId) {
                     "remove_ads" -> db.profileDao().upsert(profile.copy(removeAdsOwned = true))
-                    "starter_bundle" -> {
+                    "starter_bundle" -> if (!profile.starterBundleOwned) {
                         db.profileDao().upsert(
                             profile.copy(
                                 starterBundleOwned = true,
@@ -448,6 +459,24 @@ class TwinRepositoryImpl(
             db.profileDao().upsert(ProfileEntity())
         }
         ensureInitialized(todayKey)
+    }
+
+    override suspend fun addZenTime(deltaMs: Long): List<String> = withContext(Dispatchers.IO) {
+        if (deltaMs <= 0L) return@withContext emptyList<String>()
+        db.withTransaction {
+            val p = db.profileDao().get() ?: ProfileEntity()
+            val updated = p.copy(zenTimeMs = p.zenTimeMs + deltaMs, playTimeMs = p.playTimeMs + deltaMs)
+            db.profileDao().upsert(updated)
+            val already = db.achievementDao().getUnlockedIds().toSet()
+            if ("zen_10min" !in already && updated.zenTimeMs >= 600_000L) {
+                db.achievementDao().insertAll(
+                    listOf(AchievementEntity("zen_10min", System.currentTimeMillis(), syncedToPlayGames = false))
+                )
+                listOf("zen_10min")
+            } else {
+                emptyList()
+            }
+        }
     }
 
     override suspend fun exportSummaryCode(): String = withContext(Dispatchers.IO) {

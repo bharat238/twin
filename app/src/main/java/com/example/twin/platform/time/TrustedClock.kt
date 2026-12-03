@@ -15,6 +15,14 @@ open class TrustedClock {
     protected open fun currentWallMs(): Long = System.currentTimeMillis()
     protected open fun currentElapsedMs(): Long = SystemClock.elapsedRealtime()
 
+    /**
+     * Returns [System.currentTimeMillis].
+     *
+     * Note: [checkClockConsistent] only detects clock tampering during an active session (a rollback
+     * over 5 minutes or a forward jump over 36 hours relative to session start). A player who changes
+     * the device date before launching the app can still play another Daily; enforcing server time
+     * requires a future online integration.
+     */
     fun nowUtcMs(): Long = currentWallMs()
 
     fun checkClockConsistent(): Boolean {

@@ -43,6 +43,7 @@ interface TwinRepository {
 
     suspend fun ensureInitialized(todayKey: String)
     suspend fun getBestGhostBlob(mode: GameMode): ByteArray?
+    suspend fun getBestGhostBlobForSeed(mode: GameMode, seed: Int): ByteArray?
     suspend fun getDailyBestPracticeGhostBlob(dayKey: String): ByteArray?
     suspend fun applyRunSummary(
         summary: RunSummary,
@@ -58,5 +59,6 @@ interface TwinRepository {
     suspend fun grantDoubleCoins(amount: Int, todayKey: String)
     suspend fun applyPurchaseEntitlement(productId: String, coinsGrant: Int = 0)
     suspend fun resetAllProgress(todayKey: String)
+    suspend fun addZenTime(deltaMs: Long): List<String>
     suspend fun exportSummaryCode(): String
 }

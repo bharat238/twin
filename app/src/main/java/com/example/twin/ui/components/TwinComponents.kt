@@ -51,7 +51,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -467,18 +466,4 @@ fun TwinConfirmDialog(
             }
         }
     )
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun TwinComponentsPreview() {
-    TwinTheme {
-        Column(Modifier.background(LocalTwinColors.current.bg).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TwinCard {
-                OrbPairBadge()
-                Spacer(Modifier.height(8.dp))
-                TwinButton("Start", onClick = {})
-            }
-        }
-    }
 }

@@ -36,6 +36,9 @@ interface RunDao {
     @Query("SELECT ghostBlob FROM runs WHERE mode = :mode AND dayKey = :dayKey AND ghostBlob IS NOT NULL ORDER BY score DESC LIMIT 1")
     suspend fun getBestGhostForDay(mode: String, dayKey: String): ByteArray?
 
+    @Query("SELECT ghostBlob FROM runs WHERE mode = :mode AND seed = :seed AND continued = 0 AND ghostBlob IS NOT NULL ORDER BY score DESC LIMIT 1")
+    suspend fun getBestGhostForSeed(mode: String, seed: Int): ByteArray?
+
     @Query("DELETE FROM runs")
     suspend fun clearAll()
 }

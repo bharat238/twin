@@ -8,36 +8,37 @@ import kotlin.math.abs
 class SimulationRulesTest {
 
     @Test
-    fun `difficulty curves match prototype milestones`() {
-        // Score 0
+    fun `difficulty curves match phase 9 balanced milestones`() {
+        // Score 0 (start values unchanged)
         assertEquals(22.0, Config.classicGapWidth(0), 1e-6)
         assertEquals(56.0, Config.classicSpeed(0), 1e-6)
         assertEquals(0.74, Config.classicSpawnIntervalSec(0), 1e-6)
 
-        // Score 10
-        assertEquals(20.8, Config.classicGapWidth(10), 1e-6)
-        assertEquals(67.0, Config.classicSpeed(10), 1e-6)
-        assertEquals(0.66, Config.classicSpawnIntervalSec(10), 1e-6)
+        // Score 10 (Phase 9 softened slopes: shrink 0.06, speed slope 0.60, spawn slope 0.0025)
+        assertEquals(21.4, Config.classicGapWidth(10), 1e-6)
+        assertEquals(62.0, Config.classicSpeed(10), 1e-6)
+        assertEquals(0.715, Config.classicSpawnIntervalSec(10), 1e-6)
 
-        // Score 35 (spawn interval hits 0.46 floor)
-        assertEquals(0.46, Config.classicSpawnIntervalSec(35), 1e-6)
+        // Score 144 (Phase 9: spawn interval hits 0.38 floor at score 144 instead of 35)
+        assertEquals(0.38, Config.classicSpawnIntervalSec(144), 1e-6)
 
-        // Score 51 (speed hits 112 cap)
-        assertEquals(112.0, Config.classicSpeed(51), 1e-6)
+        // Score 157 (Phase 9: speed reaches 150.0 cap around score 157 instead of 51)
+        assertEquals(150.0, Config.classicSpeed(157), 1e-6)
 
-        // Score 58 (gap hits 15 floor)
-        assertEquals(15.04, Config.classicGapWidth(58), 1e-6)
-        assertEquals(15.0, Config.classicGapWidth(100), 1e-6)
-        assertEquals(112.0, Config.classicSpeed(100), 1e-6)
-        assertEquals(0.46, Config.classicSpawnIntervalSec(100), 1e-6)
+        // Score 158+ (Phase 9: gap reaches 12.5 floor around score 159 instead of 58)
+        assertEquals(12.52, Config.classicGapWidth(158), 1e-6)
+        assertEquals(12.5, Config.classicGapWidth(200), 1e-6)
+        assertEquals(150.0, Config.classicSpeed(200), 1e-6)
+        assertEquals(0.38, Config.classicSpawnIntervalSec(200), 1e-6)
     }
 
     @Test
-    fun `no tunnelling occurs at any speed from 56 to 112 at 120 Hz`() {
+    fun `no tunnelling occurs at any speed from 56 to 150 at 120 Hz`() {
         val hitBandThickness = Config.TH + 2.0 * Config.R // 11.8 units
-        for (score in 0..100) {
+        for (score in 0..200) {
             val stepMove = Config.classicSpeed(score) * Config.STEP_SEC
-            assertTrue("Step movement $stepMove must be far below hit band $hitBandThickness", stepMove < 1.0)
+            // Phase 9 retune: max step at speed 150 is 1.25 units (still <11% of the 11.8-unit hit band)
+            assertTrue("Step movement $stepMove must be far below hit band $hitBandThickness", stepMove < 1.3)
         }
     }
 
@@ -49,7 +50,7 @@ class SimulationRulesTest {
             var prevUReq = 0.5
             var prevTolU = FairnessGenerator.toleranceU(rules.gapWidth(0))
             var hasPrev = false
-            for (score in 0..100 step 5) {
+            for (score in 0..200 step 5) {
                 val gw = rules.gapWidth(score)
                 val interval = rules.spawnIntervalSec(score, score)
                 val lane = score % 2

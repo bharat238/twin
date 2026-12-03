@@ -121,7 +121,7 @@ fun ModesScreen(
                 OutlinedTextField(
                     value = seedInput,
                     onValueChange = {
-                        seedInput = it.uppercase().take(6)
+                        seedInput = it.uppercase().take(SeedCode.LENGTH)
                         seedError = false
                     },
                     label = { Text(stringResource(R.string.seed_enter_label)) },

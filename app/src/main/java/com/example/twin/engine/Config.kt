@@ -26,16 +26,16 @@ object Config {
     val SMOOTHING_K_120HZ: Double = 1.0 - exp(-STEP_SEC / SMOOTHING_TAU_SEC)
 
     const val GAP_START: Double = 22.0
-    const val GAP_SHRINK_PER_SCORE: Double = 0.12
-    const val GAP_MIN: Double = 15.0
+    const val GAP_SHRINK_PER_SCORE: Double = 0.06
+    const val GAP_MIN: Double = 12.5
 
     const val SPEED_START: Double = 56.0
-    const val SPEED_SLOPE: Double = 1.1
-    const val SPEED_CAP: Double = 112.0
+    const val SPEED_SLOPE: Double = 0.60
+    const val SPEED_CAP: Double = 150.0
 
     const val SPAWN_START_SEC: Double = 0.74
-    const val SPAWN_SLOPE: Double = 0.008
-    const val SPAWN_MIN_SEC: Double = 0.46
+    const val SPAWN_SLOPE: Double = 0.0025
+    const val SPAWN_MIN_SEC: Double = 0.38
     const val FIRST_SPAWN_SEC: Double = 0.4
 
     const val HIT_FORGIVENESS_R_FACTOR: Double = 0.35

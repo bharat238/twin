@@ -61,7 +61,10 @@ object ComputeCoins {
 
         var rawBase = passCoins + nearCoins + perfCoins
         var floorApplied = false
-        if (summary.score >= EconomyConfig.COMPLETION_FLOOR_SCORE && rawBase < EconomyConfig.COMPLETION_FLOOR_COINS) {
+        if (!summary.isContinuation &&
+            summary.score >= EconomyConfig.COMPLETION_FLOOR_SCORE &&
+            rawBase < EconomyConfig.COMPLETION_FLOOR_COINS
+        ) {
             rawBase = EconomyConfig.COMPLETION_FLOOR_COINS
             floorApplied = true
         }

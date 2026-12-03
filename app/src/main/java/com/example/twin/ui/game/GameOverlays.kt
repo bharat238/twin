@@ -301,6 +301,7 @@ fun PauseOverlay(
 fun GameOverOverlay(
     uiState: GameUiState,
     onAgain: () -> Unit,
+    onRetrySeed: () -> Unit,
     onMenu: () -> Unit,
     onShare: () -> Unit,
     onContinueAd: () -> Unit,
@@ -415,6 +416,17 @@ fun GameOverOverlay(
                 enabled = unlocked,
                 testTag = "gameover_again_button"
             )
+
+            if (uiState.mode != GameMode.DAILY && uiState.mode != GameMode.PRACTICE_SEED) {
+                Spacer(Modifier.height(8.dp))
+                TwinButton(
+                    text = stringResource(R.string.btn_retry_seed),
+                    onClick = onRetrySeed,
+                    style = TwinButtonStyle.SECONDARY,
+                    enabled = unlocked,
+                    testTag = "gameover_retry_seed_button"
+                )
+            }
 
             if (uiState.continueAvailable) {
                 Spacer(Modifier.height(8.dp))

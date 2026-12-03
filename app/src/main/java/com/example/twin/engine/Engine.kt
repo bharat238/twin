@@ -308,7 +308,7 @@ class Engine {
                             syncSystem.onPass(false)
                             eventQueue.add(EngineEvent.ZenBounced)
                         }
-                    } else if (!bar.nearMissChecked && distFromCentre > halfClearance - Config.NEAR_MISS_MARGIN) {
+                    } else if (!bar.nearMissChecked && invulnRemainingSec <= 0.0 && distFromCentre > halfClearance - Config.NEAR_MISS_MARGIN) {
                         bar.nearMissChecked = true
                         nearMisses++
                         val worldX = if (bar.lane == 0) ox else Config.LANE + ox
@@ -320,7 +320,8 @@ class Engine {
                 // Passed when bar top passes OY + R
                 if (bar.y > Config.OY + Config.R) {
                     bar.passed = true
-                    if (!bar.zenBounced) {
+                    val unsafeWhileInvuln = invulnRemainingSec > 0.0 && distFromCentre > halfClearance
+                    if (!bar.zenBounced && !unsafeWhileInvuln) {
                         score++
                         passes++
                         val isPerfect = distFromCentre <= (bar.gapWidth / 2.0) * Config.PERFECT_RATIO
@@ -343,6 +344,7 @@ class Engine {
                         }
 
                         // Echo mode swap warning & swap every 10 passes
+                        // TODO: colour-only; real lane swap needs requiredU mirrored in FairnessGenerator
                         if (rules.mode == GameMode.ECHO) {
                             val mod10 = passes % 10
                             swapWarningActive = mod10 == 9
@@ -564,6 +566,9 @@ class Engine {
 
     /** Current normalized orb position u in 0..1. */
     fun currentU(): Double = u
+
+    /** Current normalized target position uTarget in 0..1. */
+    fun currentTarget(): Double = uTarget
 
     /** Current Sync coin multiplier. */
     fun currentSyncMultiplier(): Double = syncSystem.coinMultiplier()

@@ -12,6 +12,7 @@
     <string name="btn_play">Play</string>
     <string name="btn_start">Start</string>
     <string name="btn_again">Again</string>
+    <string name="btn_retry_seed">Retry This Level</string>
     <string name="btn_menu">Menu</string>
     <string name="btn_resume">Resume</string>
     <string name="btn_restart">Restart</string>
@@ -90,11 +91,11 @@
     <string name="mode_hardcore_name">Hardcore</string>
     <string name="mode_hardcore_desc">Tighter gaps, faster ramp, 1.5x coin multiplier.</string>
     <string name="mode_seed_name">Practice Seed</string>
-    <string name="mode_seed_desc">Enter a 6-character challenge code to race a friend\'s bars.</string>
+    <string name="mode_seed_desc">Enter a 7-character challenge code to race a friend\'s bars.</string>
     <string name="mode_echo_name">Echo</string>
     <string name="mode_echo_desc">Lane colours swap every 10 passes. Unlocks at Classic 40.</string>
-    <string name="seed_enter_label">6-Char Challenge Code</string>
-    <string name="seed_invalid">Enter a valid 6-character code</string>
+    <string name="seed_enter_label">7-Char Challenge Code</string>
+    <string name="seed_invalid">Enter a valid 7-character code</string>
     <string name="seed_play">Play Code</string>
 
     <!-- Daily -->

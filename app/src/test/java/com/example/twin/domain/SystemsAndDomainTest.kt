@@ -115,7 +115,7 @@ class SystemsAndDomainTest {
     @Test
     fun `seed code round trip and invalid rejection`() {
         val code = SeedCode.encode(12345678, GameMode.HARDCORE)
-        assertEquals(6, code.length)
+        assertEquals(7, code.length)
         val decoded = SeedCode.decode(code)
         assertNotNull(decoded)
         assertEquals(12345678, decoded?.first)

@@ -13,6 +13,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -96,6 +98,11 @@ fun BoardCanvas(
         )
     }
 
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
     // Single frame loop driving the deterministic 120 Hz Engine, paused below RESUMED
     LaunchedEffect(viewModel, lifecycleOwner, showDebugOverlay) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -103,6 +110,16 @@ fun BoardCanvas(
             var lastDrawnPhase: Phase? = null
             var lastSnapshotHash = 0
             while (true) {
+                val ph = viewModel.snapshot().phase
+                if (ph == Phase.READY || ph == Phase.PAUSED) {
+                    if (ph != lastDrawnPhase) {
+                        lastDrawnPhase = ph
+                        frameCounter++
+                    }
+                    kotlinx.coroutines.delay(50)
+                    lastNanos = 0L
+                    continue
+                }
                 withFrameNanos { now ->
                     val dt = if (lastNanos == 0L) 0.016 else (now - lastNanos) / 1_000_000_000.0
                     lastNanos = now
@@ -131,6 +148,7 @@ fun BoardCanvas(
             .semantics {
                 contentDescription = "Twin game board. Drag left and right to steer both orbs in mirror."
             }
+            .focusRequester(focusRequester)
             .focusable()
             .onKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown) {

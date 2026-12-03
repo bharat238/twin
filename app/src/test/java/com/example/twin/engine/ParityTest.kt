@@ -25,8 +25,9 @@ class ReferencePrototypeStepper(seed: Int) {
     data class RefBar(val lane: Int, var y: Double, val g: Double, val gw: Double, var passed: Boolean = false)
     val rows = mutableListOf<RefBar>()
 
-    private fun gapW() = maxOf(15.0, 22.0 - 0.12 * score)
-    private fun speed() = minOf(112.0, 56.0 + 1.1 * score)
+    // Phase 9 retune: match Config.classicGapWidth / classicSpeed so 60Hz-vs-120Hz parity holds past old plateau.
+    private fun gapW() = maxOf(Config.GAP_MIN, Config.GAP_START - Config.GAP_SHRINK_PER_SCORE * score)
+    private fun speed() = minOf(Config.SPEED_CAP, Config.SPEED_START + Config.SPEED_SLOPE * score)
     private fun ax() = 4.0 + (50.0 - 8.0) * u
     private fun bx() = 50.0 + 4.0 + (50.0 - 8.0) * (1.0 - u)
 
@@ -44,7 +45,8 @@ class ReferencePrototypeStepper(seed: Int) {
         u += (uT - u) * k
         if (t >= next) {
             spawn()
-            next = t + maxOf(0.46, 0.74 - 0.008 * score)
+            // Phase 9 retune: match Config.classicSpawnIntervalSec cadence.
+            next = t + maxOf(Config.SPAWN_MIN_SEC, Config.SPAWN_START_SEC - Config.SPAWN_SLOPE * score)
         }
         val v = speed()
         for (r in rows) {

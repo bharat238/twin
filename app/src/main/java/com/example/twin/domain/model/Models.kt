@@ -62,7 +62,8 @@ data class RunSummary(
     val requiredSlewAtDeath: Double,
     val timestampUtcMs: Long,
     val ghostBlob: ByteArray?,
-    val isDailyScoredAttempt: Boolean = false
+    val isDailyScoredAttempt: Boolean = false,
+    val isContinuation: Boolean = false
 )
 
 data class PlayerProfile(

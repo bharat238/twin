@@ -14,7 +14,7 @@ Domain (Pure Kotlin Use Cases: ComputeCoins, AchievementEvaluator, MissionGenera
 ```
 
 ## Key Design Decisions
-- **Determinism (D01, D02)**: `mulberry32` (`Rng.kt`) + 120 Hz fixed timestep + 30 Hz delta-encoded `GhostRecorder`.
+- **Determinism (D01, D02)**: `mulberry32` (`Rng.kt`) + 120 Hz fixed timestep + 30 Hz `FORMAT_V2` `GhostRecorder` + 7-character Crockford Base32 `SeedCode`.
 - **Fairness (D03)**: `FairnessGenerator` rejects consecutive swings exceeding `maxSlewUPerSec` (6 redraws, then clamp).
 - **Zero-Allocation Hot Loop (D07)**: Preallocated `BarPool(16)`, `TrailBuffer(24)`, `ParticlePool(64)`, and `RenderSnapshot`.
 - **Fail-Soft Integrations**: `AppContainer` wires interfaces with offline-safe Fakes until Play Console SDKs & IDs are configured.

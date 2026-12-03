@@ -21,21 +21,18 @@ class GhostRecorder(
         quantised[sampleCount++] = (uTarget.coerceIn(0.0, 1.0) * 65535.0).roundToInt()
     }
 
-    /** Encodes recorded samples as signed 16-bit delta-encoded byte blob. */
+    /** Format v2: [0x42][count hi][count lo] then count x unsigned 16-bit absolute big-endian samples. */
     fun toByteArray(): ByteArray {
         if (sampleCount == 0) return ByteArray(0)
-        // Header: 2 bytes sampleCount, followed by 2-byte initial value, then 1-byte or 3-byte deltas
-        val out = ByteArray(2 + sampleCount * 2)
-        out[0] = ((sampleCount ushr 8) and 0xFF).toByte()
-        out[1] = (sampleCount and 0xFF).toByte()
-        var prev = 0
-        var pos = 2
+        val out = ByteArray(HEADER + sampleCount * 2)
+        out[0] = FORMAT_V2
+        out[1] = ((sampleCount ushr 8) and 0xFF).toByte()
+        out[2] = (sampleCount and 0xFF).toByte()
+        var pos = HEADER
         for (i in 0 until sampleCount) {
-            val cur = quantised[i]
-            val delta = cur - prev
-            out[pos++] = ((delta shr 8) and 0xFF).toByte()
-            out[pos++] = (delta and 0xFF).toByte()
-            prev = cur
+            val v = quantised[i].coerceIn(0, 65535)
+            out[pos++] = ((v ushr 8) and 0xFF).toByte()
+            out[pos++] = (v and 0xFF).toByte()
         }
         return out
     }
@@ -43,20 +40,20 @@ class GhostRecorder(
     fun sampleCount(): Int = sampleCount
 
     companion object {
+        const val FORMAT_V2: Byte = 0x42
+        const val HEADER = 3
+
         /** Decodes a byte blob back into normalized uTarget samples in 0..1. */
         fun decode(blob: ByteArray?): DoubleArray {
-            if (blob == null || blob.size < 2) return DoubleArray(0)
-            val count = ((blob[0].toInt() and 0xFF) shl 8) or (blob[1].toInt() and 0xFF)
-            if (count <= 0 || blob.size < 2 + count * 2) return DoubleArray(0)
+            if (blob == null || blob.size < HEADER || blob[0] != FORMAT_V2) return DoubleArray(0)
+            val count = ((blob[1].toInt() and 0xFF) shl 8) or (blob[2].toInt() and 0xFF)
+            if (count <= 0 || blob.size < HEADER + count * 2) return DoubleArray(0)
             val result = DoubleArray(count)
-            var prev = 0
-            var pos = 2
+            var pos = HEADER
             for (i in 0 until count) {
-                val hi = blob[pos++].toInt()
+                val hi = blob[pos++].toInt() and 0xFF
                 val lo = blob[pos++].toInt() and 0xFF
-                val delta = (hi shl 8) or lo
-                prev += delta
-                result[i] = (prev.toDouble() / 65535.0).coerceIn(0.0, 1.0)
+                result[i] = (((hi shl 8) or lo).toDouble() / 65535.0).coerceIn(0.0, 1.0)
             }
             return result
         }
@@ -92,7 +89,8 @@ class GhostPlayer {
     fun step(tick: Long, reducedMotion: Boolean) {
         if (!active) return
         prevU = u
-        val idx = (tick / Config.GHOST_TICK_INTERVAL).toInt()
+        val idx = (tick / Config.GHOST_TICK_INTERVAL).toInt() - 1
+        if (idx < 0) return
         if (idx >= samples.size) {
             active = false
             return
