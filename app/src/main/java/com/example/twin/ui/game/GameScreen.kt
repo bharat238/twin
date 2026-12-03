@@ -108,7 +108,9 @@ fun GameScreen(
             if (uiState.phase == Phase.PLAYING) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val bestMode = activity.display?.supportedModes?.maxByOrNull { it.refreshRate }
+                    val bestMode = runCatching {
+                        activity.display?.supportedModes?.maxByOrNull { it.refreshRate }
+                    }.getOrNull()
                     if (bestMode != null) {
                         val lp = window.attributes
                         lp.preferredDisplayModeId = bestMode.modeId
@@ -187,6 +189,7 @@ fun GameScreen(
                     step = uiState.tutorialStep,
                     bounceHint = uiState.tutorialBounceHint,
                     waitingToStart = uiState.phase == Phase.READY,
+                    finished = uiState.tutorialFinished,
                     onSkip = {
                         if (!tutorialDoneDispatched) {
                             tutorialDoneDispatched = true
@@ -217,7 +220,7 @@ fun GameScreen(
                 CountdownOverlay(number = uiState.countdownNumber)
             }
 
-            if (uiState.phase == Phase.PAUSED) {
+            if (uiState.phase == Phase.PAUSED && !uiState.tutorialFinished) {
                 PauseOverlay(
                     uiState = uiState,
                     settings = settings,
@@ -354,10 +357,12 @@ private fun TutorialBannerOverlay(
     step: Int,
     bounceHint: Boolean,
     waitingToStart: Boolean,
+    finished: Boolean,
     onSkip: () -> Unit
 ) {
     val colors = LocalTwinColors.current
     val msg = when {
+        finished -> stringResource(R.string.tutorial_done)
         bounceHint -> stringResource(R.string.tutorial_bounce)
         step == 1 -> stringResource(R.string.tutorial_step1)
         step == 2 -> stringResource(R.string.tutorial_step2)

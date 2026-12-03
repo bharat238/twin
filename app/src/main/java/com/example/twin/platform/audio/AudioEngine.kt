@@ -102,9 +102,6 @@ class AudioEngine(
 
                 soundPool = pool
                 ready = true
-
-                // Pre-build or load cached stereo app music after SFX are ready
-                getOrBuildStereoMusicBytes()
             }
         }
     }

@@ -67,6 +67,9 @@
 ## Phase 10: Final verification
 - Ran clean build, full unit/Robolectric test suite, debug APK assembly, and verification greps across `app/src`.
 
-
-
-
+## Phase 11: Runtime playability & touch-to-start fixes
+- `app/src/main/java/com/example/twin/engine/Engine.kt`: Synced `renderSnapshot` immediately inside `start()`, `pause()`, `resume()`, and `continueAfterDeath()` so the simulation frame loop wakes and steps without stalling on a stale `READY`/`PAUSED` snapshot.
+- `app/src/main/java/com/example/twin/ui/game/BoardCanvas.kt`: Replaced `delay(50)` polling with `uiState.first { ... }` wake-up during `READY`/`PAUSED` and tightened active pointer consume/release handling.
+- `app/src/main/java/com/example/twin/ui/game/GameOverlays.kt`: Removed full-screen `clickable` and `verticalScroll` blockers from `ReadyOverlay` so "Drag anywhere to start" begins gameplay and steers the orbs in a single motion.
+- `app/src/main/java/com/example/twin/ui/game/GameScreen.kt`, `GameViewModel.kt`: Wrapped `activity.display?.supportedModes` in `runCatching`, ran death slow-mo delay concurrently with persistence writes, populated death hint/summary immediately for slow-mo skip, guarded `onDied`/`scheduleButtonUnlock` against stale restarts, and suppressed `PauseOverlay` flash on `TutorialFinished` while showing `tutorial_done`.
+- `app/src/test/java/com/example/twin/ui/TwinUiPlayabilityTest.kt`: Added end-to-end Compose + Robolectric playability verification covering Tutorial drag, Ready drag-to-start, active simulation progression, Pause/Resume countdown, Menu -> Play Classic, and deterministic Death -> Game Over -> Play Again.

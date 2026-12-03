@@ -45,6 +45,7 @@ import com.example.twin.engine.RenderSnapshot
 import com.example.twin.ui.theme.BoardPalette
 import com.example.twin.ui.theme.BoardPalettes
 import com.example.twin.ui.theme.LocalTwinColors
+import kotlinx.coroutines.flow.first
 
 /**
  * Full-screen responsive Compose Canvas rendering the Twin board edge-to-edge.
@@ -110,14 +111,18 @@ fun BoardCanvas(
             var lastDrawnPhase: Phase? = null
             var lastSnapshotHash = 0
             while (true) {
-                val ph = viewModel.snapshot().phase
+                val ph = viewModel.engine.phase
                 if (ph == Phase.READY || ph == Phase.PAUSED) {
-                    if (ph != lastDrawnPhase) {
-                        lastDrawnPhase = ph
-                        frameCounter++
-                    }
-                    kotlinx.coroutines.delay(50)
+                    viewModel.stepFrame(0.0, trackFps = false)
+                    lastDrawnPhase = ph
+                    frameCounter++
                     lastNanos = 0L
+                    val initialGhost = viewModel.uiState.value.ghostActive
+                    viewModel.uiState.first { state ->
+                        (viewModel.engine.phase != Phase.READY && viewModel.engine.phase != Phase.PAUSED) ||
+                            (state.phase != Phase.READY && state.phase != Phase.PAUSED) ||
+                            state.ghostActive != initialGhost
+                    }
                     continue
                 }
                 withFrameNanos { now ->
@@ -177,33 +182,37 @@ fun BoardCanvas(
                         val drawnW = 100f * logicalScale
                         val leftOffset = (boardW - drawnW) / 2f
 
-                        // Reset activePointerId if it was lifted, cancelled, or dropped by system gestures
-                        if (activePointerId != null && !changes.any { it.id == activePointerId && it.pressed }) {
+                        var claimedNewThisEvent = false
+                        if (activePointerId == null || !changes.any { it.id == activePointerId && it.pressed }) {
+                            for (i in changes.indices) {
+                                val ch = changes[i]
+                                if (ch.id == activePointerId && !ch.pressed) {
+                                    ch.consume()
+                                }
+                            }
                             activePointerId = null
-                        }
-
-                        // Claim an active pressed pointer seamlessly (supports thumb handoff)
-                        if (activePointerId == null) {
                             val nextDown = changes.firstOrNull { it.pressed }
                             if (nextDown != null) {
                                 activePointerId = nextDown.id
                                 val norm = ((nextDown.position.x - leftOffset) / drawnW).toDouble().coerceIn(0.0, 1.0)
                                 viewModel.onPointerDown(norm)
                                 nextDown.consume()
-                                continue
+                                claimedNewThisEvent = true
                             }
                         }
 
-                        for (i in changes.indices) {
-                            val ch = changes[i]
-                            if (ch.id == activePointerId) {
-                                if (!ch.pressed) {
-                                    activePointerId = null
-                                } else {
-                                    val norm = ((ch.position.x - leftOffset) / drawnW).toDouble().coerceIn(0.0, 1.0)
-                                    viewModel.onPointerMove(norm)
+                        if (!claimedNewThisEvent && activePointerId != null) {
+                            for (i in changes.indices) {
+                                val ch = changes[i]
+                                if (ch.id == activePointerId) {
+                                    if (!ch.pressed) {
+                                        activePointerId = null
+                                    } else {
+                                        val norm = ((ch.position.x - leftOffset) / drawnW).toDouble().coerceIn(0.0, 1.0)
+                                        viewModel.onPointerMove(norm)
+                                    }
+                                    ch.consume()
                                 }
-                                ch.consume()
                             }
                         }
                     }

@@ -132,6 +132,7 @@ class Engine {
         this.seed = newSeed
         resetInternal()
         phase = Phase.PLAYING
+        syncToRenderSnapshot(1.0)
         eventQueue.add(EngineEvent.Started)
     }
 
@@ -139,6 +140,7 @@ class Engine {
     fun pause() {
         if (phase == Phase.PLAYING || phase == Phase.COUNTDOWN) {
             phase = Phase.PAUSED
+            renderSnapshot.phase = phase
             eventQueue.add(EngineEvent.Paused)
         }
     }
@@ -149,8 +151,10 @@ class Engine {
         if (withCountdown) {
             countdownRemainingSec = Config.RESUME_COUNTDOWN_STEP_SEC * 3.0
             phase = Phase.COUNTDOWN
+            renderSnapshot.phase = phase
         } else {
             phase = Phase.PLAYING
+            renderSnapshot.phase = phase
             eventQueue.add(EngineEvent.Resumed)
         }
     }
@@ -168,6 +172,7 @@ class Engine {
             }
         }
         phase = Phase.PLAYING
+        syncToRenderSnapshot(1.0)
         eventQueue.add(EngineEvent.Resumed)
     }
 

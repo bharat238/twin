@@ -64,6 +64,7 @@ data class GameUiState(
     val achievementToast: String? = null,
     val tutorialStep: Int = 1,
     val tutorialBounceHint: Boolean = false,
+    val tutorialFinished: Boolean = false,
     val tutorialCompletedNow: Boolean = false,
     val zenElapsedSec: Int = 0,
     val fpsEstimate: Int = 60,
@@ -149,7 +150,8 @@ class GameViewModel(
             isDailyScoredAttempt = isDailyScored,
             dailyModifier = modifier,
             seed = effectiveSeed,
-            tutorialStep = 1
+            tutorialStep = 1,
+            tutorialFinished = false
         )
 
         initSessionJob = viewModelScope.launch {
@@ -242,6 +244,7 @@ class GameViewModel(
                 doubleCoinsClaimed = false,
                 tutorialStep = if (rules.mode == GameMode.TUTORIAL) 1 else 0,
                 tutorialBounceHint = false,
+                tutorialFinished = false,
                 tutorialCompletedNow = false
             )
         }
@@ -405,7 +408,7 @@ class GameViewModel(
             }
             is EngineEvent.TutorialFinished -> {
                 container.audioEngine.playNewBest()
-                _uiState.update { it.copy(phase = Phase.PAUSED) }
+                _uiState.update { it.copy(phase = Phase.PAUSED, tutorialFinished = true) }
                 viewModelScope.launch {
                     container.settingsRepository.markTutorialCompleted()
                     _uiState.update { it.copy(tutorialCompletedNow = true) }
@@ -418,7 +421,6 @@ class GameViewModel(
     private fun onDied(event: EngineEvent.Died, s: GameSettings) {
         container.audioEngine.playDeath()
         container.hapticsManager.onDeath(s.hapticIntensity)
-        _uiState.update { it.copy(phase = Phase.DEAD, score = event.score) }
 
         val summary = RunSummary(
             runId = activeRunId,
@@ -444,6 +446,16 @@ class GameViewModel(
             event.score >= AdPolicy.MIN_SCORE_FOR_CONTINUE &&
             !_uiState.value.isDailyScoredAttempt
 
+        _uiState.update {
+            it.copy(
+                phase = Phase.DEAD,
+                score = event.score,
+                lastDeathSummary = summary,
+                deathHint = hint,
+                continueAvailable = canContinue
+            )
+        }
+
         val prior = firstDeathSummary
         val toApply: RunSummary = if (usedContinueThisRun && prior != null) {
             summary.copy(
@@ -459,6 +471,8 @@ class GameViewModel(
         }
 
         viewModelScope.launch {
+            val slowMoDelayMs = if (s.reducedMotion) 180L else (Config.DEATH_SLOWMO_SEC * 1000).toLong()
+            val slowMoJob = launch { delay(slowMoDelayMs) }
             var result: RunApplyResult? = null
             var offerRelative = false
             try {
@@ -503,8 +517,8 @@ class GameViewModel(
                 // Ensure Game Over UI still unlocks even if persistence fails
             }
 
-            val slowMoDelayMs = if (s.reducedMotion) 180L else (Config.DEATH_SLOWMO_SEC * 1000).toLong()
-            delay(slowMoDelayMs)
+            slowMoJob.join()
+            if (engine.phase != Phase.DEAD || activeRunId != summary.runId) return@launch
 
             _uiState.update { cur ->
                 cur.copy(
@@ -537,9 +551,12 @@ class GameViewModel(
     }
 
     private fun scheduleButtonUnlock() {
+        val runIdAtSchedule = activeRunId
         viewModelScope.launch {
             delay(Config.GAMEOVER_INPUT_LOCK_MS)
-            _uiState.update { it.copy(buttonsUnlocked = true) }
+            if (engine.phase == Phase.DEAD && activeRunId == runIdAtSchedule) {
+                _uiState.update { it.copy(buttonsUnlocked = true) }
+            }
         }
     }
 
