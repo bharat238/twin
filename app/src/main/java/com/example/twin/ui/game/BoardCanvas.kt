@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -37,7 +38,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.example.twin.domain.model.CosmeticCatalog
 import com.example.twin.domain.model.GameSettings
+import com.example.twin.domain.model.OrbTrailStyle
 import com.example.twin.domain.model.PlayerProfile
 import com.example.twin.engine.Config
 import com.example.twin.engine.Phase
@@ -49,10 +52,7 @@ import kotlinx.coroutines.flow.first
 
 /**
  * Full-screen responsive Compose Canvas rendering the Twin board edge-to-edge.
- * Portrait phones fill 100% width and height with zero top/bottom letterboxing;
- * wide tablets/foldables fit full height and center the 100-unit play track while
- * filling the full screen with the twin lane palette.
- * Reads [RenderSnapshot] only inside the draw lambda to avoid recomposing per frame (D07).
+ * Reads [RenderSnapshot] only inside the draw lambda to avoid recomposing per frame.
  */
 @Composable
 fun BoardCanvas(
@@ -60,6 +60,7 @@ fun BoardCanvas(
     settings: GameSettings,
     profile: PlayerProfile,
     showDebugOverlay: Boolean = false,
+    inputEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
@@ -68,16 +69,13 @@ fun BoardCanvas(
     val bottomSafePx = WindowInsets.safeDrawing.getBottom(density).toFloat()
     var frameCounter by remember { mutableLongStateOf(0L) }
 
-    // Precompute zone palettes only when theme, skin, or colorblind setting changes (D07)
     val zonePalettes = remember(
         profile.equippedOrbId,
-        profile.equippedLaneId,
         colors.isDark,
         settings.colorBlindPalette
     ) {
         val base = BoardPalettes.basePalette(
             orbId = profile.equippedOrbId,
-            laneId = profile.equippedLaneId,
             darkTheme = colors.isDark,
             colorBlindMode = settings.colorBlindPalette
         )
@@ -86,12 +84,17 @@ fun BoardCanvas(
         }
     }
 
+    val trailStyle = remember(profile.equippedOrbId) {
+        CosmeticCatalog.byId(profile.equippedOrbId)?.trailStyle ?: OrbTrailStyle.DOTS
+    }
+
     // Preallocated geometry values (zero allocations inside draw)
     val barCorner = remember { CornerRadius(Config.BAR_CORNER_RADIUS.toFloat(), Config.BAR_CORNER_RADIUS.toFloat()) }
-    val ghostStroke = remember { Stroke(width = 0.7f) }
+    val ringStroke = remember { Stroke(width = 0.7f) }
     val orbOutlineStroke = remember { Stroke(width = 0.65f) }
     val notchStroke = remember { Stroke(width = 0.7f) }
     val pulseStroke = remember { Stroke(width = 0.55f) }
+    val bestDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(2.4f, 2.2f), 0f) }
     val starOffsets = remember {
         floatArrayOf(
             12f, 18f, 38f, 32f, 71f, 22f, 88f, 44f, 19f, 67f,
@@ -117,11 +120,9 @@ fun BoardCanvas(
                     lastDrawnPhase = ph
                     frameCounter++
                     lastNanos = 0L
-                    val initialGhost = viewModel.uiState.value.ghostActive
                     viewModel.uiState.first { state ->
                         (viewModel.engine.phase != Phase.READY && viewModel.engine.phase != Phase.PAUSED) ||
-                            (state.phase != Phase.READY && state.phase != Phase.PAUSED) ||
-                            state.ghostActive != initialGhost
+                            (state.phase != Phase.READY && state.phase != Phase.PAUSED)
                     }
                     continue
                 }
@@ -151,7 +152,7 @@ fun BoardCanvas(
             .fillMaxSize()
             .testTag("game_board_canvas")
             .semantics {
-                contentDescription = "Twin game board. Drag left and right to steer both orbs in mirror."
+                contentDescription = "Twin game board. Slide left and right to steer both orbs in mirror."
             }
             .focusRequester(focusRequester)
             .focusable()
@@ -170,56 +171,61 @@ fun BoardCanvas(
                     }
                 } else false
             }
-            .pointerInput(viewModel) {
-                awaitPointerEventScope {
-                    var activePointerId: PointerId? = null
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val changes = event.changes
-                        val boardW = size.width.toFloat().coerceAtLeast(1f)
-                        val boardH = size.height.toFloat().coerceAtLeast(1f)
-                        val logicalScale = responsiveBoardScale(boardW, boardH)
-                        val drawnW = 100f * logicalScale
-                        val leftOffset = (boardW - drawnW) / 2f
+            .then(
+                if (inputEnabled) {
+                    Modifier.pointerInput(viewModel) {
+                        awaitPointerEventScope {
+                            var activePointerId: PointerId? = null
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val changes = event.changes
+                                val boardW = size.width.toFloat().coerceAtLeast(1f)
+                                val boardH = size.height.toFloat().coerceAtLeast(1f)
+                                val logicalScale = responsiveBoardScale(boardW, boardH)
+                                val drawnW = 100f * logicalScale
+                                val leftOffset = (boardW - drawnW) / 2f
 
-                        var claimedNewThisEvent = false
-                        if (activePointerId == null || !changes.any { it.id == activePointerId && it.pressed }) {
-                            for (i in changes.indices) {
-                                val ch = changes[i]
-                                if (ch.id == activePointerId && !ch.pressed) {
-                                    ch.consume()
-                                }
-                            }
-                            activePointerId = null
-                            val nextDown = changes.firstOrNull { it.pressed }
-                            if (nextDown != null) {
-                                activePointerId = nextDown.id
-                                val norm = ((nextDown.position.x - leftOffset) / drawnW).toDouble().coerceIn(0.0, 1.0)
-                                viewModel.onPointerDown(norm)
-                                nextDown.consume()
-                                claimedNewThisEvent = true
-                            }
-                        }
-
-                        if (!claimedNewThisEvent && activePointerId != null) {
-                            for (i in changes.indices) {
-                                val ch = changes[i]
-                                if (ch.id == activePointerId) {
-                                    if (!ch.pressed) {
-                                        activePointerId = null
-                                    } else {
-                                        val norm = ((ch.position.x - leftOffset) / drawnW).toDouble().coerceIn(0.0, 1.0)
-                                        viewModel.onPointerMove(norm)
+                                var claimedNewThisEvent = false
+                                if (activePointerId == null || !changes.any { it.id == activePointerId && it.pressed }) {
+                                    for (i in changes.indices) {
+                                        val ch = changes[i]
+                                        if (ch.id == activePointerId && !ch.pressed) {
+                                            ch.consume()
+                                        }
                                     }
-                                    ch.consume()
+                                    activePointerId = null
+                                    val nextDown = changes.firstOrNull { it.pressed }
+                                    if (nextDown != null) {
+                                        activePointerId = nextDown.id
+                                        val norm = ((nextDown.position.x - leftOffset) / drawnW).toDouble().coerceIn(0.0, 1.0)
+                                        viewModel.onPointerDown(norm)
+                                        nextDown.consume()
+                                        claimedNewThisEvent = true
+                                    }
+                                }
+
+                                if (!claimedNewThisEvent && activePointerId != null) {
+                                    for (i in changes.indices) {
+                                        val ch = changes[i]
+                                        if (ch.id == activePointerId) {
+                                            if (!ch.pressed) {
+                                                activePointerId = null
+                                            } else {
+                                                val norm = ((ch.position.x - leftOffset) / drawnW).toDouble().coerceIn(0.0, 1.0)
+                                                viewModel.onPointerMove(norm)
+                                            }
+                                            ch.consume()
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                } else {
+                    Modifier
                 }
-            }
+            )
     ) {
-        // Read frameCounter strictly inside draw phase to trigger redraw without recomposition
         @Suppress("UNUSED_VARIABLE")
         val tickRead = frameCounter
         val snap = viewModel.snapshot()
@@ -237,12 +243,13 @@ fun BoardCanvas(
         val currPal = zonePalettes[snap.currentZoneIndex.coerceIn(0, 4)]
         val pal = BoardPalettes.blend(prevPal, currPal, snap.zoneBlend)
 
-        val laneAColor = if (snap.lanesSwapped) pal.laneB else pal.laneA
-        val laneBColor = if (snap.lanesSwapped) pal.laneA else pal.laneB
+        drawRect(color = pal.laneA, topLeft = Offset.Zero, size = Size(size.width / 2f, size.height))
+        drawRect(color = pal.laneB, topLeft = Offset(size.width / 2f, 0f), size = Size(size.width / 2f, size.height))
 
-        // Full-bleed edge-to-edge lane background (zero top/bottom/side black bars)
-        drawRect(color = laneAColor, topLeft = Offset.Zero, size = Size(size.width / 2f, size.height))
-        drawRect(color = laneBColor, topLeft = Offset(size.width / 2f, 0f), size = Size(size.width / 2f, size.height))
+        val uiStateSnapshot = viewModel.uiState.value
+        val showBestLine = snap.phase == Phase.PLAYING &&
+            uiStateSnapshot.bestScore >= 10 &&
+            snap.score < uiStateSnapshot.bestScore
 
         translate(left = offsetX, top = 0f) {
             scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero) {
@@ -258,16 +265,16 @@ fun BoardCanvas(
                             drawBoardContent(
                                 snap = snap,
                                 pal = pal,
-                                laneAColor = laneAColor,
-                                laneBColor = laneBColor,
                                 visibleLogicalH = visibleLogicalH,
                                 orbScreenY = orbScreenY,
                                 yScaleRatio = yScaleRatio,
                                 hasSideGutters = offsetX > 1f,
+                                showBestLine = showBestLine,
+                                bestDashEffect = bestDashEffect,
                                 settings = settings,
-                                profile = profile,
+                                trailStyle = trailStyle,
                                 barCorner = barCorner,
-                                ghostStroke = ghostStroke,
+                                ringStroke = ringStroke,
                                 orbOutlineStroke = orbOutlineStroke,
                                 notchStroke = notchStroke,
                                 pulseStroke = pulseStroke,
@@ -279,16 +286,16 @@ fun BoardCanvas(
                     drawBoardContent(
                         snap = snap,
                         pal = pal,
-                        laneAColor = laneAColor,
-                        laneBColor = laneBColor,
                         visibleLogicalH = visibleLogicalH,
                         orbScreenY = orbScreenY,
                         yScaleRatio = yScaleRatio,
                         hasSideGutters = offsetX > 1f,
+                        showBestLine = showBestLine,
+                        bestDashEffect = bestDashEffect,
                         settings = settings,
-                        profile = profile,
+                        trailStyle = trailStyle,
                         barCorner = barCorner,
-                        ghostStroke = ghostStroke,
+                        ringStroke = ringStroke,
                         orbOutlineStroke = orbOutlineStroke,
                         notchStroke = notchStroke,
                         pulseStroke = pulseStroke,
@@ -303,36 +310,29 @@ fun BoardCanvas(
 private fun responsiveBoardScale(widthPx: Float, heightPx: Float): Float {
     val safeW = widthPx.coerceAtLeast(1f)
     val safeH = heightPx.coerceAtLeast(1f)
-    return if (safeH / safeW >= 1.5f) {
-        // Portrait phones: fill 100% width cleanly edge-to-edge
-        safeW / 100f
-    } else {
-        // Wide tablets/foldables/landscape: fill full height and center 100-unit play track
-        safeH / 150f
-    }
+    return if (safeH / safeW >= 1.5f) safeW / 100f else safeH / 150f
 }
 
 private fun DrawScope.drawBoardContent(
     snap: RenderSnapshot,
     pal: BoardPalette,
-    laneAColor: Color,
-    laneBColor: Color,
     visibleLogicalH: Float,
     orbScreenY: Float,
     yScaleRatio: Float,
     hasSideGutters: Boolean,
+    showBestLine: Boolean,
+    bestDashEffect: PathEffect,
     settings: GameSettings,
-    profile: PlayerProfile,
+    trailStyle: OrbTrailStyle,
     barCorner: CornerRadius,
-    ghostStroke: Stroke,
+    ringStroke: Stroke,
     orbOutlineStroke: Stroke,
     notchStroke: Stroke,
     pulseStroke: Stroke,
     starOffsets: FloatArray
 ) {
-    // 1. Track lane fill (guarantees crisp edges during death zoom too)
-    drawRect(color = laneAColor, topLeft = Offset.Zero, size = Size(50f, visibleLogicalH))
-    drawRect(color = laneBColor, topLeft = Offset(50f, 0f), size = Size(50f, visibleLogicalH))
+    drawRect(color = pal.laneA, topLeft = Offset.Zero, size = Size(50f, visibleLogicalH))
+    drawRect(color = pal.laneB, topLeft = Offset(50f, 0f), size = Size(50f, visibleLogicalH))
 
     if (hasSideGutters) {
         val edgeColor = pal.bar.copy(alpha = 0.18f)
@@ -340,7 +340,6 @@ private fun DrawScope.drawBoardContent(
         drawLine(edgeColor, Offset(100f, 0f), Offset(100f, visibleLogicalH), strokeWidth = 0.5f)
     }
 
-    // 2. Subtle accessibility lane textures + Void starfield across full height
     if (settings.laneTexturesEnabled) {
         val texColor = pal.bar.copy(alpha = 0.045f)
         val maxTexY = visibleLogicalH.toInt()
@@ -365,14 +364,23 @@ private fun DrawScope.drawBoardContent(
         }
     }
 
-    // 3. Orb baseline hairline right below orbs
+    if (showBestLine) {
+        val bestY = (orbScreenY * 0.28f).coerceAtLeast(18f)
+        drawLine(
+            color = pal.orbA.copy(alpha = 0.35f),
+            start = Offset(2f, bestY),
+            end = Offset(98f, bestY),
+            strokeWidth = 0.55f,
+            pathEffect = bestDashEffect
+        )
+    }
+
     drawRect(
         color = pal.bar.copy(alpha = 0.18f),
         topLeft = Offset(0f, orbScreenY + snap.orbR + 2.0f),
         size = Size(100f, 0.5f)
     )
 
-    // 4. Center divider bar + Sync glow (F1) spanning full height
     if (snap.syncLevel >= 1) {
         val glowAlpha = (0.14f + snap.syncLevel * 0.08f).coerceAtMost(0.55f)
         drawRect(
@@ -381,11 +389,8 @@ private fun DrawScope.drawBoardContent(
             size = Size(1.2f + snap.syncLevel * 0.5f, visibleLogicalH)
         )
     }
-    val dividerColor = if (snap.swapWarningActive) pal.orbA else pal.bar
-    drawRect(color = dividerColor, topLeft = Offset(49.6f, 0f), size = Size(0.8f, visibleLogicalH))
+    drawRect(color = pal.bar, topLeft = Offset(49.6f, 0f), size = Size(0.8f, visibleLogicalH))
 
-    // 5. Obstacle bars (responsive top-to-bottom travel aligned at orbScreenY)
-    val barColor = pal.bar.copy(alpha = snap.barAlpha)
     val pool = snap.bars
     val halfBar = Config.TH.toFloat() * 0.5f
     for (i in 0 until pool.capacity) {
@@ -400,7 +405,7 @@ private fun DrawScope.drawBoardContent(
 
         if (leftW > 0.2f) {
             drawRoundRect(
-                color = barColor,
+                color = pal.bar,
                 topLeft = Offset(x0 + 2f, y),
                 size = Size(leftW, Config.TH.toFloat()),
                 cornerRadius = barCorner
@@ -408,7 +413,7 @@ private fun DrawScope.drawBoardContent(
         }
         if (rightW > 0.2f) {
             drawRoundRect(
-                color = barColor,
+                color = pal.bar,
                 topLeft = Offset(x0 + rightStart, y),
                 size = Size(rightW, Config.TH.toFloat()),
                 cornerRadius = barCorner
@@ -416,39 +421,20 @@ private fun DrawScope.drawBoardContent(
         }
     }
 
-    // 6. Ghost orbs (outline-only, no collision) (F3)
-    if (snap.ghostActive && settings.showGhost) {
-        drawCircle(
-            color = pal.orbA.copy(alpha = 0.55f),
-            radius = snap.orbR,
-            center = Offset(snap.ghostAX, orbScreenY),
-            style = ghostStroke
-        )
-        drawCircle(
-            color = pal.orbB.copy(alpha = 0.55f),
-            radius = snap.orbR,
-            center = Offset(snap.ghostBX, orbScreenY),
-            style = ghostStroke
-        )
-    }
-
-    // 7. Orb trails (ring buffer, zero allocation)
     if (!settings.reducedMotion && snap.trail.count > 0) {
         val trail = snap.trail
         val cap = trail.capacity
         val cnt = trail.count
-        val isRibbon = profile.equippedTrailId == "trail_ribbon"
-        val isRings = profile.equippedTrailId == "trail_rings"
         for (idx in 0 until cnt) {
             val bufIdx = (trail.head + idx) % cap
             val frac = (idx + 1).toFloat() / cnt.toFloat()
             val alpha = Config.TRAIL_MAX_ALPHA.toFloat() * frac
-            val rTrail = if (isRibbon) snap.orbR * (0.4f + 0.5f * frac) else snap.orbR
+            val rTrail = if (trailStyle == OrbTrailStyle.RIBBON) snap.orbR * (0.4f + 0.5f * frac) else snap.orbR
             val ax = trail.ax[bufIdx].toFloat()
             val bx = trail.bx[bufIdx].toFloat()
-            if (isRings) {
-                drawCircle(pal.orbA.copy(alpha = alpha), rTrail, Offset(ax, orbScreenY), style = ghostStroke)
-                drawCircle(pal.orbB.copy(alpha = alpha), rTrail, Offset(bx, orbScreenY), style = ghostStroke)
+            if (trailStyle == OrbTrailStyle.RINGS) {
+                drawCircle(pal.orbA.copy(alpha = alpha), rTrail, Offset(ax, orbScreenY), style = ringStroke)
+                drawCircle(pal.orbB.copy(alpha = alpha), rTrail, Offset(bx, orbScreenY), style = ringStroke)
             } else {
                 drawCircle(pal.orbA.copy(alpha = alpha), rTrail, Offset(ax, orbScreenY))
                 drawCircle(pal.orbB.copy(alpha = alpha), rTrail, Offset(bx, orbScreenY))
@@ -456,7 +442,6 @@ private fun DrawScope.drawBoardContent(
         }
     }
 
-    // 8. Player Orbs (with distinct accessibility shapes + invulnerability blink)
     val orbAlpha = if (snap.invulnerableRemainingSec > 0f) {
         if (((snap.invulnerableRemainingSec * 10f).toInt() % 2) == 0) 0.45f else 1.0f
     } else 1.0f
@@ -464,7 +449,6 @@ private fun DrawScope.drawBoardContent(
     val orbACenter = Offset(snap.orbAX, orbScreenY)
     val orbBCenter = Offset(snap.orbBX, orbScreenY)
 
-    // Orb A: filled circle + ring notch
     drawCircle(pal.orbA.copy(alpha = orbAlpha), snap.orbR, orbACenter)
     drawCircle(pal.bar.copy(alpha = orbAlpha * 0.85f), snap.orbR, orbACenter, style = orbOutlineStroke)
     drawArc(
@@ -477,12 +461,10 @@ private fun DrawScope.drawBoardContent(
         style = notchStroke
     )
 
-    // Orb B: filled circle + center dot
     drawCircle(pal.orbB.copy(alpha = orbAlpha), snap.orbR, orbBCenter)
     drawCircle(pal.bar.copy(alpha = orbAlpha * 0.85f), snap.orbR, orbBCenter, style = orbOutlineStroke)
     drawCircle(Color.White.copy(alpha = orbAlpha * 0.92f), snap.orbR * 0.30f, orbBCenter)
 
-    // 9. Particles (pulse rings, near-miss flash, death bursts)
     if (!settings.reducedMotion) {
         val pPool = snap.particles
         val oyOffset = orbScreenY - Config.OY.toFloat()
@@ -493,7 +475,7 @@ private fun DrawScope.drawBoardContent(
             val pColor = if (p.lane == 0) pal.orbA else pal.orbB
             val py = p.y.toFloat() + oyOffset
             when (p.kind) {
-                1 -> { // Expanding pass pulse ring
+                1 -> {
                     drawCircle(
                         color = pColor.copy(alpha = (1f - t) * 0.65f),
                         radius = snap.orbR + t * 5.0f,
@@ -501,7 +483,7 @@ private fun DrawScope.drawBoardContent(
                         style = pulseStroke
                     )
                 }
-                2 -> { // Near-miss flash
+                2 -> {
                     if (settings.nearMissEffects) {
                         drawCircle(
                             color = Color.White.copy(alpha = (1f - t) * 0.8f),
@@ -511,7 +493,7 @@ private fun DrawScope.drawBoardContent(
                         )
                     }
                 }
-                else -> { // Burst particle
+                else -> {
                     drawCircle(
                         color = pColor.copy(alpha = 1f - t),
                         radius = (p.radius * (1f - t * 0.5f)).toFloat(),

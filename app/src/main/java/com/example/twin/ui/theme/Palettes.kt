@@ -22,33 +22,27 @@ object BoardPalettes {
 
     fun basePalette(
         orbId: String,
-        laneId: String,
         darkTheme: Boolean,
         colorBlindMode: Boolean
     ): BoardPalette {
-        val effectiveOrbId = if (colorBlindMode) "orb_cb_deut" else orbId
-        val effectiveLaneId = if (colorBlindMode) "lane_cb_deut" else laneId
+        val orbItem = CosmeticCatalog.byId(orbId) ?: CosmeticCatalog.orbs.first()
 
-        val orbItem = CosmeticCatalog.byId(effectiveOrbId) ?: CosmeticCatalog.orbs.first()
-        val laneItem = CosmeticCatalog.byId(effectiveLaneId) ?: CosmeticCatalog.lanes.first()
-
-        var laneA = Color(laneItem.laneAHex)
-        var laneB = Color(laneItem.laneBHex)
-        var orbA = Color(orbItem.primaryHex)
-        var orbB = Color(orbItem.secondaryHex)
+        var laneA = if (colorBlindMode) Color(0xFFFDE2B8) else TwinTokens.LightLaneA
+        var laneB = if (colorBlindMode) Color(0xFFCFE8FF) else TwinTokens.LightLaneB
+        var orbA = if (colorBlindMode) Color(0xFFE66100) else Color(orbItem.primaryHex)
+        var orbB = if (colorBlindMode) Color(0xFF005AB5) else Color(orbItem.secondaryHex)
         var bar = if (darkTheme) TwinTokens.DarkBar else TwinTokens.LightBar
 
-        if (darkTheme && effectiveLaneId == "lane_classic") {
-            laneA = TwinTokens.DarkLaneA
-            laneB = TwinTokens.DarkLaneB
-            orbA = TwinTokens.DarkOrbA
-            orbB = TwinTokens.DarkOrbB
-        } else if (darkTheme && effectiveLaneId != "lane_midnight") {
-            // Darken bright paper lanes smoothly for dark theme while keeping contrast >= 4.5:1
-            laneA = lerp(laneA, Color(0xFF1A1E28), 0.72f)
-            laneB = lerp(laneB, Color(0xFF141B2B), 0.72f)
-            orbA = lerp(orbA, Color.White, 0.16f)
-            orbB = lerp(orbB, Color.White, 0.18f)
+        if (darkTheme) {
+            laneA = if (colorBlindMode) Color(0xFF1F2430) else TwinTokens.DarkLaneA
+            laneB = if (colorBlindMode) Color(0xFF131A29) else TwinTokens.DarkLaneB
+            if (!colorBlindMode) {
+                orbA = lerp(orbA, Color.White, 0.14f)
+                orbB = lerp(orbB, Color.White, 0.16f)
+            } else {
+                orbA = Color(0xFFFF8533)
+                orbB = Color(0xFF3399FF)
+            }
         }
 
         // Ensure bar contrast against both lanes >= 4.5:1
@@ -96,7 +90,6 @@ object BoardPalettes {
                 laneB = lerp(base.laneB, Color(0xFF957DAD), if (darkTheme) 0.22f else 0.22f)
             )
         }
-        // Validate contrast invariant >= 4.5:1 for bar vs both lanes
         val safeBar = if (contrastRatio(raw.bar, raw.laneA) < 4.5 || contrastRatio(raw.bar, raw.laneB) < 4.5) {
             if (relativeLuminance(raw.laneA) < 0.35) Color(0xFFF4F6FA) else Color(0xFF1B1F2A)
         } else {
@@ -128,7 +121,7 @@ object BoardPalettes {
         return (bright + 0.05) / (dark + 0.05)
     }
 
-    private fun relativeLuminance(c: Color): Double {
+    fun relativeLuminance(c: Color): Double {
         fun channel(v: Float): Double =
             if (v <= 0.03928f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
         return 0.2126 * channel(c.red) + 0.7152 * channel(c.green) + 0.0722 * channel(c.blue)

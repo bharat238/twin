@@ -1,6 +1,6 @@
 # Twin — Native Android (Kotlin + Jetpack Compose)
 
-Two worlds, one finger. A deterministic 120 Hz one-thumb mirrored arcade game.
+Two worlds, one finger. A deterministic 120 Hz one-thumb mirrored arcade game with a worldwide Google Play Games leaderboard, AdMob monetization, and Google Play Billing Ad-Free options.
 
 ## Pinned Versions (`gradle/libs.versions.toml`)
 - **AGP**: `9.1.1`
@@ -11,17 +11,19 @@ Two worlds, one finger. A deterministic 120 Hz one-thumb mirrored arcade game.
 - **Navigation Compose**: `2.8.9`
 - **Room**: `2.7.0`
 - **DataStore Preferences**: `1.1.7`
+- **Google Play Services Ads (+ UMP)**: `25.5.0`
+- **Google Play Services Games v2**: `22.1.0`
+- **Google Play Billing KTX**: `9.1.0`
 - **Robolectric**: `4.16.1`
 
 ## Build & Test Commands
-- Compile debug APK: `gradle :app:assembleDebug`
-- Run unit & Robolectric tests: `gradle :app:testDebugUnitTest`
-- Build signed release AAB (set `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD` env vars): `gradle :app:bundleRelease`
+- Run full unit & Robolectric test suite: `gradle :app:testDebugUnitTest --console=plain`
+- Build debug APK: `gradle :app:assembleDebug --console=plain`
+- Build signed release AAB (requires `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD` env vars): `gradle :app:bundleRelease --console=plain`
 
-## Manual Play Console & SDK Steps Before Production Release
-1. **AdMob & UMP**: Add `com.google.android.gms:play-services-ads` and `com.google.android.ump:user-messaging-platform` to `libs.versions.toml`, set your `APPLICATION_ID` meta-data in `AndroidManifest.xml`, and toggle `BuildConfig.ENABLE_REAL_ADS = true` with production ad unit IDs via Secrets / `.env`.
-2. **Play Billing**: Add `com.android.billingclient:billing-ktx`, create products `remove_ads`, `starter_bundle`, `coins_small`, `coins_medium` in Play Console, and flip `BuildConfig.ENABLE_REAL_BILLING = true`.
-3. **Play Games Services v2**: Add `com.google.android.gms:play-services-games-v2`, link the app in Play Console, replace IDs in `GamesIds.kt`, and flip `BuildConfig.ENABLE_REAL_PLAY_GAMES = true`.
-4. **In-App Review**: Add `com.google.android.play:review-ktx` and wire `RealReviewManager`.
-5. **Typography**: Bundled `Archivo Black` and `Archivo` TTF files reside in `app/src/main/res/font/`.
-6. **App Signing & Testing**: Complete Play Console Data Safety, Content Rating, Privacy Policy URL, and closed testing rules (VERIFY current tester count/duration rules in Play Console for personal accounts).
+## Single-Source SDK IDs (`gradle.properties`)
+Replace Google's sample AdMob test IDs and placeholder Play Games IDs in `gradle.properties` before uploading to Play Console:
+- `TWIN_ADMOB_APP_ID`, `TWIN_AD_BANNER_ID`, `TWIN_AD_INTERSTITIAL_ID`, `TWIN_AD_REWARDED_ID`
+- `TWIN_GAME_SERVICES_PROJECT_ID`, `TWIN_LEADERBOARD_ID`
+
+See `docs/RELEASE_CHECKLIST.md`, `docs/PRIVACY_POLICY.md`, and `docs/STORE_LISTING.md` for full Play Console release instructions.

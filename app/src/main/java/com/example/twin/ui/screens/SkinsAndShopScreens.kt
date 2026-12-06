@@ -9,16 +9,21 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -27,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,11 +39,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -47,19 +56,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.CosmeticCatalog
-import com.example.twin.domain.model.CosmeticItem
-import com.example.twin.domain.model.CosmeticType
+import com.example.twin.domain.model.OrbSkin
 import com.example.twin.domain.model.PlayerProfile
-import com.example.twin.domain.usecase.EconomyConfig
-import com.example.twin.platform.billing.BillingProduct
-import com.example.twin.platform.billing.PurchaseOutcome
+import com.example.twin.ui.theme.AdaptiveBanner
 import com.example.twin.ui.theme.BoardPalettes
 import com.example.twin.ui.theme.LocalTwinColors
-import com.example.twin.ui.theme.TwinButton
-import com.example.twin.ui.theme.TwinButtonStyle
 import com.example.twin.ui.theme.TwinCard
 import com.example.twin.ui.theme.TwinChip
-import com.example.twin.ui.theme.TwinSegmentedControl
+import com.example.twin.ui.theme.TwinConfirmDialog
 import com.example.twin.ui.theme.TwinTokens
 import com.example.twin.ui.theme.TwinTopBar
 import kotlinx.coroutines.launch
@@ -74,20 +78,14 @@ fun SkinsScreen(
     val colors = LocalTwinColors.current
     val scope = rememberCoroutineScope()
     val unlockedIds by container.twinRepository.observeUnlockedIds()
-        .collectAsStateWithLifecycle(initialValue = emptySet())
-    var selectedTab by remember { mutableStateOf(CosmeticType.ORB) }
+        .collectAsStateWithLifecycle(initialValue = setOf("orb_classic"))
+    val isAdFree by container.isAdFree.collectAsStateWithLifecycle()
+    val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
+    var confirmBuySkin by remember { mutableStateOf<OrbSkin?>(null) }
+    var shortfallSkin by remember { mutableStateOf<OrbSkin?>(null) }
     var isStarted by remember { mutableStateOf(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { isStarted = true }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isStarted = false }
-
-    val items = remember(selectedTab) {
-        when (selectedTab) {
-            CosmeticType.ORB -> CosmeticCatalog.orbs
-            CosmeticType.LANE -> CosmeticCatalog.lanes
-            CosmeticType.TRAIL -> CosmeticCatalog.trails
-            CosmeticType.TITLE -> CosmeticCatalog.titles
-        }
-    }
 
     val previewPhase = if (isStarted) {
         val anim = rememberInfiniteTransition(label = "skins_preview")
@@ -101,15 +99,22 @@ fun SkinsScreen(
     } else {
         0f
     }
-    val previewPal = remember(profile.equippedOrbId, profile.equippedLaneId, colors.isDark) {
-        BoardPalettes.basePalette(profile.equippedOrbId, profile.equippedLaneId, colors.isDark, false)
+
+    val previewPal = remember(profile.equippedOrbId, colors.isDark) {
+        BoardPalettes.basePalette(profile.equippedOrbId, colors.isDark, colorBlindMode = false)
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -122,19 +127,18 @@ fun SkinsScreen(
                 title = stringResource(R.string.skins_title),
                 onBack = onBack,
                 trailing = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TwinChip(text = stringResource(R.string.coins_label, profile.coins), containerColor = colors.laneA)
-                        TwinChip(text = stringResource(R.string.shards_label, profile.shards), containerColor = colors.laneB)
-                    }
+                    TwinChip(
+                        text = stringResource(R.string.coins_label, profile.coins),
+                        containerColor = colors.laneA
+                    )
                 }
             )
 
-            // Live animated mini-board preview
             TwinCard {
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(110.dp)
+                        .height(104.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .border(2.dp, colors.ink, RoundedCornerShape(12.dp))
                 ) {
@@ -144,7 +148,7 @@ fun SkinsScreen(
                     val u = 0.5f + 0.35f * sin(previewPhase)
                     val ax = 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * u
                     val bx = size.width / 2f + 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * (1f - u)
-                    val oy = size.height * 0.68f
+                    val oy = size.height * 0.66f
                     drawCircle(previewPal.orbA, 12.dp.toPx(), Offset(ax, oy))
                     drawCircle(previewPal.bar, 12.dp.toPx(), Offset(ax, oy), style = Stroke(3f))
                     drawCircle(previewPal.orbB, 12.dp.toPx(), Offset(bx, oy))
@@ -152,180 +156,175 @@ fun SkinsScreen(
                 }
             }
 
-            TwinSegmentedControl(
-                options = listOf(
-                    CosmeticType.ORB to stringResource(R.string.tab_orbs),
-                    CosmeticType.LANE to stringResource(R.string.tab_lanes),
-                    CosmeticType.TRAIL to stringResource(R.string.tab_trails),
-                    CosmeticType.TITLE to stringResource(R.string.tab_titles)
-                ),
-                selected = selectedTab,
-                onSelect = { selectedTab = it }
-            )
+            shortfallSkin?.let { locked ->
+                val need = (locked.costCoins - profile.coins).coerceAtLeast(1)
+                TwinCard(containerColor = colors.laneB) {
+                    Text(
+                        text = "${locked.name.uppercase()} · ${stringResource(R.string.skins_need_more_coins, need)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                        modifier = Modifier.testTag("skins_shortfall_banner")
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.skins_earn_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted
+                    )
+                }
+            }
 
-            items.forEach { item ->
-                CosmeticRowCard(
-                    item = item,
-                    owned = item.id in unlockedIds,
-                    equipped = item.id == profile.equippedOrbId ||
-                        item.id == profile.equippedLaneId ||
-                        item.id == profile.equippedTrailId ||
-                        item.id == profile.equippedTitleId,
-                    canAffordCoins = profile.coins >= item.costCoins,
-                    canAffordShards = profile.shards >= EconomyConfig.SHARDS_FOR_UNLOCK,
-                    onEquip = { scope.launch { container.twinRepository.equipCosmetic(item.id) } },
-                    onBuyCoins = {
-                        scope.launch {
-                            if (container.twinRepository.purchaseCosmetic(item.id, useShards = false)) {
-                                container.audioEngine.playUnlock()
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val cols = if (maxWidth < 330.dp) 2 else 3
+                val rows = CosmeticCatalog.orbs.chunked(cols)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { skin ->
+                                val owned = skin.id in unlockedIds
+                                val equipped = skin.id == profile.equippedOrbId
+                                val canAfford = profile.coins >= skin.costCoins
+                                OrbSkinGridCard(
+                                    skin = skin,
+                                    owned = owned,
+                                    equipped = equipped,
+                                    canAfford = canAfford,
+                                    onTap = {
+                                        container.audioEngine.playUiTap()
+                                        if (owned) {
+                                            shortfallSkin = null
+                                            if (!equipped) {
+                                                scope.launch { container.twinRepository.equipOrbSkin(skin.id) }
+                                            }
+                                        } else if (canAfford) {
+                                            shortfallSkin = null
+                                            confirmBuySkin = skin
+                                        } else {
+                                            shortfallSkin = skin
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-                        }
-                    },
-                    onBuyShards = {
-                        scope.launch {
-                            if (container.twinRepository.purchaseCosmetic(item.id, useShards = true)) {
-                                container.audioEngine.playUnlock()
+                            repeat(cols - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
-                )
+                }
             }
         }
+    }
+    AdaptiveBanner(isAdFree = isAdFree, canRequestAds = canRequestAds)
+    }
+
+    confirmBuySkin?.let { target ->
+        TwinConfirmDialog(
+            title = "Unlock ${target.name}?",
+            body = "Buy and equip ${target.name} for ${target.costCoins} coins?",
+            confirmText = stringResource(R.string.btn_confirm),
+            dismissText = stringResource(R.string.btn_cancel),
+            onConfirm = {
+                confirmBuySkin = null
+                scope.launch {
+                    if (container.twinRepository.purchaseOrbSkin(target.id)) {
+                        container.audioEngine.playUnlock()
+                    }
+                }
+            },
+            onDismiss = { confirmBuySkin = null }
+        )
     }
 }
 
 @Composable
-private fun CosmeticRowCard(
-    item: CosmeticItem,
+private fun OrbSkinGridCard(
+    skin: OrbSkin,
     owned: Boolean,
     equipped: Boolean,
-    canAffordCoins: Boolean,
-    canAffordShards: Boolean,
-    onEquip: () -> Unit,
-    onBuyCoins: () -> Unit,
-    onBuyShards: () -> Unit
+    canAfford: Boolean,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
-    TwinCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = item.name.uppercase(), style = MaterialTheme.typography.titleMedium, color = colors.ink)
-                if (item.colorBlindSafe) {
-                    Spacer(Modifier.height(4.dp))
-                    TwinChip(text = stringResource(R.string.badge_colorblind), containerColor = colors.laneB)
-                }
-            }
-            if (owned) {
-                TwinButton(
-                    text = stringResource(if (equipped) R.string.btn_equipped else R.string.btn_equip),
-                    onClick = onEquip,
-                    enabled = !equipped,
-                    style = if (equipped) TwinButtonStyle.GHOST else TwinButtonStyle.SECONDARY,
-                    modifier = Modifier.widthIn(min = 110.dp, max = 130.dp)
-                )
-            } else {
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TwinButton(
-                        text = stringResource(R.string.btn_buy_coins, item.costCoins),
-                        onClick = onBuyCoins,
-                        enabled = canAffordCoins,
-                        modifier = Modifier.widthIn(min = 128.dp, max = 150.dp)
-                    )
-                    if (canAffordShards) {
-                        TwinButton(
-                            text = stringResource(R.string.btn_unlock_shards, EconomyConfig.SHARDS_FOR_UNLOCK),
-                            onClick = onBuyShards,
-                            style = TwinButtonStyle.GHOST,
-                            modifier = Modifier.widthIn(min = 128.dp, max = 150.dp)
-                        )
-                    }
-                }
-            }
-        }
+    val shape = RoundedCornerShape(16.dp)
+    val bg = when {
+        equipped -> colors.laneA
+        owned -> colors.card
+        else -> colors.card.copy(alpha = 0.86f)
     }
-}
-
-@Composable
-fun ShopScreen(
-    container: AppContainer,
-    profile: PlayerProfile,
-    onBack: () -> Unit
-) {
-    val colors = LocalTwinColors.current
-    val scope = rememberCoroutineScope()
-    var products by remember { mutableStateOf<List<BillingProduct>>(emptyList()) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        products = container.billingManager.queryProducts()
+    val borderWidth = if (equipped) 3.dp else 2.dp
+    val statusText = when {
+        equipped -> stringResource(R.string.btn_equipped).uppercase()
+        owned -> stringResource(R.string.btn_equip).uppercase()
+        else -> stringResource(R.string.btn_buy_coins, skin.costCoins).uppercase()
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = modifier
+            .defaultMinSize(minHeight = 128.dp)
+            .clip(shape)
+            .background(bg)
+            .border(borderWidth, if (equipped) colors.ink else colors.ink.copy(alpha = 0.72f), shape)
+            .clickable(onClick = onTap)
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .alpha(if (!owned && !canAfford) 0.72f else 1f)
+            .testTag("skin_card_${skin.id}"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(
-            modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TwinTopBar(title = stringResource(R.string.shop_title), onBack = onBack)
+        Canvas(modifier = Modifier.size(width = 50.dp, height = 28.dp)) {
+            val r = 10.dp.toPx()
+            drawCircle(Color(skin.primaryHex), r, Offset(15.dp.toPx(), size.height / 2f))
+            drawCircle(colors.ink, r, Offset(15.dp.toPx(), size.height / 2f), style = Stroke(2.dp.toPx()))
+            drawCircle(Color(skin.secondaryHex), r, Offset(35.dp.toPx(), size.height / 2f))
+            drawCircle(colors.ink, r, Offset(35.dp.toPx(), size.height / 2f), style = Stroke(2.dp.toPx()))
+        }
 
-            TwinCard(containerColor = colors.laneA) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = skin.name,
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            if (skin.colorBlindSafe) {
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = stringResource(R.string.shop_disclaimer),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.ink
+                    text = "CB SAFE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
                 )
             }
+        }
 
-            if (statusMessage != null) {
-                TwinChip(text = statusMessage.orEmpty(), containerColor = colors.laneB)
-            }
-
-            products.forEach { prod ->
-                val isOwned = (prod.id == "remove_ads" && profile.removeAdsOwned) ||
-                    (prod.id == "starter_bundle" && profile.starterBundleOwned)
-                TwinCard {
-                    Text(text = prod.title.uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                    Spacer(Modifier.height(4.dp))
-                    Text(text = prod.description, style = MaterialTheme.typography.bodyMedium, color = colors.muted)
-                    Spacer(Modifier.height(10.dp))
-                    TwinButton(
-                        text = if (isOwned) stringResource(R.string.shop_owned) else prod.formattedPrice,
-                        onClick = {
-                            scope.launch {
-                                val res = container.billingManager.purchase(prod.id)
-                                statusMessage = when (res) {
-                                    is PurchaseOutcome.Success -> "Unlocked ${prod.title}"
-                                    is PurchaseOutcome.Cancelled -> "Purchase cancelled"
-                                    is PurchaseOutcome.Pending -> "Purchase pending"
-                                    is PurchaseOutcome.Error -> res.message
-                                }
-                            }
-                        },
-                        enabled = !isOwned
-                    )
-                }
-            }
-
-            TwinButton(
-                text = stringResource(R.string.shop_restore),
-                onClick = {
-                    scope.launch {
-                        container.billingManager.restorePurchases()
-                        statusMessage = "Purchases checked"
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(
+                    when {
+                        equipped -> colors.orbA
+                        owned -> colors.laneB
+                        canAfford -> colors.orbB
+                        else -> colors.bg
                     }
-                },
-                style = TwinButtonStyle.GHOST
+                )
+                .border(1.5.dp, colors.ink, RoundedCornerShape(8.dp))
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (equipped || (!owned && canAfford)) Color.White else colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

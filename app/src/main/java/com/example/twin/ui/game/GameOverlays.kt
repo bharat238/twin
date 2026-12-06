@@ -1,6 +1,9 @@
 package com.example.twin.ui.game
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -18,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,12 +28,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -54,12 +57,13 @@ import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudStyle
 import com.example.twin.engine.Config
-import com.example.twin.engine.GameMode
+import com.example.twin.ui.theme.AdaptiveBanner
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinButton
 import com.example.twin.ui.theme.TwinButtonStyle
 import com.example.twin.ui.theme.TwinCard
 import com.example.twin.ui.theme.TwinChip
+import com.example.twin.ui.theme.TwinSliderRow
 import com.example.twin.ui.theme.TwinToggleRow
 
 @Composable
@@ -74,15 +78,6 @@ fun GameHud(
     val hudScale = settings.hudScale.factor
 
     Box(modifier = modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
-        // Score HUD (Divider / Top / Minimal)
-        val scoreText = if (uiState.mode == GameMode.ZEN) {
-            val m = uiState.zenElapsedSec / 60
-            val s = uiState.zenElapsedSec % 60
-            "%d:%02d".format(m, s)
-        } else {
-            uiState.score.toString()
-        }
-
         val scoreAlignment = when (settings.hudStyle) {
             HudStyle.DIVIDER -> Alignment.TopCenter
             HudStyle.TOP -> Alignment.TopStart
@@ -110,12 +105,12 @@ fun GameHud(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = scoreText,
+                            text = uiState.score.toString(),
                             style = MaterialTheme.typography.displayLarge.copy(fontSize = (40f * hudScale).sp),
                             color = colors.ink,
                             modifier = Modifier.testTag("hud_score")
                         )
-                        if (settings.hudStyle != HudStyle.MINIMAL && uiState.mode != GameMode.ZEN && uiState.mode != GameMode.TUTORIAL) {
+                        if (settings.hudStyle != HudStyle.MINIMAL) {
                             Text(
                                 text = stringResource(R.string.best_label, uiState.bestScore).uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
@@ -125,7 +120,6 @@ fun GameHud(
                     }
                 }
 
-                // Sync pips (F1)
                 if (uiState.syncLevel > 0 && settings.hudStyle != HudStyle.MINIMAL) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -144,28 +138,24 @@ fun GameHud(
             }
         }
 
-        // Pause button placed opposite dominant hand
         val pauseAlign = if (settings.leftHanded) Alignment.TopStart else Alignment.TopEnd
-        if (uiState.mode != GameMode.TUTORIAL) {
-            IconButton(
-                onClick = onPauseClick,
-                modifier = Modifier
-                    .align(pauseAlign)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(colors.card.copy(alpha = 0.9f))
-                    .border(2.dp, colors.ink, CircleShape)
-                    .testTag("pause_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Pause,
-                    contentDescription = stringResource(R.string.paused_title),
-                    tint = colors.ink
-                )
-            }
+        IconButton(
+            onClick = onPauseClick,
+            modifier = Modifier
+                .align(pauseAlign)
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(colors.card.copy(alpha = 0.9f))
+                .border(2.dp, colors.ink, CircleShape)
+                .testTag("pause_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Pause,
+                contentDescription = stringResource(R.string.paused_title),
+                tint = colors.ink
+            )
         }
 
-        // Zone change banner
         AnimatedVisibility(
             visible = uiState.zoneBannerVisible,
             enter = fadeIn(),
@@ -175,24 +165,28 @@ fun GameHud(
             TwinChip(text = stringResource(R.string.zone_label, uiState.zoneName))
         }
 
-        // Achievement unlock toast (live region for TalkBack)
         AnimatedVisibility(
-            visible = uiState.achievementToast != null,
+            visible = uiState.milestoneBannerText != null,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 136.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 136.dp)
         ) {
-            TwinChip(
-                text = uiState.achievementToast.orEmpty(),
-                containerColor = colors.orbB,
-                textColor = Color.White
-            )
+            uiState.milestoneBannerText?.let { label ->
+                TwinChip(text = label, containerColor = colors.laneA)
+            }
         }
 
-        // Optional Debug Performance Overlay (Section 12)
+        AnimatedVisibility(
+            visible = uiState.calloutText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center).padding(bottom = 84.dp)
+        ) {
+            uiState.calloutText?.let { callout ->
+                TwinChip(text = callout, containerColor = colors.laneB)
+            }
+        }
+
         if (showDebugOverlay) {
             TwinChip(
                 text = "${uiState.fpsEstimate} FPS · %.1f ms".format(uiState.frameTimeMs),
@@ -229,7 +223,7 @@ fun PauseOverlay(
     onMenu: () -> Unit,
     onToggleMute: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
-    onToggleGhost: (Boolean) -> Unit,
+    onSensitivityChanged: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
@@ -237,6 +231,11 @@ fun PauseOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg.copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
         contentAlignment = Alignment.Center
@@ -250,7 +249,7 @@ fun PauseOverlay(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "${uiState.mode.name} · ${stringResource(R.string.score_label)} ${uiState.score}",
+                text = "${stringResource(R.string.score_label)} ${uiState.score}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.muted,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -267,10 +266,12 @@ fun PauseOverlay(
                 checked = settings.hapticIntensity != HapticIntensity.OFF,
                 onCheckedChange = onToggleHaptics
             )
-            TwinToggleRow(
-                title = stringResource(R.string.settings_show_ghost),
-                checked = settings.showGhost,
-                onCheckedChange = onToggleGhost
+            TwinSliderRow(
+                title = stringResource(R.string.settings_sensitivity),
+                valueLabel = { v -> "%.2fx".format(v) },
+                value = settings.sensitivity,
+                valueRange = 0.6f..2.0f,
+                onValueChangeFinished = onSensitivityChanged
             )
 
             Spacer(Modifier.height(14.dp))
@@ -300,20 +301,28 @@ fun PauseOverlay(
 @Composable
 fun GameOverOverlay(
     uiState: GameUiState,
+    reducedMotion: Boolean,
+    isAdFree: Boolean,
+    canRequestAds: Boolean,
     onAgain: () -> Unit,
-    onRetrySeed: () -> Unit,
     onMenu: () -> Unit,
-    onShare: () -> Unit,
     onContinueAd: () -> Unit,
-    onDoubleCoinsAd: () -> Unit,
+    onOpenPremium: () -> Unit = {},
+    onDismissMilestoneUpsell: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
+    val context = LocalContext.current
     val summary = uiState.lastDeathSummary
     val result = uiState.runApplyResult
     val unlocked = uiState.buttonsUnlocked
+    val displayScore by animateIntAsState(
+        targetValue = uiState.score,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 420),
+        label = "score_countup"
+    )
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg.copy(alpha = 0.72f))
@@ -321,11 +330,17 @@ fun GameOverOverlay(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {}
-            )
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
         TwinCard(modifier = Modifier.widthIn(max = 340.dp)) {
             val headline = if (result?.newBest == true) {
                 stringResource(R.string.game_over_new_best)
@@ -340,7 +355,7 @@ fun GameOverOverlay(
             )
 
             Text(
-                text = uiState.score.toString(),
+                text = displayScore.toString(),
                 style = MaterialTheme.typography.displayLarge,
                 color = colors.ink,
                 modifier = Modifier
@@ -361,19 +376,54 @@ fun GameOverOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                 ) {
-                    val coinsShown = if (uiState.doubleCoinsClaimed) {
-                        result.coinBreakdown.totalAwarded * 2
-                    } else {
-                        result.coinBreakdown.totalAwarded
-                    }
                     TwinChip(
-                        text = stringResource(R.string.game_over_coins_earned, coinsShown),
+                        text = stringResource(R.string.game_over_coins_earned, result.coinsAwarded),
                         containerColor = colors.laneA
                     )
                     if (summary != null && summary.maxSync >= 1) {
                         TwinChip(
                             text = stringResource(R.string.game_over_max_sync, summary.maxSync),
                             containerColor = colors.laneB
+                        )
+                    }
+                }
+            }
+
+            val rankAfter = uiState.worldRankAfterRun
+            if (rankAfter != null || uiState.savedOfflineForSync) {
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (rankAfter != null) {
+                        TwinChip(
+                            text = stringResource(R.string.gameover_rank_chip, rankAfter.rank),
+                            containerColor = colors.laneB
+                        )
+                        val delta = uiState.rankDeltaPlaces
+                        if (delta != null && delta > 0L) {
+                            Text(
+                                text = stringResource(R.string.gameover_rank_up, delta),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.orbA
+                            )
+                        } else {
+                            val pts = uiState.pointsToNextRank
+                            val nextRank = uiState.nextRankNumber
+                            if (pts != null && nextRank != null) {
+                                Text(
+                                    text = stringResource(R.string.gameover_next_rank, pts, nextRank),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.muted
+                                )
+                            }
+                        }
+                    } else if (uiState.savedOfflineForSync) {
+                        TwinChip(
+                            text = stringResource(R.string.lb_saved_offline),
+                            containerColor = colors.bg
                         )
                     }
                 }
@@ -407,9 +457,19 @@ fun GameOverOverlay(
                 }
             }
 
+            if (uiState.showFirstDeathTip) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Tip: Watch one orb cleanly — its twin mirrors across the center line.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.orbB,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             Spacer(Modifier.height(14.dp))
 
-            // Primary CTA in thumb zone
             TwinButton(
                 text = stringResource(R.string.btn_again),
                 onClick = onAgain,
@@ -417,21 +477,10 @@ fun GameOverOverlay(
                 testTag = "gameover_again_button"
             )
 
-            if (uiState.mode != GameMode.DAILY && uiState.mode != GameMode.PRACTICE_SEED) {
-                Spacer(Modifier.height(8.dp))
-                TwinButton(
-                    text = stringResource(R.string.btn_retry_seed),
-                    onClick = onRetrySeed,
-                    style = TwinButtonStyle.SECONDARY,
-                    enabled = unlocked,
-                    testTag = "gameover_retry_seed_button"
-                )
-            }
-
             if (uiState.continueAvailable) {
                 Spacer(Modifier.height(8.dp))
                 TwinButton(
-                    text = stringResource(R.string.btn_continue_ad),
+                    text = stringResource(if (isAdFree) R.string.btn_continue_free else R.string.btn_continue_ad),
                     onClick = onContinueAd,
                     style = TwinButtonStyle.SECONDARY,
                     enabled = unlocked,
@@ -439,13 +488,14 @@ fun GameOverOverlay(
                 )
             }
 
-            if (uiState.doubleCoinsAvailable && !uiState.doubleCoinsClaimed) {
-                Spacer(Modifier.height(8.dp))
-                TwinButton(
-                    text = stringResource(R.string.btn_double_coins_ad),
-                    onClick = onDoubleCoinsAd,
-                    style = TwinButtonStyle.GHOST,
-                    enabled = unlocked
+            if (uiState.rewardedUnavailable) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.ad_rewarded_unavailable),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().testTag("gameover_reward_status")
                 )
             }
 
@@ -455,14 +505,6 @@ fun GameOverOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TwinButton(
-                    text = stringResource(R.string.btn_share),
-                    onClick = onShare,
-                    style = TwinButtonStyle.GHOST,
-                    enabled = unlocked,
-                    modifier = Modifier.weight(1f),
-                    testTag = "gameover_share_button"
-                )
-                TwinButton(
                     text = stringResource(R.string.btn_menu),
                     onClick = onMenu,
                     style = TwinButtonStyle.GHOST,
@@ -470,14 +512,90 @@ fun GameOverOverlay(
                     modifier = Modifier.weight(1f),
                     testTag = "gameover_menu_button"
                 )
+                TwinButton(
+                    text = stringResource(R.string.btn_share),
+                    onClick = {
+                        val shareText = context.getString(R.string.share_message, uiState.score)
+                        val title = context.getString(R.string.share_chooser_title)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(intent, title)) }
+                    },
+                    style = TwinButtonStyle.GHOST,
+                    enabled = unlocked,
+                    modifier = Modifier.weight(1f),
+                    testTag = "gameover_share_button"
+                )
+            }
+
+            if (!isAdFree && uiState.showGameOverUpsell) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.premium_upsell_gameover),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.orbB,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = unlocked, onClick = onOpenPremium)
+                        .padding(vertical = 8.dp)
+                        .testTag("gameover_adfree_link")
+                )
+            }
+        }
+        }
+        AdaptiveBanner(isAdFree = isAdFree, canRequestAds = canRequestAds)
+    }
+
+    if (!isAdFree && uiState.showMilestoneUpsellCard) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.bg.copy(alpha = 0.85f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .padding(24.dp)
+                .testTag("gameover_milestone_upsell_card"),
+            contentAlignment = Alignment.Center
+        ) {
+            TwinCard(modifier = Modifier.widthIn(max = 320.dp)) {
+                Text(
+                    text = stringResource(R.string.premium_title).uppercase(),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.ink,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.premium_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(14.dp))
+                TwinButton(
+                    text = stringResource(R.string.settings_remove_ads),
+                    onClick = onOpenPremium,
+                    testTag = "milestone_upsell_go_button"
+                )
+                Spacer(Modifier.height(8.dp))
+                TwinButton(
+                    text = stringResource(R.string.premium_not_now),
+                    onClick = onDismissMilestoneUpsell,
+                    style = TwinButtonStyle.GHOST,
+                    testTag = "milestone_upsell_dismiss_button"
+                )
             }
         }
     }
 }
 
-/**
- * Tiny death map showing where on the board the run ended (F4).
- */
 @Composable
 fun DeathMapMini(
     deathLane: Int,
@@ -505,8 +623,6 @@ fun DeathMapMini(
 
 @Composable
 fun ReadyOverlay(
-    mode: GameMode,
-    modifierName: String?,
     onStart: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -519,18 +635,11 @@ fun ReadyOverlay(
     ) {
         TwinCard(modifier = Modifier.widthIn(max = 300.dp)) {
             Text(
-                text = mode.name.replace('_', ' '),
+                text = stringResource(R.string.app_name).uppercase(),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.ink,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
-            if (modifierName != null) {
-                Spacer(Modifier.height(4.dp))
-                TwinChip(
-                    text = modifierName,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
-            }
             Spacer(Modifier.height(8.dp))
             Text(
                 text = stringResource(R.string.touch_to_start),

@@ -1,8 +1,10 @@
 package com.example.twin.ui.screens
 
-import androidx.compose.foundation.Canvas
+import android.app.Activity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +14,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,18 +36,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.twin.di.AppContainer
-import com.example.twin.domain.model.StatsSummary
-import com.example.twin.engine.GameMode
+import com.example.twin.platform.games.GamesIds
+import com.example.twin.platform.games.LeaderboardSpan
+import com.example.twin.platform.games.LeaderboardView
+import com.example.twin.platform.games.MyRank
+import com.example.twin.platform.games.RankRow
+import com.example.twin.ui.theme.AdaptiveBanner
 import com.example.twin.ui.theme.LocalTwinColors
-import com.example.twin.ui.theme.OrbPairBadge
 import com.example.twin.ui.theme.TwinButton
 import com.example.twin.ui.theme.TwinButtonStyle
 import com.example.twin.ui.theme.TwinCard
@@ -48,122 +62,57 @@ import com.example.twin.ui.theme.TwinTopBar
 import kotlinx.coroutines.launch
 
 @Composable
-fun StatsScreen(
-    container: AppContainer,
-    onBack: () -> Unit
-) {
-    val colors = LocalTwinColors.current
-    val stats by container.twinRepository.observeStats()
-        .collectAsStateWithLifecycle(initialValue = StatsSummary())
-    val totalMins = (stats.totalPlayTimeMs / 60_000L).toInt()
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(
-            modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TwinTopBar(title = stringResource(R.string.stats_title), onBack = onBack)
-
-            TwinCard {
-                StatPairRow("Games Played", stats.gamesPlayed.toString(), "Total Passes", stats.totalPasses.toString())
-                Spacer(Modifier.height(10.dp))
-                StatPairRow("Classic Best", stats.bestClassic.toString(), "Hardcore Best", stats.bestHardcore.toString())
-                Spacer(Modifier.height(10.dp))
-                StatPairRow("Daily Best", stats.bestDaily.toString(), "Average Score", "%.1f".format(stats.averageScore))
-                Spacer(Modifier.height(10.dp))
-                StatPairRow(
-                    "Perfect Rate",
-                    "%.0f%%".format(stats.perfectRate * 100.0),
-                    "Play Time",
-                    "$totalMins min"
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "Lifetime Near-Misses: ${stats.lifetimeNearMisses}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.ink
-                )
-            }
-
-            // 7-day activity chart drawn directly in Compose Canvas
-            TwinCard {
-                Text(
-                    text = "7-DAY RUNS",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.ink
-                )
-                Spacer(Modifier.height(10.dp))
-                val maxVal = (stats.sevenDayCounts.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
-                Canvas(modifier = Modifier.fillMaxWidth().height(120.dp)) {
-                    val count = stats.sevenDayCounts.size.coerceAtLeast(1)
-                    val slotW = size.width / count
-                    val barW = slotW * 0.55f
-                    stats.sevenDayCounts.forEachIndexed { idx, (_, runs) ->
-                        val hFrac = runs.toFloat() / maxVal.toFloat()
-                        val barH = (size.height - 12f) * hFrac.coerceAtLeast(0.06f)
-                        val x = idx * slotW + (slotW - barW) / 2f
-                        drawRoundRect(
-                            color = if (runs > 0) colors.orbA else colors.muted.copy(alpha = 0.25f),
-                            topLeft = Offset(x, size.height - barH),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(8f, 8f)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-                    stats.sevenDayCounts.forEach { (day, runs) ->
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(runs.toString(), style = MaterialTheme.typography.labelSmall, color = colors.ink)
-                            Text(day, style = MaterialTheme.typography.labelSmall, color = colors.muted)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatPairRow(l1: String, v1: String, l2: String, v2: String) {
-    val colors = LocalTwinColors.current
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(l1.uppercase(), style = MaterialTheme.typography.labelSmall, color = colors.muted)
-            Text(v1, style = MaterialTheme.typography.headlineMedium, color = colors.ink)
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(l2.uppercase(), style = MaterialTheme.typography.labelSmall, color = colors.muted)
-            Text(v2, style = MaterialTheme.typography.headlineMedium, color = colors.ink)
-        }
-    }
-}
-
-@Composable
 fun LeaderboardsScreen(
     container: AppContainer,
     onBack: () -> Unit
 ) {
     val colors = LocalTwinColors.current
+    val context = LocalContext.current
+    val activity = context as? Activity
     val scope = rememberCoroutineScope()
-    var selectedMode by remember { mutableStateOf(GameMode.CLASSIC) }
-    val topRuns by container.twinRepository.observeTopRuns(selectedMode, 10)
+
+    val recentRuns by container.twinRepository.observeRecentRuns(25)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val signedIn by container.playGamesManager.isSignedIn.collectAsStateWithLifecycle()
+    val signedIn by container.playGamesManager.signedIn.collectAsStateWithLifecycle()
+    val isAdFree by container.isAdFree.collectAsStateWithLifecycle()
+    val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
+
+    var selectedSpan by remember { mutableStateOf(LeaderboardSpan.ALL_TIME) }
+    var selectedView by remember { mutableStateOf(LeaderboardView.TOP_25) }
+    var isLoading by remember { mutableStateOf(false) }
+    var worldRows by remember { mutableStateOf<List<RankRow>>(emptyList()) }
+    var spanRank by remember { mutableStateOf<MyRank?>(null) }
+    var refreshNonce by remember { mutableStateOf(0) }
+
+    LaunchedEffect(signedIn, selectedSpan, selectedView, refreshNonce) {
+        if (!signedIn || !GamesIds.isConfigured()) {
+            worldRows = emptyList()
+            spanRank = null
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        val force = refreshNonce > 0
+        container.playGamesManager.flushPendingScore(activity)
+        spanRank = container.playGamesManager.loadMyRank(activity, selectedSpan, forceRefresh = force)
+        worldRows = when (selectedView) {
+            LeaderboardView.TOP_25 -> container.playGamesManager.loadTop(activity, selectedSpan, 25, forceRefresh = force)
+            LeaderboardView.AROUND_ME -> container.playGamesManager.loadAroundMe(activity, selectedSpan, 11, forceRefresh = force)
+        }
+        isLoading = false
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -172,16 +121,42 @@ fun LeaderboardsScreen(
             modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            TwinTopBar(title = stringResource(R.string.leaderboards_title), onBack = onBack)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    TwinTopBar(title = stringResource(R.string.leaderboards_title), onBack = onBack)
+                }
+                IconButton(
+                    onClick = { refreshNonce++ },
+                    modifier = Modifier.size(48.dp).testTag("lb_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.lb_refresh),
+                        tint = colors.ink
+                    )
+                }
+            }
 
             TwinSegmentedControl(
                 options = listOf(
-                    GameMode.CLASSIC to "Classic",
-                    GameMode.HARDCORE to "Hardcore",
-                    GameMode.DAILY to "Daily"
+                    LeaderboardSpan.ALL_TIME to stringResource(R.string.lb_tab_all_time),
+                    LeaderboardSpan.WEEKLY to stringResource(R.string.lb_tab_weekly),
+                    LeaderboardSpan.DAILY to stringResource(R.string.lb_tab_daily)
                 ),
-                selected = selectedMode,
-                onSelect = { selectedMode = it }
+                selected = selectedSpan,
+                onSelect = { selectedSpan = it }
+            )
+
+            TwinSegmentedControl(
+                options = listOf(
+                    LeaderboardView.TOP_25 to stringResource(R.string.lb_view_top),
+                    LeaderboardView.AROUND_ME to stringResource(R.string.lb_view_around)
+                ),
+                selected = selectedView,
+                onSelect = { selectedView = it }
             )
 
             if (!signedIn) {
@@ -194,22 +169,122 @@ fun LeaderboardsScreen(
                     Spacer(Modifier.height(8.dp))
                     TwinButton(
                         text = stringResource(R.string.lb_sign_in),
-                        onClick = { scope.launch { container.playGamesManager.signIn() } },
-                        style = TwinButtonStyle.SECONDARY
+                        onClick = {
+                            scope.launch {
+                                val ok = container.playGamesManager.signInInteractive(activity)
+                                if (ok) refreshNonce++
+                            }
+                        },
+                        style = TwinButtonStyle.SECONDARY,
+                        testTag = "lb_signin_button"
+                    )
+                }
+            } else if (!GamesIds.isConfigured()) {
+                TwinCard(containerColor = colors.laneB) {
+                    Text(
+                        text = stringResource(R.string.lb_not_configured),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.ink
                     )
                 }
             }
 
+            spanRank?.let { me ->
+                TwinCard(containerColor = colors.laneA) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TwinChip(text = "#${me.rank}", containerColor = colors.card)
+                            Text(
+                                text = stringResource(R.string.lb_you).uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink
+                            )
+                        }
+                        Text(
+                            text = me.score.toString(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.ink
+                        )
+                    }
+                }
+            }
+
+            if (isLoading) {
+                TwinCard {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(32.dp))
+                    }
+                }
+            } else if (signedIn && GamesIds.isConfigured() && worldRows.isNotEmpty()) {
+                TwinCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        worldRows.forEach { row ->
+                            val rowBg = if (row.isMe) colors.laneA else colors.bg
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(rowBg)
+                                    .border(1.5.dp, if (row.isMe) colors.ink else colors.ink.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TwinChip(
+                                        text = "#${row.rank}",
+                                        containerColor = if (row.rank <= 3L) colors.laneB else colors.card
+                                    )
+                                    Text(
+                                        text = if (row.isMe) "${row.name} (${stringResource(R.string.lb_you)})" else row.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = row.score.toString(),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = colors.ink
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Local top runs always available offline or as personal fallback
             TwinCard {
-                if (topRuns.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.lb_local_best).uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(8.dp))
+                if (recentRuns.isEmpty()) {
                     Text(
-                        text = "No ranked runs yet in ${selectedMode.name}. Play a run to record your first score!",
+                        text = "No runs recorded yet. Play a run to set your first score!",
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.muted
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        topRuns.forEachIndexed { idx, (score, _) ->
+                        recentRuns.forEachIndexed { idx, (score, _) ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -228,93 +303,6 @@ fun LeaderboardsScreen(
             }
         }
     }
-}
-
-@Composable
-fun HowToPlayScreen(
-    onBack: () -> Unit,
-    onReplayTutorial: () -> Unit
-) {
-    val colors = LocalTwinColors.current
-    val cards = listOf(
-        "1. One Finger, Two Orbs" to "Drag left or right anywhere on the board. The orange orb follows you directly; the blue orb moves in exact mirror.",
-        "2. Slip Through Both Gaps" to "Bars alternate between the left and right lanes. Watch the incoming bar's lane and line up its orb.",
-        "3. Sync & Near-Misses" to "Centering the orb inside a gap lands a Perfect pass and builds Sync (up to x3 coins). Skimming an edge grants Near-Miss bonus coins.",
-        "4. Accessibility & Modes" to "Try Relative Drag in Settings if you prefer thumb delta movement, or Zen mode for relaxed no-death practice."
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(
-            modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TwinTopBar(title = stringResource(R.string.how_to_title), onBack = onBack)
-
-            TwinCard {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    OrbPairBadge(orbSize = 32.dp)
-                }
-            }
-
-            cards.forEach { (title, body) ->
-                TwinCard {
-                    Text(text = title.uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                    Spacer(Modifier.height(4.dp))
-                    Text(text = body, style = MaterialTheme.typography.bodyLarge, color = colors.muted)
-                }
-            }
-
-            TwinButton(
-                text = stringResource(R.string.how_to_replay_tutorial),
-                onClick = onReplayTutorial
-            )
-        }
-    }
-}
-
-@Composable
-fun AboutScreen(onBack: () -> Unit) {
-    val colors = LocalTwinColors.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(
-            modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TwinTopBar(title = stringResource(R.string.about_title), onBack = onBack)
-            TwinCard {
-                Text("TWIN · v1.0.0", style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Native Kotlin + Jetpack Compose arcade game built around a deterministic 120 Hz mirror simulation. No WebView, offline-first, no pay-to-win.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.muted
-                )
-            }
-            TwinCard {
-                Text("OPEN SOURCE LICENCES", style = MaterialTheme.typography.titleMedium, color = colors.ink)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "• Jetpack Compose, Navigation, Room, DataStore (Apache 2.0)\n• Kotlin Coroutines (Apache 2.0)\n• Archivo & Archivo Black Fonts (SIL Open Font License 1.1)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted
-                )
-            }
-        }
+    AdaptiveBanner(isAdFree = isAdFree, canRequestAds = canRequestAds)
     }
 }

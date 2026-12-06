@@ -7,10 +7,6 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
-/**
- * Faithful Kotlin transliteration of Twin_Demo.html step() with dt = 1/60s,
- * using the same seeded Rng for deterministic comparison against [Engine] (Core Gameplay Contract).
- */
 class ReferencePrototypeStepper(seed: Int) {
     private val rng = Rng(seed)
     var state = "play"
@@ -20,12 +16,10 @@ class ReferencePrototypeStepper(seed: Int) {
     var score = 0
     var next = 0.4
     var lane = 0
-    var deathTick = -1
 
     data class RefBar(val lane: Int, var y: Double, val g: Double, val gw: Double, var passed: Boolean = false)
     val rows = mutableListOf<RefBar>()
 
-    // Phase 9 retune: match Config.classicGapWidth / classicSpeed so 60Hz-vs-120Hz parity holds past old plateau.
     private fun gapW() = maxOf(Config.GAP_MIN, Config.GAP_START - Config.GAP_SHRINK_PER_SCORE * score)
     private fun speed() = minOf(Config.SPEED_CAP, Config.SPEED_START + Config.SPEED_SLOPE * score)
     private fun ax() = 4.0 + (50.0 - 8.0) * u
@@ -38,14 +32,13 @@ class ReferencePrototypeStepper(seed: Int) {
         lane = 1 - lane
     }
 
-    fun step(dt: Double, frameIdx: Int) {
+    fun step(dt: Double, @Suppress("UNUSED_PARAMETER") frameIdx: Int) {
         if (state != "play") return
         t += dt
         val k = 1.0 - exp(-dt / 0.035)
         u += (uT - u) * k
         if (t >= next) {
             spawn()
-            // Phase 9 retune: match Config.classicSpawnIntervalSec cadence.
             next = t + maxOf(Config.SPAWN_MIN_SEC, Config.SPAWN_START_SEC - Config.SPAWN_SLOPE * score)
         }
         val v = speed()
@@ -56,7 +49,6 @@ class ReferencePrototypeStepper(seed: Int) {
                 if (abs(ox - r.g) > r.gw / 2.0 - 3.4 * 0.35) {
                     if (state == "play") {
                         state = "over"
-                        deathTick = frameIdx
                     }
                 }
             }
@@ -74,7 +66,7 @@ class ParityTest {
     private fun runComparison(seed: Int, inputFn: (Double) -> Double) {
         val ref = ReferencePrototypeStepper(seed)
         val eng = Engine()
-        eng.configure(ModeRules(GameMode.CLASSIC, fairnessEnabled = false), seed)
+        eng.configure(GameRules(fairnessEnabled = false), seed)
         eng.start(seed)
 
         val dt60 = 1.0 / 60.0

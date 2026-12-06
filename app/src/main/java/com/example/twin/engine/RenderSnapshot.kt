@@ -23,10 +23,6 @@ class RenderSnapshot {
     var orbR: Float = Config.R.toFloat()
     var u: Float = 0.5f
 
-    var ghostActive: Boolean = false
-    var ghostAX: Float = 25f
-    var ghostBX: Float = 75f
-
     var score: Int = 0
     var passes: Int = 0
     var nearMisses: Int = 0
@@ -39,9 +35,6 @@ class RenderSnapshot {
     var zoneBlend: Float = 1f
     var zoneLoopCycle: Int = 0
 
-    var lanesSwapped: Boolean = false
-    var swapWarningActive: Boolean = false
-
     var invulnerableRemainingSec: Float = 0f
     var deathSlowMoProgress: Float = 0f // 0..1 during 1.2s beat
     var deathOrbLane: Int = 0
@@ -49,15 +42,11 @@ class RenderSnapshot {
     var shakeOffsetX: Float = 0f
     var shakeOffsetY: Float = 0f
 
-    var barAlpha: Float = 1f
-
     val bars: BarPool = BarPool(16)
     val barInterpolatedY: FloatArray = FloatArray(16)
     val trail: TrailBuffer = TrailBuffer(24)
     val particles: ParticlePool = ParticlePool(64)
 
-    var tutorialStep: Int = 0
-    var tutorialPasses: Int = 0
     var elapsedPlaySec: Double = 0.0
 }
 
@@ -80,13 +69,8 @@ sealed interface EngineEvent {
         val deathX: Double,
         val requiredSlewAtDeath: Double,
         val durationMs: Long,
-        val seed: Int,
-        val mode: GameMode,
-        val ghostBlob: ByteArray
+        val seed: Int
     ) : EngineEvent
     data object Paused : EngineEvent
     data object Resumed : EngineEvent
-    data object TutorialStepCompleted : EngineEvent
-    data object TutorialFinished : EngineEvent
-    data object ZenBounced : EngineEvent
 }

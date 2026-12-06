@@ -1,5 +1,6 @@
 package com.example.twin.ui.nav
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -28,65 +29,38 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
-import com.example.twin.domain.usecase.DailySchedule
-import com.example.twin.engine.GameMode
 import com.example.twin.ui.game.GameScreen
 import com.example.twin.ui.game.GameViewModel
-import com.example.twin.ui.screens.AboutScreen
-import com.example.twin.ui.screens.AchievementsScreen
-import com.example.twin.ui.screens.ConsentGateScreen
-import com.example.twin.ui.screens.DailyScreen
-import com.example.twin.ui.screens.HowToPlayScreen
 import com.example.twin.ui.screens.LeaderboardsScreen
 import com.example.twin.ui.screens.MenuScreen
-import com.example.twin.ui.screens.MissionsScreen
-import com.example.twin.ui.screens.ModesScreen
+import com.example.twin.ui.screens.PremiumScreen
 import com.example.twin.ui.screens.SettingsScreen
-import com.example.twin.ui.screens.ShopScreen
 import com.example.twin.ui.screens.SkinsScreen
 import com.example.twin.ui.screens.SplashScreen
-import com.example.twin.ui.screens.StatsScreen
-import com.example.twin.ui.screens.TrailScreen
 import com.example.twin.ui.theme.LocalTwinColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 object Routes {
     const val SPLASH = "splash"
-    const val CONSENT = "consent"
     const val MENU = "menu"
-    const val GAME = "game/{mode}/{seed}/{dailyScored}"
-    const val MODES = "modes"
-    const val DAILY = "daily"
+    const val GAME = "game"
+    const val LEADERBOARD = "leaderboard"
     const val SKINS = "skins"
-    const val SHOP = "shop"
-    const val TRAIL = "trail"
-    const val MISSIONS = "missions"
-    const val ACHIEVEMENTS = "achievements"
-    const val STATS = "stats"
-    const val LEADERBOARDS = "leaderboards"
     const val SETTINGS = "settings"
-    const val HOW_TO = "how_to"
-    const val ABOUT = "about"
-
-    fun game(mode: GameMode, seed: Int? = null, dailyScored: Boolean = false): String =
-        "game/${mode.name}/${seed ?: -1}/$dailyScored"
+    const val PREMIUM = "premium"
 }
 
 @Composable
 fun TwinNavHost(
     container: AppContainer,
-    initialShortcutMode: GameMode?,
     onExitApp: () -> Unit
 ) {
     val navController = rememberNavController()
@@ -97,9 +71,6 @@ fun TwinNavHost(
     val settings = settingsState ?: GameSettings()
 
     val profile by container.twinRepository.observeProfile().collectAsStateWithLifecycle(PlayerProfile())
-    val bests by container.twinRepository.observeAllBests().collectAsStateWithLifecycle(emptyMap())
-    val todayKey = remember(settings.lastPlayedDayKey) { DailySchedule.utcDayKey(container.trustedClock.nowUtcMs()) }
-
     var showDebugOverlay by rememberSaveable { mutableStateOf(false) }
 
     val vmFactory = remember(container) {
@@ -111,9 +82,12 @@ fun TwinNavHost(
         }
     }
 
-    LaunchedEffect(settings.consentStatus) {
-        container.latestConsentStatus = settings.consentStatus
-        container.adsManager.initialize(settings.consentStatus)
+    val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
+    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+    LaunchedEffect(canRequestAds, adFreeState.isAdFree) {
+        if (canRequestAds && !adFreeState.isAdFree) {
+            container.adsManager.initialize()
+        }
     }
 
     LaunchedEffect(settings) {
@@ -122,16 +96,9 @@ fun TwinNavHost(
 
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route
-    val currentGameMode = if (currentRoute == Routes.GAME) {
-        currentBackStackEntry?.arguments?.getString("mode")
-    } else {
-        null
-    }
-
     val shouldPlayMusic = currentRoute != null &&
         currentRoute != Routes.SPLASH &&
-        currentRoute != Routes.CONSENT &&
-        (currentRoute != Routes.GAME || currentGameMode == GameMode.ZEN.name)
+        currentRoute != Routes.GAME
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var isAppResumed by remember {
@@ -140,7 +107,10 @@ fun TwinNavHost(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> isAppResumed = true
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    scope.launch { container.billingManager.refreshEntitlements(force = false) }
+                }
                 Lifecycle.Event.ON_PAUSE -> isAppResumed = false
                 else -> Unit
             }
@@ -161,8 +131,8 @@ fun TwinNavHost(
     var lastNavAtMs by remember { mutableLongStateOf(0L) }
 
     fun canDispatchNav(route: String): Boolean {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (route == lastNavTarget && now - lastNavAtMs < 240L) return false
+        val now = SystemClock.uptimeMillis()
+        if (route == lastNavTarget && now - lastNavAtMs < 300L) return false
         lastNavTarget = route
         lastNavAtMs = now
         return true
@@ -178,30 +148,26 @@ fun TwinNavHost(
         }
     }
 
+    fun clearNavDebounce() {
+        lastNavTarget = ""
+        lastNavAtMs = 0L
+    }
+
     fun safePopBackStack() {
         if (navController.previousBackStackEntry == null) return
         val cur = navController.currentDestination?.route
-        if (cur == Routes.MENU || cur == Routes.SPLASH || cur == Routes.CONSENT) return
+        if (cur == Routes.MENU || cur == Routes.SPLASH) return
         if (!canDispatchNav("pop:$cur")) return
+        clearNavDebounce()
         container.audioEngine.playUiTap()
         navController.popBackStack()
-    }
-
-    fun launchGame(mode: GameMode, seed: Int? = null, dailyScored: Boolean = false) {
-        val dest = Routes.game(mode, seed, dailyScored)
-        if (!canDispatchNav(dest)) return
-        container.audioEngine.playUiTap()
-        navController.navigate(dest) {
-            launchSingleTop = true
-        }
     }
 
     val animDuration = if (settings.reducedMotion) 70 else 220
     val colors = LocalTwinColors.current
 
     fun isFadeOnlyPair(from: String?, to: String?): Boolean {
-        return from == Routes.GAME || to == Routes.GAME ||
-            from == Routes.SPLASH || from == Routes.CONSENT || to == Routes.CONSENT
+        return from == Routes.GAME || to == Routes.GAME || from == Routes.SPLASH
     }
 
     Box(
@@ -224,7 +190,6 @@ fun TwinNavHost(
                 }
             },
             exitTransition = {
-                // Keep outgoing screen opaque underneath so incoming screen fades smoothly with zero white gap
                 if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
                     fadeOut(animationSpec = tween(animDuration), targetAlpha = 0.99f)
                 } else {
@@ -236,7 +201,6 @@ fun TwinNavHost(
                 }
             },
             popEnterTransition = {
-                // Target screen sits underneath popped screen: keep it opaque so pop-out never flashes blank background
                 if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
                     fadeIn(animationSpec = tween(animDuration), initialAlpha = 0.99f)
                 } else {
@@ -259,182 +223,86 @@ fun TwinNavHost(
                 }
             }
         ) {
-        composable(Routes.SPLASH) {
-            SplashScreen(
-                settingsReady = settingsReady,
-                consentStatus = settings.consentStatus,
-                tutorialCompleted = settings.tutorialCompleted,
-                onDone = { needConsent, needTutorial ->
-                    val dest = when {
-                        needConsent -> Routes.CONSENT
-                        initialShortcutMode == GameMode.DAILY -> Routes.DAILY
-                        initialShortcutMode == GameMode.CLASSIC -> Routes.game(GameMode.CLASSIC)
-                        needTutorial -> Routes.game(GameMode.TUTORIAL)
-                        else -> Routes.MENU
-                    }
-                    scope.launch(Dispatchers.Main) {
-                        navController.navigate(dest) {
-                            popUpTo(Routes.SPLASH) { inclusive = true }
-                        }
-                    }
-                }
-            )
-        }
-
-        composable(Routes.CONSENT) {
-            ConsentGateScreen(
-                onChooseConsent = { personalised ->
-                    container.audioEngine.playUiTap()
-                    scope.launch(Dispatchers.Main) {
-                        val status = container.consentManager.resolveConsent(personalised)
-                        container.latestConsentStatus = status
-                        container.settingsRepository.update { it.copy(consentStatus = status) }
-                        val next = when {
-                            initialShortcutMode == GameMode.DAILY -> Routes.DAILY
-                            initialShortcutMode == GameMode.CLASSIC -> Routes.game(GameMode.CLASSIC)
-                            !settings.tutorialCompleted -> Routes.game(GameMode.TUTORIAL)
-                            else -> Routes.MENU
-                        }
-                        withContext(Dispatchers.Main) {
-                            navController.navigate(next) {
-                                popUpTo(Routes.CONSENT) { inclusive = true }
+            composable(Routes.SPLASH) {
+                SplashScreen(
+                    settingsReady = settingsReady,
+                    consentController = container.consentController,
+                    onDone = {
+                        scope.launch(Dispatchers.Main) {
+                            navController.navigate(Routes.MENU) {
+                                popUpTo(Routes.SPLASH) { inclusive = true }
                             }
                         }
                     }
-                }
-            )
-        }
+                )
+            }
 
-        composable(Routes.MENU) {
-            MenuScreen(
-                container = container,
-                profile = profile,
-                settings = settings,
-                bestClassic = bests[GameMode.CLASSIC] ?: 0,
-                onPlayClassic = { launchGame(GameMode.CLASSIC) },
-                onOpenDaily = { safeNavigate(Routes.DAILY) },
-                onOpenModes = { safeNavigate(Routes.MODES) },
-                onOpenSkins = { safeNavigate(Routes.SKINS) },
-                onOpenMissions = { safeNavigate(Routes.MISSIONS) },
-                onOpenTrail = { safeNavigate(Routes.TRAIL) },
-                onOpenAchievements = { safeNavigate(Routes.ACHIEVEMENTS) },
-                onOpenStats = { safeNavigate(Routes.STATS) },
-                onOpenLeaderboards = { safeNavigate(Routes.LEADERBOARDS) },
-                onOpenShop = { safeNavigate(Routes.SHOP) },
-                onOpenSettings = { safeNavigate(Routes.SETTINGS) },
-                onOpenHowTo = { safeNavigate(Routes.HOW_TO) },
-                onExitApp = onExitApp
-            )
-        }
-
-        composable(
-            route = Routes.GAME,
-            arguments = listOf(
-                navArgument("mode") { type = NavType.StringType },
-                navArgument("seed") { type = NavType.IntType },
-                navArgument("dailyScored") { type = NavType.BoolType }
-            )
-        ) { backStackEntry ->
-            val modeName = backStackEntry.arguments?.getString("mode") ?: GameMode.CLASSIC.name
-            val mode = runCatching { GameMode.valueOf(modeName) }.getOrDefault(GameMode.CLASSIC)
-            val seedArg = backStackEntry.arguments?.getInt("seed") ?: -1
-            val explicitSeed = if (seedArg >= 0) seedArg else null
-            val dailyScored = backStackEntry.arguments?.getBoolean("dailyScored") ?: false
-
-            val gameViewModel: GameViewModel = viewModel(factory = vmFactory)
-            GameScreen(
-                viewModel = gameViewModel,
-                container = container,
-                mode = mode,
-                seed = explicitSeed,
-                isDailyScored = dailyScored,
-                showDebugOverlay = showDebugOverlay,
-                onExitToMenu = {
-                    val popped = navController.popBackStack(Routes.MENU, inclusive = false)
-                    if (!popped) {
-                        navController.navigate(Routes.MENU) {
-                            popUpTo(0) { inclusive = true }
+            composable(Routes.MENU) {
+                MenuScreen(
+                    container = container,
+                    profile = profile,
+                    settings = settings,
+                    onPlay = { safeNavigate(Routes.GAME) },
+                    onOpenRanking = { safeNavigate(Routes.LEADERBOARD) },
+                    onOpenSkins = { safeNavigate(Routes.SKINS) },
+                    onOpenSettings = { safeNavigate(Routes.SETTINGS) },
+                    onOpenPremium = { safeNavigate(Routes.PREMIUM) },
+                    onExitApp = onExitApp
+                )
+                if (settingsReady && !settings.hasSeenHowTo) {
+                    com.example.twin.ui.screens.HowToOverlay(
+                        onDismiss = {
+                            container.audioEngine.playUiTap()
+                            scope.launch { container.settingsRepository.markHowToSeen() }
                         }
-                    }
-                },
-                onTutorialCompleted = {
-                    scope.launch(Dispatchers.Main) {
-                        val hasMenu = runCatching { navController.getBackStackEntry(Routes.MENU) }.isSuccess
-                        navController.navigate(Routes.game(GameMode.CLASSIC)) {
-                            launchSingleTop = true
-                            if (hasMenu) {
-                                popUpTo(Routes.MENU) { inclusive = false }
-                            } else {
+                    )
+                }
+            }
+
+            composable(Routes.GAME) {
+                val gameViewModel: GameViewModel = viewModel(factory = vmFactory)
+                GameScreen(
+                    viewModel = gameViewModel,
+                    container = container,
+                    showDebugOverlay = showDebugOverlay,
+                    onOpenPremium = { safeNavigate(Routes.PREMIUM) },
+                    onExitToMenu = {
+                        clearNavDebounce()
+                        val popped = navController.popBackStack(Routes.MENU, inclusive = false)
+                        if (!popped) {
+                            navController.navigate(Routes.MENU) {
                                 popUpTo(0) { inclusive = true }
                             }
                         }
                     }
-                }
-            )
-        }
+                )
+            }
 
-        composable(Routes.MODES) {
-            ModesScreen(
-                bests = bests,
-                onBack = { safePopBackStack() },
-                onPlayMode = { m, s -> launchGame(m, s, false) },
-                onOpenDaily = { safeNavigate(Routes.DAILY) }
-            )
-        }
+            composable(Routes.LEADERBOARD) {
+                LeaderboardsScreen(container = container, onBack = { safePopBackStack() })
+            }
 
-        composable(Routes.DAILY) {
-            DailyScreen(
-                container = container,
-                dayKey = todayKey,
-                profile = profile,
-                clockConsistent = container.trustedClock.checkClockConsistent(),
-                onBack = { safePopBackStack() },
-                onPlayScored = { launchGame(GameMode.DAILY, DailySchedule.seedForDay(todayKey), true) },
-                onPlayPractice = { launchGame(GameMode.DAILY, DailySchedule.seedForDay(todayKey), false) },
-                onOpenLeaderboards = { safeNavigate(Routes.LEADERBOARDS) }
-            )
-        }
+            composable(Routes.SKINS) {
+                SkinsScreen(container = container, profile = profile, onBack = { safePopBackStack() })
+            }
 
-        composable(Routes.SKINS) {
-            SkinsScreen(container = container, profile = profile, onBack = { safePopBackStack() })
-        }
-        composable(Routes.SHOP) {
-            ShopScreen(container = container, profile = profile, onBack = { safePopBackStack() })
-        }
-        composable(Routes.TRAIL) {
-            TrailScreen(container = container, profile = profile, onBack = { safePopBackStack() })
-        }
-        composable(Routes.MISSIONS) {
-            MissionsScreen(container = container, dayKey = todayKey, profile = profile, onBack = { safePopBackStack() })
-        }
-        composable(Routes.ACHIEVEMENTS) {
-            AchievementsScreen(container = container, onBack = { safePopBackStack() })
-        }
-        composable(Routes.STATS) {
-            StatsScreen(container = container, onBack = { safePopBackStack() })
-        }
-        composable(Routes.LEADERBOARDS) {
-            LeaderboardsScreen(container = container, onBack = { safePopBackStack() })
-        }
-        composable(Routes.SETTINGS) {
-            SettingsScreen(
-                container = container,
-                settings = settings,
-                showDebugOverlay = showDebugOverlay,
-                onToggleDebugOverlay = { showDebugOverlay = !showDebugOverlay },
-                onOpenAbout = { safeNavigate(Routes.ABOUT) },
-                onBack = { safePopBackStack() }
-            )
-        }
-        composable(Routes.HOW_TO) {
-            HowToPlayScreen(
-                onBack = { safePopBackStack() },
-                onReplayTutorial = { launchGame(GameMode.TUTORIAL) }
-            )
-        }
-        composable(Routes.ABOUT) {
-            AboutScreen(onBack = { safePopBackStack() })
-        }
+            composable(Routes.SETTINGS) {
+                SettingsScreen(
+                    container = container,
+                    settings = settings,
+                    showDebugOverlay = showDebugOverlay,
+                    onToggleDebugOverlay = { showDebugOverlay = !showDebugOverlay },
+                    onOpenPremium = { safeNavigate(Routes.PREMIUM) },
+                    onBack = { safePopBackStack() }
+                )
+            }
+
+            composable(Routes.PREMIUM) {
+                PremiumScreen(
+                    container = container,
+                    onBack = { safePopBackStack() }
+                )
+            }
         }
     }
 }

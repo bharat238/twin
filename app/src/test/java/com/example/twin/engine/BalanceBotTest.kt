@@ -14,13 +14,12 @@ class BalanceBotTest {
     )
 
     private fun runBot(
-        mode: GameMode,
         seed: Int,
         maxSec: Double,
         slewMultiplier: Double,
         reactionDelayFrames: Int
     ): SimResult {
-        val rules = ModeRules(mode, fairnessEnabled = true)
+        val rules = GameRules(fairnessEnabled = true)
         val engine = Engine()
         engine.configure(rules, seed)
         engine.start(seed)
@@ -72,26 +71,24 @@ class BalanceBotTest {
     }
 
     @Test
-    fun `fair bot survives 120s in Classic and Hardcore across 100 seeds`() {
-        for (mode in listOf(GameMode.CLASSIC, GameMode.HARDCORE)) {
-            var deaths = 0
-            var minScore = Int.MAX_VALUE
-            for (k in 1..100) {
-                val res = runBot(mode = mode, seed = 7919 * k, maxSec = 120.0, slewMultiplier = 1.0, reactionDelayFrames = 0)
-                if (res.died) deaths++
-                if (res.score < minScore) minScore = res.score
-            }
-            println("FAIR $mode: deaths=$deaths/100, minScore120s=$minScore")
-            assertTrue("FAIR bot died $deaths times in $mode before 120s", deaths == 0)
+    fun `fair bot survives 120s across 100 seeds`() {
+        var deaths = 0
+        var minScore = Int.MAX_VALUE
+        for (k in 1..100) {
+            val res = runBot(seed = 7919 * k, maxSec = 120.0, slewMultiplier = 1.0, reactionDelayFrames = 0)
+            if (res.died) deaths++
+            if (res.score < minScore) minScore = res.score
         }
+        println("FAIR: deaths=$deaths/100, minScore120s=$minScore")
+        assertTrue("FAIR bot died $deaths times before 120s", deaths == 0)
     }
 
     @Test
-    fun `human bot median death score 60 to 160 and at least 90 percent die before 240s in Classic`() {
+    fun `human bot median death score 60 to 160 and at least 90 percent die before 240s`() {
         val scores = mutableListOf<Int>()
         var diedCount = 0
         for (k in 1..100) {
-            val res = runBot(mode = GameMode.CLASSIC, seed = 7919 * k, maxSec = 240.0, slewMultiplier = 0.75, reactionDelayFrames = 12)
+            val res = runBot(seed = 7919 * k, maxSec = 240.0, slewMultiplier = 0.75, reactionDelayFrames = 12)
             if (res.died) diedCount++
             scores.add(res.score)
         }
@@ -99,7 +96,7 @@ class BalanceBotTest {
         val p10 = sorted[9]
         val median = (sorted[49] + sorted[50]) / 2
         val p90 = sorted[89]
-        println("HUMAN CLASSIC: died=$diedCount/100, p10=$p10, median=$median, p90=$p90")
+        println("HUMAN: died=$diedCount/100, p10=$p10, median=$median, p90=$p90")
         assertTrue("Expected >= 90/100 HUMAN deaths before 240s, got $diedCount", diedCount >= 90)
         assertTrue("Expected HUMAN median score in 60..160, got $median", median in 60..160)
     }

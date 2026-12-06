@@ -17,10 +17,22 @@ android {
     versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    buildConfigField("boolean", "ENABLE_REAL_ADS", "false")
-    buildConfigField("boolean", "ENABLE_REAL_BILLING", "false")
-    buildConfigField("boolean", "ENABLE_REAL_PLAY_GAMES", "false")
-    buildConfigField("boolean", "ENABLE_ECHO_MODE", "false")
+    val admobAppId = project.findProperty("TWIN_ADMOB_APP_ID")?.toString() ?: "ca-app-pub-3940256099942544~3347511713"
+    val adBannerId = project.findProperty("TWIN_AD_BANNER_ID")?.toString() ?: "ca-app-pub-3940256099942544/9214589741"
+    val adInterstitialId = project.findProperty("TWIN_AD_INTERSTITIAL_ID")?.toString() ?: "ca-app-pub-3940256099942544/1033173712"
+    val adRewardedId = project.findProperty("TWIN_AD_REWARDED_ID")?.toString() ?: "ca-app-pub-3940256099942544/5224354917"
+    val gamesProjectId = project.findProperty("TWIN_GAME_SERVICES_PROJECT_ID")?.toString() ?: "000000000000"
+    val leaderboardId = project.findProperty("TWIN_LEADERBOARD_ID")?.toString() ?: "REPLACE_WITH_LEADERBOARD_ID"
+
+    manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
+    resValue("string", "game_services_project_id", gamesProjectId)
+    buildConfigField("String", "AD_BANNER_ID", "\"$adBannerId\"")
+    buildConfigField("String", "AD_INTERSTITIAL_ID", "\"$adInterstitialId\"")
+    buildConfigField("String", "AD_REWARDED_ID", "\"$adRewardedId\"")
+    buildConfigField("String", "LEADERBOARD_ID", "\"$leaderboardId\"")
+    buildConfigField("boolean", "ENABLE_REAL_ADS", "true")
+    buildConfigField("boolean", "ENABLE_REAL_BILLING", "true")
+    buildConfigField("boolean", "ENABLE_REAL_PLAY_GAMES", "true")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -65,6 +77,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   androidResources {
@@ -106,6 +119,9 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.google.play.services.ads)
+  implementation(libs.google.play.services.games.v2)
+  implementation(libs.android.billing.ktx)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

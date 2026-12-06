@@ -23,6 +23,9 @@ kotlinxCoroutinesCore = "1.10.2"
 datastorePreferences = "1.1.7"
 robolectric = "4.16.1"
 secretsGradlePlugin = "2.0.1"
+playServicesAds = "25.5.0"
+playServicesGamesV2 = "22.1.0"
+billingKtx = "9.1.0"
 
 
 [libraries]
@@ -55,6 +58,9 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutinesCore" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+google-play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
+google-play-services-games-v2 = { group = "com.google.android.gms", name = "play-services-games-v2", version.ref = "playServicesGamesV2" }
+android-billing-ktx = { group = "com.android.billingclient", name = "billing-ktx", version.ref = "billingKtx" }
 
 
 [plugins]

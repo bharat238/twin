@@ -6,12 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
-data class RunStatTuple(
-    val score: Int,
-    val dayKey: String
-)
-
-data class RunLeaderboardTuple(
+data class RunScoreTuple(
     val score: Int,
     val timestampUtc: Long
 )
@@ -21,43 +16,22 @@ interface RunDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfAbsent(run: RunEntity): Long
 
-    @Query("SELECT * FROM runs WHERE id = :id LIMIT 1")
-    suspend fun getById(id: String): RunEntity?
-
     @Query("SELECT EXISTS(SELECT 1 FROM runs WHERE id = :id)")
     suspend fun existsById(id: String): Boolean
 
-    @Query("SELECT score, timestampUtc FROM runs WHERE mode = :mode AND continued = 0 ORDER BY score DESC, timestampUtc ASC LIMIT :limit")
-    fun observeTopRuns(mode: String, limit: Int): Flow<List<RunLeaderboardTuple>>
+    @Query("SELECT score, timestampUtc FROM runs ORDER BY score DESC, timestampUtc ASC LIMIT :limit")
+    fun observeTopRuns(limit: Int): Flow<List<RunScoreTuple>>
 
-    @Query("SELECT score, dayKey FROM runs ORDER BY timestampUtc DESC")
-    fun observeRunStats(): Flow<List<RunStatTuple>>
+    @Query("SELECT score, timestampUtc FROM runs ORDER BY timestampUtc DESC LIMIT :limit")
+    fun observeRecentRuns(limit: Int): Flow<List<RunScoreTuple>>
 
-    @Query("SELECT ghostBlob FROM runs WHERE mode = :mode AND dayKey = :dayKey AND ghostBlob IS NOT NULL ORDER BY score DESC LIMIT 1")
-    suspend fun getBestGhostForDay(mode: String, dayKey: String): ByteArray?
+    @Query("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY timestampUtc DESC LIMIT :keep)")
+    suspend fun pruneOldRuns(keep: Int = 50)
 
-    @Query("SELECT ghostBlob FROM runs WHERE mode = :mode AND seed = :seed AND continued = 0 AND ghostBlob IS NOT NULL ORDER BY score DESC LIMIT 1")
-    suspend fun getBestGhostForSeed(mode: String, seed: Int): ByteArray?
+    @Query("SELECT COUNT(*) FROM runs")
+    suspend fun count(): Int
 
     @Query("DELETE FROM runs")
-    suspend fun clearAll()
-}
-
-@Dao
-interface BestDao {
-    @Query("SELECT * FROM bests")
-    fun observeAll(): Flow<List<BestEntity>>
-
-    @Query("SELECT score FROM bests WHERE mode = :mode LIMIT 1")
-    fun observeScore(mode: String): Flow<Int?>
-
-    @Query("SELECT * FROM bests WHERE mode = :mode LIMIT 1")
-    suspend fun get(mode: String): BestEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(best: BestEntity)
-
-    @Query("DELETE FROM bests")
     suspend fun clearAll()
 }
 
@@ -65,6 +39,9 @@ interface BestDao {
 interface ProfileDao {
     @Query("SELECT * FROM profile WHERE id = 1")
     fun observe(): Flow<ProfileEntity?>
+
+    @Query("SELECT bestScore FROM profile WHERE id = 1")
+    fun observeBestScore(): Flow<Int?>
 
     @Query("SELECT * FROM profile WHERE id = 1")
     suspend fun get(): ProfileEntity?
@@ -92,61 +69,17 @@ interface UnlockDao {
 }
 
 @Dao
-interface MissionDao {
-    @Query("SELECT * FROM missions WHERE dayKey = :dayKey ORDER BY slot ASC")
-    fun observeForDay(dayKey: String): Flow<List<MissionEntity>>
+interface EntitlementDao {
+    @Query("SELECT * FROM entitlements")
+    fun observeAll(): Flow<List<EntitlementEntity>>
 
-    @Query("SELECT * FROM missions WHERE dayKey = :dayKey ORDER BY slot ASC")
-    suspend fun getForDay(dayKey: String): List<MissionEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAll(missions: List<MissionEntity>)
-
-    @Query("DELETE FROM missions")
-    suspend fun clearAll()
-}
-
-@Dao
-interface AchievementDao {
-    @Query("SELECT * FROM achievements")
-    fun observeAll(): Flow<List<AchievementEntity>>
-
-    @Query("SELECT id FROM achievements")
-    suspend fun getUnlockedIds(): List<String>
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertAll(items: List<AchievementEntity>)
-
-    @Query("DELETE FROM achievements")
-    suspend fun clearAll()
-}
-
-@Dao
-interface DailyDao {
-    @Query("SELECT * FROM daily_state WHERE dayKey = :dayKey")
-    fun observe(dayKey: String): Flow<DailyEntity?>
-
-    @Query("SELECT * FROM daily_state WHERE dayKey = :dayKey")
-    suspend fun get(dayKey: String): DailyEntity?
+    @Query("SELECT * FROM entitlements")
+    suspend fun getAll(): List<EntitlementEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(item: DailyEntity)
+    suspend fun upsert(entity: EntitlementEntity)
 
-    @Query("DELETE FROM daily_state")
+    @Query("DELETE FROM entitlements")
     suspend fun clearAll()
 }
 
-@Dao
-interface TrailClaimDao {
-    @Query("SELECT milestoneIndex FROM trail_claims")
-    fun observeClaimed(): Flow<List<Int>>
-
-    @Query("SELECT milestoneIndex FROM trail_claims WHERE milestoneIndex = :idx")
-    suspend fun isClaimed(idx: Int): Int?
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insert(claim: TrailClaimEntity)
-
-    @Query("DELETE FROM trail_claims")
-    suspend fun clearAll()
-}

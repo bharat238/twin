@@ -10,7 +10,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.twin.domain.model.ConsentStatus
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudScale
@@ -41,83 +40,63 @@ class SettingsStore(private val context: Context) : SettingsRepository {
         val HUD_OPACITY = floatPreferencesKey("hud_opacity")
         val COLORBLIND = booleanPreferencesKey("colorblind")
         val LANE_TEXTURES = booleanPreferencesKey("lane_textures")
-        val SHOW_GHOST = booleanPreferencesKey("show_ghost")
         val NEAR_MISS_FX = booleanPreferencesKey("near_miss_fx")
-        val REMINDER = booleanPreferencesKey("reminder")
-        val CONSENT = stringPreferencesKey("consent")
-        val TUTORIAL_DONE = booleanPreferencesKey("tutorial_done")
+        val HAS_SEEN_HOW_TO = booleanPreferencesKey("has_seen_how_to")
+        val FIRST_DEATH_HINT_SHOWN = booleanPreferencesKey("first_death_hint_shown")
         val COMPLETED_RUNS = intPreferencesKey("completed_runs")
-        val RELATIVE_PROMPT_SHOWN = booleanPreferencesKey("relative_prompt_shown")
         val SESSIONS = intPreferencesKey("sessions")
         val RUNS_SINCE_AD = intPreferencesKey("runs_since_ad")
         val LAST_AD_MS = longPreferencesKey("last_ad_ms")
-        val LAST_REVIEW_MS = longPreferencesKey("last_review_ms")
-        val LAST_DAY_KEY = stringPreferencesKey("last_day_key")
+        val LAST_AD_RUN_TOTAL = intPreferencesKey("last_ad_run_total")
+        val TOTAL_ADS_SHOWN = intPreferencesKey("total_ads_shown")
+        val PENDING_LB_SCORE = intPreferencesKey("pending_lb_score")
+        val LAST_SUBMITTED_BEST = intPreferencesKey("last_submitted_best")
+        val PGS_DECLINED = booleanPreferencesKey("pgs_declined")
+        val AD_FREE_SOURCE = stringPreferencesKey("ad_free_source")
+        val AD_FREE_VERIFIED_MS = longPreferencesKey("ad_free_verified_ms")
+        val LAST_AD_FREE_UPSELL_MS = longPreferencesKey("last_ad_free_upsell_ms")
     }
 
     override val settings: Flow<GameSettings> = context.twinSettingsDataStore.data.map { prefs ->
-        GameSettings(
-            masterMute = prefs[Keys.MASTER_MUTE] ?: false,
-            musicVolume = prefs[Keys.MUSIC_VOL] ?: 0.45f,
-            sfxVolume = prefs[Keys.SFX_VOL] ?: 0.85f,
-            hapticIntensity = parseEnum(prefs[Keys.HAPTIC], HapticIntensity.STANDARD),
-            inputMode = parseEnum(prefs[Keys.INPUT_MODE], InputMode.ABSOLUTE),
-            sensitivity = prefs[Keys.SENSITIVITY] ?: 1.0f,
-            deadZone = prefs[Keys.DEAD_ZONE] ?: 0.0f,
-            leftHanded = prefs[Keys.LEFT_HANDED] ?: false,
-            themeChoice = parseEnum(prefs[Keys.THEME], ThemeChoice.SYSTEM),
-            reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
-            hudStyle = parseEnum(prefs[Keys.HUD_STYLE], HudStyle.DIVIDER),
-            hudScale = parseEnum(prefs[Keys.HUD_SCALE], HudScale.NORMAL),
-            hudOpacity = prefs[Keys.HUD_OPACITY] ?: 0.92f,
-            colorBlindPalette = prefs[Keys.COLORBLIND] ?: false,
-            laneTexturesEnabled = prefs[Keys.LANE_TEXTURES] ?: true,
-            showGhost = prefs[Keys.SHOW_GHOST] ?: true,
-            nearMissEffects = prefs[Keys.NEAR_MISS_FX] ?: true,
-            reminderEnabled = prefs[Keys.REMINDER] ?: false,
-            consentStatus = parseEnum(prefs[Keys.CONSENT], ConsentStatus.UNKNOWN),
-            tutorialCompleted = prefs[Keys.TUTORIAL_DONE] ?: false,
-            completedRunsCount = prefs[Keys.COMPLETED_RUNS] ?: 0,
-            relativePromptShown = prefs[Keys.RELATIVE_PROMPT_SHOWN] ?: false,
-            sessionCount = prefs[Keys.SESSIONS] ?: 0,
-            runsSinceLastInterstitial = prefs[Keys.RUNS_SINCE_AD] ?: 0,
-            lastInterstitialMs = prefs[Keys.LAST_AD_MS] ?: 0L,
-            lastReviewPromptMs = prefs[Keys.LAST_REVIEW_MS] ?: 0L,
-            lastPlayedDayKey = prefs[Keys.LAST_DAY_KEY] ?: ""
-        )
+        readSettings(prefs)
     }
+
+    private fun readSettings(prefs: Preferences): GameSettings = GameSettings(
+        masterMute = prefs[Keys.MASTER_MUTE] ?: false,
+        musicVolume = prefs[Keys.MUSIC_VOL] ?: 0.45f,
+        sfxVolume = prefs[Keys.SFX_VOL] ?: 0.85f,
+        hapticIntensity = parseEnum(prefs[Keys.HAPTIC], HapticIntensity.STANDARD),
+        inputMode = parseEnum(prefs[Keys.INPUT_MODE], InputMode.ABSOLUTE),
+        sensitivity = prefs[Keys.SENSITIVITY] ?: 1.0f,
+        deadZone = prefs[Keys.DEAD_ZONE] ?: 0.0f,
+        leftHanded = prefs[Keys.LEFT_HANDED] ?: false,
+        themeChoice = parseEnum(prefs[Keys.THEME], ThemeChoice.SYSTEM),
+        reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
+        hudStyle = parseEnum(prefs[Keys.HUD_STYLE], HudStyle.DIVIDER),
+        hudScale = parseEnum(prefs[Keys.HUD_SCALE], HudScale.NORMAL),
+        hudOpacity = prefs[Keys.HUD_OPACITY] ?: 0.92f,
+        colorBlindPalette = prefs[Keys.COLORBLIND] ?: false,
+        laneTexturesEnabled = prefs[Keys.LANE_TEXTURES] ?: true,
+        nearMissEffects = prefs[Keys.NEAR_MISS_FX] ?: true,
+        hasSeenHowTo = prefs[Keys.HAS_SEEN_HOW_TO] ?: false,
+        firstDeathHintShown = prefs[Keys.FIRST_DEATH_HINT_SHOWN] ?: false,
+        completedRunsCount = prefs[Keys.COMPLETED_RUNS] ?: 0,
+        sessionCount = prefs[Keys.SESSIONS] ?: 0,
+        runsSinceLastInterstitial = prefs[Keys.RUNS_SINCE_AD] ?: 0,
+        lastInterstitialMs = prefs[Keys.LAST_AD_MS] ?: 0L,
+        lastInterstitialRunTotal = prefs[Keys.LAST_AD_RUN_TOTAL] ?: 0,
+        totalInterstitialsShown = prefs[Keys.TOTAL_ADS_SHOWN] ?: 0,
+        pendingLeaderboardScore = prefs[Keys.PENDING_LB_SCORE] ?: 0,
+        lastSubmittedBestScore = prefs[Keys.LAST_SUBMITTED_BEST] ?: 0,
+        playGamesAutoSignInDeclined = prefs[Keys.PGS_DECLINED] ?: false,
+        adFreeSource = prefs[Keys.AD_FREE_SOURCE] ?: "NONE",
+        adFreeLastVerifiedAtMs = prefs[Keys.AD_FREE_VERIFIED_MS] ?: 0L,
+        lastAdFreeUpsellMs = prefs[Keys.LAST_AD_FREE_UPSELL_MS] ?: 0L
+    )
 
     override suspend fun update(transform: (GameSettings) -> GameSettings) {
         context.twinSettingsDataStore.edit { prefs ->
-            val current = GameSettings(
-                masterMute = prefs[Keys.MASTER_MUTE] ?: false,
-                musicVolume = prefs[Keys.MUSIC_VOL] ?: 0.45f,
-                sfxVolume = prefs[Keys.SFX_VOL] ?: 0.85f,
-                hapticIntensity = parseEnum(prefs[Keys.HAPTIC], HapticIntensity.STANDARD),
-                inputMode = parseEnum(prefs[Keys.INPUT_MODE], InputMode.ABSOLUTE),
-                sensitivity = prefs[Keys.SENSITIVITY] ?: 1.0f,
-                deadZone = prefs[Keys.DEAD_ZONE] ?: 0.0f,
-                leftHanded = prefs[Keys.LEFT_HANDED] ?: false,
-                themeChoice = parseEnum(prefs[Keys.THEME], ThemeChoice.SYSTEM),
-                reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
-                hudStyle = parseEnum(prefs[Keys.HUD_STYLE], HudStyle.DIVIDER),
-                hudScale = parseEnum(prefs[Keys.HUD_SCALE], HudScale.NORMAL),
-                hudOpacity = prefs[Keys.HUD_OPACITY] ?: 0.92f,
-                colorBlindPalette = prefs[Keys.COLORBLIND] ?: false,
-                laneTexturesEnabled = prefs[Keys.LANE_TEXTURES] ?: true,
-                showGhost = prefs[Keys.SHOW_GHOST] ?: true,
-                nearMissEffects = prefs[Keys.NEAR_MISS_FX] ?: true,
-                reminderEnabled = prefs[Keys.REMINDER] ?: false,
-                consentStatus = parseEnum(prefs[Keys.CONSENT], ConsentStatus.UNKNOWN),
-                tutorialCompleted = prefs[Keys.TUTORIAL_DONE] ?: false,
-                completedRunsCount = prefs[Keys.COMPLETED_RUNS] ?: 0,
-                relativePromptShown = prefs[Keys.RELATIVE_PROMPT_SHOWN] ?: false,
-                sessionCount = prefs[Keys.SESSIONS] ?: 0,
-                runsSinceLastInterstitial = prefs[Keys.RUNS_SINCE_AD] ?: 0,
-                lastInterstitialMs = prefs[Keys.LAST_AD_MS] ?: 0L,
-                lastReviewPromptMs = prefs[Keys.LAST_REVIEW_MS] ?: 0L,
-                lastPlayedDayKey = prefs[Keys.LAST_DAY_KEY] ?: ""
-            )
+            val current = readSettings(prefs)
             val next = transform(current)
             prefs[Keys.MASTER_MUTE] = next.masterMute
             prefs[Keys.MUSIC_VOL] = next.musicVolume
@@ -134,18 +113,21 @@ class SettingsStore(private val context: Context) : SettingsRepository {
             prefs[Keys.HUD_OPACITY] = next.hudOpacity
             prefs[Keys.COLORBLIND] = next.colorBlindPalette
             prefs[Keys.LANE_TEXTURES] = next.laneTexturesEnabled
-            prefs[Keys.SHOW_GHOST] = next.showGhost
             prefs[Keys.NEAR_MISS_FX] = next.nearMissEffects
-            prefs[Keys.REMINDER] = next.reminderEnabled
-            prefs[Keys.CONSENT] = next.consentStatus.name
-            prefs[Keys.TUTORIAL_DONE] = next.tutorialCompleted
+            prefs[Keys.HAS_SEEN_HOW_TO] = next.hasSeenHowTo
+            prefs[Keys.FIRST_DEATH_HINT_SHOWN] = next.firstDeathHintShown
             prefs[Keys.COMPLETED_RUNS] = next.completedRunsCount
-            prefs[Keys.RELATIVE_PROMPT_SHOWN] = next.relativePromptShown
             prefs[Keys.SESSIONS] = next.sessionCount
             prefs[Keys.RUNS_SINCE_AD] = next.runsSinceLastInterstitial
             prefs[Keys.LAST_AD_MS] = next.lastInterstitialMs
-            prefs[Keys.LAST_REVIEW_MS] = next.lastReviewPromptMs
-            prefs[Keys.LAST_DAY_KEY] = next.lastPlayedDayKey
+            prefs[Keys.LAST_AD_RUN_TOTAL] = next.lastInterstitialRunTotal
+            prefs[Keys.TOTAL_ADS_SHOWN] = next.totalInterstitialsShown
+            prefs[Keys.PENDING_LB_SCORE] = next.pendingLeaderboardScore
+            prefs[Keys.LAST_SUBMITTED_BEST] = next.lastSubmittedBestScore
+            prefs[Keys.PGS_DECLINED] = next.playGamesAutoSignInDeclined
+            prefs[Keys.AD_FREE_SOURCE] = next.adFreeSource
+            prefs[Keys.AD_FREE_VERIFIED_MS] = next.adFreeLastVerifiedAtMs
+            prefs[Keys.LAST_AD_FREE_UPSELL_MS] = next.lastAdFreeUpsellMs
         }
     }
 
@@ -153,8 +135,8 @@ class SettingsStore(private val context: Context) : SettingsRepository {
         update { it.copy(inputMode = mode) }
     }
 
-    override suspend fun markTutorialCompleted() {
-        update { it.copy(tutorialCompleted = true) }
+    override suspend fun markHowToSeen() {
+        update { it.copy(hasSeenHowTo = true) }
     }
 
     override suspend fun incrementSessionCount() {

@@ -5,6 +5,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToLong
 import kotlin.math.sin
+import kotlin.random.Random
 
 /**
  * Deterministic 120 Hz fixed-timestep simulation engine for Twin (D01, D02, D05, D07, I4).
@@ -17,13 +18,11 @@ class Engine {
     private val particlePool = ParticlePool(64)
     private val syncSystem = SyncSystem()
     private val zoneSystem = ZoneSystem()
-    private val ghostRecorder = GhostRecorder()
-    private val ghostPlayer = GhostPlayer()
     private val renderSnapshot = RenderSnapshot()
 
     private val eventQueue = ArrayList<EngineEvent>(16)
 
-    var rules: ModeRules = ModeRules(GameMode.CLASSIC)
+    var rules: GameRules = GameRules()
         private set
     var seed: Int = 1
         private set
@@ -42,7 +41,6 @@ class Engine {
     private var perfects: Int = 0
 
     private var nextSpawnAtTick: Long = 0L
-    private var spawnCount: Int = 0
     private var nextLane: Int = 0
 
     private var hasPrevBar: Boolean = false
@@ -59,25 +57,13 @@ class Engine {
     private var shakeTime: Double = 0.0
     private var continuedRun: Boolean = false
 
-    // Tutorial tracking
-    private var tutorialStep: Int = 0
-    private var tutorialMinU: Double = 0.5
-    private var tutorialMaxU: Double = 0.5
-    private var tutorialPasses: Int = 0
-
-    // Echo mode tracking
-    private var lanesSwapped: Boolean = false
-    private var swapWarningActive: Boolean = false
-
-    /** Configures mode, seed, rules, and optional ghost recording before starting. */
+    /** Configures rules and seed before starting. */
     fun configure(
-        modeRules: ModeRules,
-        seed: Int,
-        ghostBlob: ByteArray? = null
+        rules: GameRules = GameRules(),
+        seed: Int = freshSeed()
     ) {
-        this.rules = modeRules
+        this.rules = rules
         this.seed = seed
-        this.ghostPlayer.load(ghostBlob)
         resetInternal()
     }
 
@@ -88,8 +74,6 @@ class Engine {
         particlePool.clear()
         syncSystem.reset()
         zoneSystem.reset()
-        ghostRecorder.reset()
-        ghostPlayer.reset()
         eventQueue.clear()
 
         phase = Phase.READY
@@ -102,7 +86,6 @@ class Engine {
         passes = 0
         nearMisses = 0
         perfects = 0
-        spawnCount = 0
         nextLane = 0
         nextSpawnAtTick = (Config.FIRST_SPAWN_SEC / Config.STEP_SEC).roundToLong()
         hasPrevBar = false
@@ -117,17 +100,11 @@ class Engine {
         shakeAmp = 0.0
         shakeTime = 0.0
         continuedRun = false
-        tutorialStep = if (rules.mode == GameMode.TUTORIAL) 1 else 0
-        tutorialMinU = 0.5
-        tutorialMaxU = 0.5
-        tutorialPasses = 0
-        lanesSwapped = false
-        swapWarningActive = false
 
         syncToRenderSnapshot(1.0)
     }
 
-    /** Starts or restarts the run immediately (< 1 ms, satisfies < 300 ms restart). */
+    /** Starts or restarts the run immediately (< 1 ms). */
     fun start(newSeed: Int = this.seed) {
         this.seed = newSeed
         resetInternal()
@@ -159,7 +136,7 @@ class Engine {
         }
     }
 
-    /** Resumes once after death using rewarded Continue with 1.5s invulnerability (I5). */
+    /** Resumes once after death using Continue with 1.5s invulnerability (I5). */
     fun continueAfterDeath() {
         if (phase != Phase.DEAD || continuedRun) return
         continuedRun = true
@@ -214,7 +191,7 @@ class Engine {
                     particlePool.step(fxDt)
                     if (shakeAmp > 0.0) {
                         shakeTime += clampedDt
-                        shakeAmp = (shakeAmp - clampedDt * 5.5).coerceAtLeast(0.0)
+                        shakeAmp = (shakeAmp - clampedDt * 6.0).coerceAtLeast(0.0)
                     }
                 }
                 syncToRenderSnapshot(1.0)
@@ -257,29 +234,9 @@ class Engine {
             invulnRemainingSec = (invulnRemainingSec - dt).coerceAtLeast(0.0)
         }
 
-        if (tick % Config.GHOST_TICK_INTERVAL == 0L) {
-            ghostRecorder.recordSample(uTarget)
-        }
-        ghostPlayer.step(tick, rules.reducedMotion)
-
         zoneSystem.stepBlend(dt, rules.reducedMotion)
         if (!rules.reducedMotion) {
             particlePool.step(dt)
-        }
-
-        // Tutorial Step 1: track drag range >= 70%
-        if (rules.mode == GameMode.TUTORIAL && tutorialStep == 1) {
-            if (u < tutorialMinU) tutorialMinU = u
-            if (u > tutorialMaxU) tutorialMaxU = u
-            if (tutorialMaxU - tutorialMinU >= 0.70) {
-                tutorialStep = 2
-                nextLane = 0
-                nextSpawnAtTick = tick + 12
-                eventQueue.add(EngineEvent.TutorialStepCompleted)
-            }
-            trailBuffer.push(Config.orbAX(u), Config.orbBX(u), simTimeSec)
-            trailBuffer.pruneOlderThan(simTimeSec - Config.TRAIL_DURATION_SEC)
-            return
         }
 
         if (tick >= nextSpawnAtTick) {
@@ -304,15 +261,9 @@ class Engine {
                 // Collision band [OY - R, OY + R]
                 if (bar.y + Config.TH >= Config.OY - Config.R && bar.y <= Config.OY + Config.R) {
                     if (distFromCentre > halfClearance && invulnRemainingSec <= 0.0) {
-                        if (rules.canDie) {
-                            handleDeath(bar, ox)
-                            // Fix D05: stop simulation immediately on death so later bars never increment score.
-                            return
-                        } else if (!bar.zenBounced) {
-                            bar.zenBounced = true
-                            syncSystem.onPass(false)
-                            eventQueue.add(EngineEvent.ZenBounced)
-                        }
+                        handleDeath(bar, ox)
+                        // Fix D05: stop simulation immediately on death so later bars never increment score.
+                        return
                     } else if (!bar.nearMissChecked && invulnRemainingSec <= 0.0 && distFromCentre > halfClearance - Config.NEAR_MISS_MARGIN) {
                         bar.nearMissChecked = true
                         nearMisses++
@@ -326,7 +277,7 @@ class Engine {
                 if (bar.y > Config.OY + Config.R) {
                     bar.passed = true
                     val unsafeWhileInvuln = invulnRemainingSec > 0.0 && distFromCentre > halfClearance
-                    if (!bar.zenBounced && !unsafeWhileInvuln) {
+                    if (!unsafeWhileInvuln) {
                         score++
                         passes++
                         val isPerfect = distFromCentre <= (bar.gapWidth / 2.0) * Config.PERFECT_RATIO
@@ -347,31 +298,6 @@ class Engine {
                         if (newZone != null) {
                             eventQueue.add(EngineEvent.ZoneChanged(newZone))
                         }
-
-                        // Echo mode swap warning & swap every 10 passes
-                        // TODO: colour-only; real lane swap needs requiredU mirrored in FairnessGenerator
-                        if (rules.mode == GameMode.ECHO) {
-                            val mod10 = passes % 10
-                            swapWarningActive = mod10 == 9
-                            if (mod10 == 0 && passes > 0) {
-                                lanesSwapped = !lanesSwapped
-                                swapWarningActive = false
-                            }
-                        }
-
-                        // Tutorial progression
-                        if (rules.mode == GameMode.TUTORIAL) {
-                            tutorialPasses++
-                            if (tutorialStep == 2 && tutorialPasses >= 1) {
-                                tutorialStep = 3
-                                tutorialPasses = 0
-                                eventQueue.add(EngineEvent.TutorialStepCompleted)
-                            } else if (tutorialStep == 3 && tutorialPasses >= 4) {
-                                phase = Phase.PAUSED
-                                eventQueue.add(EngineEvent.TutorialFinished)
-                                return
-                            }
-                        }
                     }
                 }
             }
@@ -387,24 +313,20 @@ class Engine {
 
     private fun spawnBar() {
         val gw = rules.gapWidth(score)
-        val intervalSec = rules.spawnIntervalSec(score, spawnCount)
-        val lane = if (rules.mode == GameMode.TUTORIAL && tutorialStep == 2) 0 else nextLane
+        val intervalSec = rules.spawnIntervalSec(score)
+        val lane = nextLane
 
-        val g = if (rules.mode == GameMode.TUTORIAL && tutorialStep == 2) {
-            Config.LANE * 0.5
-        } else {
-            FairnessGenerator.nextGapCentre(
-                rng = rng,
-                lane = lane,
-                gapWidth = gw,
-                hasPrevBar = hasPrevBar,
-                prevUReq = prevBarUReq,
-                prevTolU = prevBarTolU,
-                dtArriveSec = intervalSec,
-                maxSlewUPerSec = rules.maxSlewUPerSec,
-                fairnessEnabled = rules.fairnessEnabled
-            )
-        }
+        val g = FairnessGenerator.nextGapCentre(
+            rng = rng,
+            lane = lane,
+            gapWidth = gw,
+            hasPrevBar = hasPrevBar,
+            prevUReq = prevBarUReq,
+            prevTolU = prevBarTolU,
+            dtArriveSec = intervalSec,
+            maxSlewUPerSec = rules.maxSlewUPerSec,
+            fairnessEnabled = rules.fairnessEnabled
+        )
 
         barPool.acquire(lane = lane, y = -Config.TH, gapCentre = g, gapWidth = gw)
         lastBarUReq = prevBarUReq
@@ -413,7 +335,6 @@ class Engine {
         hasPrevBar = true
 
         nextLane = 1 - lane
-        spawnCount++
         val ticksToNext = (intervalSec / Config.STEP_SEC).roundToLong().coerceAtLeast(1L)
         nextSpawnAtTick = tick + ticksToNext
     }
@@ -441,9 +362,7 @@ class Engine {
                 deathX = deathX,
                 requiredSlewAtDeath = slewAtDeath,
                 durationMs = durationMs,
-                seed = seed,
-                mode = rules.mode,
-                ghostBlob = ghostRecorder.toByteArray()
+                seed = seed
             )
         )
     }
@@ -483,11 +402,6 @@ class Engine {
         renderSnapshot.orbY = Config.OY.toFloat()
         renderSnapshot.orbR = Config.R.toFloat()
 
-        val gInterpU = ghostPlayer.prevU + (ghostPlayer.u - ghostPlayer.prevU) * alpha
-        renderSnapshot.ghostActive = ghostPlayer.active
-        renderSnapshot.ghostAX = Config.orbAX(gInterpU).toFloat()
-        renderSnapshot.ghostBX = Config.orbBX(gInterpU).toFloat()
-
         renderSnapshot.score = score
         renderSnapshot.passes = passes
         renderSnapshot.nearMisses = nearMisses
@@ -500,8 +414,6 @@ class Engine {
         renderSnapshot.zoneBlend = zoneSystem.blendProgress.toFloat()
         renderSnapshot.zoneLoopCycle = zoneSystem.loopCycle
 
-        renderSnapshot.lanesSwapped = lanesSwapped
-        renderSnapshot.swapWarningActive = swapWarningActive
         renderSnapshot.invulnerableRemainingSec = invulnRemainingSec.toFloat()
         renderSnapshot.deathSlowMoProgress =
             (deathSlowMoElapsedSec / Config.DEATH_SLOWMO_SEC).coerceIn(0.0, 1.0).toFloat()
@@ -509,7 +421,6 @@ class Engine {
         renderSnapshot.deathOrbX = deathX.toFloat()
         renderSnapshot.shakeOffsetX = (sin(shakeTime * 75.0) * shakeAmp).toFloat()
         renderSnapshot.shakeOffsetY = (cos(shakeTime * 60.0) * shakeAmp * 0.6).toFloat()
-        renderSnapshot.barAlpha = if (rules.modifier?.translucentBars == true) 0.70f else 1.0f
 
         for (i in 0 until barPool.capacity) {
             val src = barPool.items[i]
@@ -549,8 +460,6 @@ class Engine {
             }
         }
 
-        renderSnapshot.tutorialStep = tutorialStep
-        renderSnapshot.tutorialPasses = tutorialPasses
         renderSnapshot.elapsedPlaySec = tick * Config.STEP_SEC
     }
 
@@ -575,6 +484,10 @@ class Engine {
     /** Current normalized target position uTarget in 0..1. */
     fun currentTarget(): Double = uTarget
 
-    /** Current Sync coin multiplier. */
-    fun currentSyncMultiplier(): Double = syncSystem.coinMultiplier()
+    companion object {
+        fun freshSeed(): Int {
+            val s = System.nanoTime().toInt() xor Random.nextInt()
+            return if (s == 0) 1 else s
+        }
+    }
 }

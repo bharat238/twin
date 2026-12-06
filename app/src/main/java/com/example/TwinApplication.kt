@@ -1,8 +1,9 @@
 package com.example
 
 import android.app.Application
+import android.os.Build
 import com.example.twin.di.AppContainer
-import com.example.twin.domain.usecase.DailySchedule
+import com.google.android.gms.games.PlayGamesSdk
 import kotlinx.coroutines.launch
 
 class TwinApplication : Application() {
@@ -12,11 +13,14 @@ class TwinApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        if (BuildConfig.ENABLE_REAL_PLAY_GAMES && !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            runCatching { PlayGamesSdk.initialize(this) }
+        }
         container.audioEngine.initializeAsync()
         container.appScope.launch {
-            val today = DailySchedule.utcDayKey(container.trustedClock.nowUtcMs())
-            container.twinRepository.ensureInitialized(today)
+            container.twinRepository.ensureInitialized()
             container.settingsRepository.incrementSessionCount()
+            container.billingManager.connect()
         }
     }
 }

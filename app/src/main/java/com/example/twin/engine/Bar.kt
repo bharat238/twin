@@ -12,7 +12,6 @@ class Bar {
     var passed: Boolean = false
     var nearMissChecked: Boolean = false
     var perfectChecked: Boolean = false
-    var zenBounced: Boolean = false
     var active: Boolean = false
 
     fun reset(lane: Int, y: Double, gapCentre: Double, gapWidth: Double) {
@@ -24,7 +23,6 @@ class Bar {
         this.passed = false
         this.nearMissChecked = false
         this.perfectChecked = false
-        this.zenBounced = false
         this.active = true
     }
 }

@@ -4,9 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ApplicationProvider
 import com.example.MainActivity
 import com.example.TwinApplication
@@ -49,26 +47,36 @@ class TwinUiSmokeTest {
     }
 
     @Test
-    fun `consent gate leads into app flow cleanly`() {
+    fun `first launch shows 3-card howto overlay once, then menu play opens ready board`() {
         composeRule.mainClock.autoAdvance = false
-        // Advance past 850ms Splash screen
-        repeat(30) {
+        repeat(25) {
             composeRule.mainClock.advanceTimeBy(40L)
             composeRule.mainClock.advanceTimeByFrame()
         }
 
-        awaitTag("consent_non_personalised_button")
-        composeRule.onNodeWithTag("consent_non_personalised_button")
+        // First launch must present the 3-card How-To overlay
+        awaitTag("howto_overlay")
+        composeRule.onNodeWithTag("howto_next_button").assertIsDisplayed().performClick()
+        repeat(4) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.onNodeWithTag("howto_next_button").assertIsDisplayed().performClick()
+        repeat(4) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.onNodeWithTag("howto_got_it_button").assertIsDisplayed().performClick()
+
+        // Overlay must dismiss immediately
+        repeat(10) {
+            composeRule.mainClock.advanceTimeBy(40L)
+            composeRule.mainClock.advanceTimeByFrame()
+        }
+        org.junit.Assert.assertTrue(
+            "How-To overlay must stay dismissed after Got it",
+            composeRule.onAllNodesWithTag("howto_overlay").fetchSemanticsNodes().isEmpty()
+        )
+
+        awaitTag("menu_play_button")
+        composeRule.onNodeWithTag("menu_play_button")
             .assertIsDisplayed()
             .performClick()
 
-        // Wait for DataStore write + Tutorial route (with active BoardCanvas frame loop)
-        awaitTag("tutorial_skip_button")
-        composeRule.onNodeWithTag("tutorial_skip_button")
-            .assertIsDisplayed()
-            .performClick()
-
-        // Wait for Classic Ready overlay
         awaitTag("ready_start_button")
         composeRule.onNodeWithTag("ready_start_button")
             .assertIsDisplayed()

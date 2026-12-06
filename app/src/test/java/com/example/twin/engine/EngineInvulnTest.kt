@@ -9,10 +9,9 @@ class EngineInvulnTest {
     @Test
     fun `invulnerable continue does not award free score or near miss on unsafe bars then scores on safe bar`() {
         val engine = Engine()
-        engine.configure(ModeRules(GameMode.CLASSIC), seed = 101)
+        engine.configure(GameRules(), seed = 101)
         engine.start(101)
 
-        // Stand at u = 0.0 until a bar kills the orb
         val events = mutableListOf<EngineEvent>()
         var ticks = 0
         while (engine.phase != Phase.DEAD && ticks < 2400) {
@@ -29,7 +28,6 @@ class EngineInvulnTest {
         engine.continueAfterDeath()
         assertEquals(Phase.PLAYING, engine.phase)
 
-        // For 1.4s (< 1.5s CONTINUE_INVULN_SEC), keep the orb at the worst position for the lowest active unpassed bar
         val invulnSteps = (1.4 / Config.STEP_SEC).toInt()
         for (i in 0 until invulnSteps) {
             val snap = engine.snapshot()
@@ -63,7 +61,6 @@ class EngineInvulnTest {
             engine.snapshot().nearMisses
         )
 
-        // Now steer cleanly through upcoming bars and verify score increases on a safe pass
         var passedSafeBar = false
         for (i in 0 until 600) {
             val snap = engine.snapshot()

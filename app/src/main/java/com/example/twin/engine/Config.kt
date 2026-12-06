@@ -3,8 +3,7 @@ package com.example.twin.engine
 import kotlin.math.exp
 
 /**
- * Core simulation constants and difficulty curves.
- * Preserves Twin_Demo.html prototype numbers exactly (Invariant I4).
+ * Core simulation constants and single endless difficulty curve.
  */
 object Config {
     const val W: Double = 100.0
@@ -32,10 +31,12 @@ object Config {
     const val SPEED_START: Double = 56.0
     const val SPEED_SLOPE: Double = 0.60
     const val SPEED_CAP: Double = 150.0
+    const val SPEED_LATE_CAP: Double = 165.0
 
     const val SPAWN_START_SEC: Double = 0.74
     const val SPAWN_SLOPE: Double = 0.0025
     const val SPAWN_MIN_SEC: Double = 0.38
+    const val SPAWN_LATE_MIN_SEC: Double = 0.34
     const val FIRST_SPAWN_SEC: Double = 0.4
 
     const val HIT_FORGIVENESS_R_FACTOR: Double = 0.35
@@ -52,17 +53,8 @@ object Config {
     const val RESUME_COUNTDOWN_STEP_SEC: Double = 0.6
     const val CONTINUE_INVULN_SEC: Double = 1.5
 
-    const val GHOST_MAX_SEC: Int = 90
-    const val GHOST_SAMPLE_HZ: Int = 30
-    const val GHOST_TICK_INTERVAL: Int = STEP_HZ / GHOST_SAMPLE_HZ // 4 ticks at 120 Hz
-
     const val TRAIL_DURATION_SEC: Double = 0.18
     const val TRAIL_MAX_ALPHA: Double = 0.25
-
-    const val LATE_GAME_CREEP_ENABLED: Boolean = false
-    const val LATE_GAME_CREEP_START_SCORE: Int = 60
-    const val LATE_GAME_CREEP_SLOPE: Double = 0.15
-    const val LATE_GAME_CREEP_CAP: Double = 130.0
 
     /** Logical X coordinate of Orb A for normalized input u in 0..1. */
     fun orbAX(u: Double): Double = ORB_MARGIN + (LANE - 8.0) * u
@@ -73,21 +65,19 @@ object Config {
     /** Logical X coordinate of Orb B relative to Lane B origin (0..50). */
     fun orbBLaneX(u: Double): Double = ORB_MARGIN + (LANE - 8.0) * (1.0 - u)
 
-    /** Prototype gap width at [score] in logical units. */
+    /** Gap width at [score] in logical units. */
     fun classicGapWidth(score: Int): Double =
         maxOf(GAP_MIN, GAP_START - GAP_SHRINK_PER_SCORE * score)
 
-    /** Prototype speed at [score] in logical units per second. */
+    /** Speed at [score] in logical units per second, with gentle late-game ramp above 150. */
     fun classicSpeed(score: Int): Double {
         val base = minOf(SPEED_CAP, SPEED_START + SPEED_SLOPE * score)
-        return if (LATE_GAME_CREEP_ENABLED && score > LATE_GAME_CREEP_START_SCORE) {
-            minOf(LATE_GAME_CREEP_CAP, base + LATE_GAME_CREEP_SLOPE * (score - LATE_GAME_CREEP_START_SCORE))
-        } else {
-            base
-        }
+        return if (score <= 150) base else minOf(SPEED_LATE_CAP, base + (score - 150) * 0.15)
     }
 
-    /** Prototype spawn interval at [score] in seconds. */
-    fun classicSpawnIntervalSec(score: Int): Double =
-        maxOf(SPAWN_MIN_SEC, SPAWN_START_SEC - SPAWN_SLOPE * score)
+    /** Spawn interval at [score] in seconds, gently tapering above score 150. */
+    fun classicSpawnIntervalSec(score: Int): Double {
+        val base = maxOf(SPAWN_MIN_SEC, SPAWN_START_SEC - SPAWN_SLOPE * score)
+        return if (score <= 150) base else maxOf(SPAWN_LATE_MIN_SEC, base - (score - 150) * 0.0004)
+    }
 }

@@ -1,10 +1,5 @@
 package com.example.twin.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -34,26 +29,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.twin.di.AppContainer
-import com.example.twin.domain.model.ConsentStatus
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudScale
 import com.example.twin.domain.model.HudStyle
 import com.example.twin.domain.model.ThemeChoice
-import com.example.twin.domain.usecase.DailySchedule
 import com.example.twin.engine.InputMode
+import com.example.twin.platform.billing.AdFreeSource
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinButton
 import com.example.twin.ui.theme.TwinButtonStyle
 import com.example.twin.ui.theme.TwinCard
-import com.example.twin.ui.theme.TwinChip
 import com.example.twin.ui.theme.TwinConfirmDialog
 import com.example.twin.ui.theme.TwinSegmentedControl
 import com.example.twin.ui.theme.TwinSliderRow
@@ -69,25 +61,14 @@ fun SettingsScreen(
     settings: GameSettings,
     showDebugOverlay: Boolean,
     onToggleDebugOverlay: () -> Unit,
-    onOpenAbout: () -> Unit,
+    onOpenPremium: () -> Unit,
     onBack: () -> Unit
 ) {
     val colors = LocalTwinColors.current
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     var resetConfirmStep by remember { mutableIntStateOf(0) }
-    var exportedCode by remember { mutableStateOf<String?>(null) }
     var showPrivacyPolicy by remember { mutableStateOf(false) }
-
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        scope.launch {
-            container.settingsRepository.update { it.copy(reminderEnabled = granted) }
-            container.reminderScheduler.scheduleDaily(granted)
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -104,7 +85,6 @@ fun SettingsScreen(
         ) {
             TwinTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
 
-            // Audio
             TwinCard {
                 Text(stringResource(R.string.settings_audio).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 TwinToggleRow(
@@ -139,7 +119,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Haptics
             TwinCard {
                 Text(stringResource(R.string.settings_haptics).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
@@ -154,7 +133,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Controls
             TwinCard {
                 Text(stringResource(R.string.settings_controls).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
@@ -194,7 +172,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Display & Accessibility
             TwinCard {
                 Text(stringResource(R.string.settings_display).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
@@ -256,76 +233,94 @@ fun SettingsScreen(
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(laneTexturesEnabled = v) } } }
                 )
                 TwinToggleRow(
-                    title = stringResource(R.string.settings_show_ghost),
-                    checked = settings.showGhost,
-                    onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(showGhost = v) } } }
-                )
-                TwinToggleRow(
                     title = stringResource(R.string.settings_near_miss_fx),
                     checked = settings.nearMissEffects,
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(nearMissEffects = v) } } }
                 )
-                TwinToggleRow(
-                    title = stringResource(R.string.settings_reminders),
-                    subtitle = "18:00 local · never during 22:00–08:00",
-                    checked = settings.reminderEnabled,
-                    onCheckedChange = { enable ->
-                        if (!enable) {
-                            scope.launch {
-                                container.settingsRepository.update { it.copy(reminderEnabled = false) }
-                                container.reminderScheduler.scheduleDaily(false)
-                            }
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            scope.launch {
-                                container.settingsRepository.update { it.copy(reminderEnabled = true) }
-                                container.reminderScheduler.scheduleDaily(true)
-                            }
-                        }
-                    }
-                )
             }
 
-            // Account & Privacy
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val activity = context as? android.app.Activity
+            val pgsSignedIn by container.playGamesManager.signedIn.collectAsStateWithLifecycle()
+            val pgsName by container.playGamesManager.displayName.collectAsStateWithLifecycle()
             TwinCard {
-                Text(stringResource(R.string.settings_account).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                Spacer(Modifier.height(8.dp))
-                TwinToggleRow(
-                    title = stringResource(R.string.settings_privacy_options),
-                    subtitle = "Personalised ads: ${settings.consentStatus.name}",
-                    checked = settings.consentStatus == ConsentStatus.PERSONALISED,
-                    onCheckedChange = { pers ->
-                        scope.launch {
-                            val next = container.consentManager.resolveConsent(pers)
-                            container.latestConsentStatus = next
-                            container.settingsRepository.update { it.copy(consentStatus = next) }
-                        }
-                    }
+                Text(stringResource(R.string.settings_play_games).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (pgsSignedIn) {
+                        stringResource(R.string.pgs_connected_as, pgsName ?: "Player")
+                    } else {
+                        stringResource(R.string.pgs_not_signed_in)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted
                 )
+                if (!pgsSignedIn) {
+                    Spacer(Modifier.height(8.dp))
+                    TwinButton(
+                        text = stringResource(R.string.lb_sign_in),
+                        onClick = { scope.launch { container.playGamesManager.signInInteractive(activity) } },
+                        style = TwinButtonStyle.SECONDARY,
+                        testTag = "settings_play_games_signin_button"
+                    )
+                }
+            }
+
+            val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+            TwinCard(modifier = Modifier.testTag("settings_premium_card")) {
+                Text(stringResource(R.string.settings_premium).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                Spacer(Modifier.height(6.dp))
+                val statusText = when (adFreeState.source) {
+                    AdFreeSource.LIFETIME -> stringResource(R.string.settings_premium_lifetime)
+                    AdFreeSource.MONTHLY -> stringResource(R.string.settings_premium_monthly)
+                    AdFreeSource.NONE -> stringResource(R.string.settings_premium_free)
+                }
+                Text(text = statusText, style = MaterialTheme.typography.bodyMedium, color = colors.muted)
+                if (adFreeState.source != AdFreeSource.LIFETIME) {
+                    Spacer(Modifier.height(8.dp))
+                    TwinButton(
+                        text = if (adFreeState.source == AdFreeSource.MONTHLY) {
+                            stringResource(R.string.premium_upgrade_lifetime)
+                        } else {
+                            stringResource(R.string.settings_remove_ads)
+                        },
+                        onClick = {
+                            container.audioEngine.playUiTap()
+                            onOpenPremium()
+                        },
+                        style = TwinButtonStyle.PRIMARY,
+                        testTag = "settings_adfree_button"
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 TwinButton(
-                    text = stringResource(R.string.shop_restore),
-                    onClick = { scope.launch { container.billingManager.restorePurchases() } },
-                    style = TwinButtonStyle.GHOST
+                    text = stringResource(R.string.premium_btn_restore),
+                    onClick = {
+                        container.audioEngine.playUiTap()
+                        scope.launch { container.billingManager.restore() }
+                    },
+                    style = TwinButtonStyle.GHOST,
+                    testTag = "settings_restore_purchases_button"
                 )
             }
 
-            // Data
+            val privacyOptionsRequired by container.consentController.privacyOptionsRequired
+                .collectAsStateWithLifecycle()
+            if (privacyOptionsRequired) {
+                TwinCard {
+                    Text(stringResource(R.string.settings_privacy).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                    Spacer(Modifier.height(8.dp))
+                    TwinButton(
+                        text = stringResource(R.string.settings_privacy_options),
+                        onClick = { scope.launch { container.consentController.showPrivacyOptions(activity) } },
+                        style = TwinButtonStyle.GHOST,
+                        testTag = "settings_privacy_options_button"
+                    )
+                }
+            }
+
             TwinCard {
                 Text(stringResource(R.string.settings_data).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                Spacer(Modifier.height(8.dp))
-                TwinButton(
-                    text = stringResource(R.string.settings_export_code),
-                    onClick = { scope.launch { exportedCode = container.twinRepository.exportSummaryCode() } },
-                    style = TwinButtonStyle.GHOST
-                )
-                if (exportedCode != null) {
-                    Spacer(Modifier.height(8.dp))
-                    TwinChip(text = exportedCode.orEmpty(), containerColor = colors.laneB)
-                }
                 Spacer(Modifier.height(8.dp))
                 TwinButton(
                     text = stringResource(R.string.settings_reset_progress),
@@ -334,20 +329,21 @@ fun SettingsScreen(
                 )
             }
 
-            // About & hidden debug toggle (long-press version)
             TwinCard {
+                Text(stringResource(R.string.settings_about).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                Spacer(Modifier.height(8.dp))
                 TwinButton(
                     text = stringResource(R.string.settings_privacy_policy),
                     onClick = { showPrivacyPolicy = true },
                     style = TwinButtonStyle.GHOST
                 )
-                Spacer(Modifier.height(8.dp))
-                TwinButton(
-                    text = stringResource(R.string.about_title),
-                    onClick = onOpenAbout,
-                    style = TwinButtonStyle.GHOST
-                )
                 Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "• Jetpack Compose, Navigation, Room, DataStore (Apache 2.0)\n• Archivo & Archivo Black Fonts (SIL Open Font License 1.1)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted
+                )
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = "Version 1.0.0 (Build 1)" + if (showDebugOverlay) " · DEBUG HUD ON" else "",
                     style = MaterialTheme.typography.labelSmall,
@@ -368,7 +364,7 @@ fun SettingsScreen(
     if (resetConfirmStep == 1) {
         TwinConfirmDialog(
             title = "Reset Local Progress?",
-            body = "This clears all best scores, coins, unlocked skins, missions, and stats on this device.",
+            body = "This clears your local best score, coins, and unlocked orb skins on this device.",
             confirmText = "Continue",
             dismissText = stringResource(R.string.btn_cancel),
             onConfirm = { resetConfirmStep = 2 },
@@ -383,9 +379,14 @@ fun SettingsScreen(
             onConfirm = {
                 resetConfirmStep = 0
                 scope.launch {
-                    val today = DailySchedule.utcDayKey(container.trustedClock.nowUtcMs())
-                    container.twinRepository.resetAllProgress(today)
-                    container.settingsRepository.resetAll()
+                    container.twinRepository.resetLocalProgress()
+                    container.settingsRepository.update { prev ->
+                        GameSettings(
+                            adFreeSource = prev.adFreeSource,
+                            adFreeLastVerifiedAtMs = prev.adFreeLastVerifiedAtMs
+                        )
+                    }
+                    container.billingManager.refreshEntitlements(force = true)
                 }
             },
             onDismiss = { resetConfirmStep = 0 }
@@ -399,7 +400,7 @@ fun SettingsScreen(
             title = { Text(stringResource(R.string.settings_privacy_policy).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink) },
             text = {
                 Text(
-                    "Twin stores your scores, cosmetics, and settings locally on your device. No location, contacts, microphone, or camera permissions are requested. Optional ads, Play Games leaderboards, and Play Billing are consent-gated and disabled until configured.",
+                    "Twin stores your scores, orb skins, and preferences locally on your device. No location, contacts, microphone, camera, or notification permissions are requested. World ranking uses Google Play Games Services when signed in. Google AdMob and UMP may use your Advertising ID subject to your consent choice. Google Play Billing handles ad-free purchases securely via your Google account.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted
                 )

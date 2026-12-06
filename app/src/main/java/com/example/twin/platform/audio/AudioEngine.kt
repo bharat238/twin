@@ -99,6 +99,7 @@ class AudioEngine(
                 soundIds["ui_tap"] = pool.load(writeWav(File(dir, "ui_tap.wav"), synthBlip(420.0, 0.032)).absolutePath, 1)
                 soundIds["newbest"] = pool.load(writeWav(File(dir, "newbest.wav"), synthNewBest()).absolutePath, 1)
                 soundIds["unlock"] = pool.load(writeWav(File(dir, "unlock.wav"), synthUnlock()).absolutePath, 1)
+                soundIds["syncbreak"] = pool.load(writeWav(File(dir, "syncbreak.wav"), synthSyncBreak()).absolutePath, 1)
 
                 soundPool = pool
                 ready = true
@@ -146,6 +147,7 @@ class AudioEngine(
     fun playUiTap() = playSfx("ui_tap", 0.4f)
     fun playNewBest() = playSfx("newbest", 0.85f)
     fun playUnlock() = playSfx("unlock", 0.85f)
+    fun playSyncBreak() = playSfx("syncbreak", 0.45f)
 
     fun startAmbientIfAllowed() {
         ambientActive = true
@@ -374,6 +376,7 @@ class AudioEngine(
     private fun synthZone(): ShortArray = synthTwoNotes(523.25, 783.99, 0.26)
     private fun synthNewBest(): ShortArray = synthArp(doubleArrayOf(523.25, 659.25, 783.99), 0.30)
     private fun synthUnlock(): ShortArray = synthArp(doubleArrayOf(587.33, 739.99, 880.0, 1174.66), 0.36)
+    private fun synthSyncBreak(): ShortArray = synthTwoNotes(523.25, 392.00, 0.14)
 
     private fun synthTwoNotes(f1: Double, f2: Double, dur: Double): ShortArray =
         synthArp(doubleArrayOf(f1, f2), dur)

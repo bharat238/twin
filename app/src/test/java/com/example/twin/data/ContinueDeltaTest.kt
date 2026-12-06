@@ -7,12 +7,10 @@ import com.example.twin.data.db.TwinDatabase
 import com.example.twin.data.repo.TwinRepositoryImpl
 import com.example.twin.domain.model.RunSummary
 import com.example.twin.domain.usecase.ComputeCoins
-import com.example.twin.engine.GameMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,12 +40,10 @@ class ContinueDeltaTest {
 
     @Test
     fun `continue death saves only delta and counts once`() = runTest {
-        val dayKey = "2026-12-03"
-        repo.ensureInitialized(dayKey)
+        repo.ensureInitialized()
 
         val summary1 = RunSummary(
             runId = "r1",
-            mode = GameMode.CLASSIC,
             seed = 100,
             score = 20,
             passes = 20,
@@ -56,69 +52,41 @@ class ContinueDeltaTest {
             maxSync = 2,
             durationMs = 30_000L,
             continued = false,
-            modifier = null,
             deathLane = 0,
             deathX = 12.0,
             requiredSlewAtDeath = 0.3,
-            timestampUtcMs = 1796136800000L,
-            ghostBlob = null
+            timestampUtcMs = 1796136800000L
         )
 
         val summary2 = RunSummary(
             runId = "r2",
-            mode = GameMode.CLASSIC,
             seed = 100,
-            score = 30,
-            passes = 10,
+            score = 40,
+            passes = 20,
             nearMisses = 2,
             perfects = 1,
             maxSync = 3,
             durationMs = 12_000L,
             continued = true,
-            modifier = null,
             deathLane = 1,
             deathX = 62.0,
             requiredSlewAtDeath = 0.4,
             timestampUtcMs = 1796136812000L,
-            ghostBlob = null,
-            isContinuation = true
+            isContinuation = true,
+            priorScoreBeforeContinue = 20
         )
 
-        repo.applyRunSummary(summary1, dayKey, 0L)
-        repo.applyRunSummary(summary2, dayKey, 0L)
+        val r1 = repo.applyRunSummary(summary1)
+        val r2 = repo.applyRunSummary(summary2)
 
         val profile = repo.observeProfile().first()
         assertEquals(1, profile.lifetimeRuns)
-        assertEquals(30L, profile.lifetimePasses)
+        assertEquals(40L, profile.lifetimePasses)
         assertEquals(5, profile.lifetimeNearMisses)
         assertEquals(6, profile.lifetimePerfects)
         assertEquals(42_000L, profile.playTimeMs)
-        assertEquals(20, repo.observeBestScore(GameMode.CLASSIC).first())
-    }
-
-    @Test
-    fun `continuation delta skips completion coin floor`() {
-        val deltaSummary = RunSummary(
-            runId = "r-cont",
-            mode = GameMode.CLASSIC,
-            seed = 100,
-            score = 30,
-            passes = 2,
-            nearMisses = 0,
-            perfects = 0,
-            maxSync = 0,
-            durationMs = 2_000L,
-            continued = true,
-            modifier = null,
-            deathLane = 0,
-            deathX = 10.0,
-            requiredSlewAtDeath = 0.2,
-            timestampUtcMs = 1796136800000L,
-            ghostBlob = null,
-            isContinuation = true
-        )
-        val breakdown = ComputeCoins.calculate(deltaSummary, dailyCoinsEarnedAlready = 0, dailyStreakAfterRun = 0)
-        assertFalse(breakdown.floorApplied)
-        assertEquals(1, breakdown.totalAwarded)
+        assertEquals(20, repo.observeBestScore().first())
+        assertEquals(ComputeCoins.coinsForRun(20, true), r1.coinsAwarded)
+        assertEquals(ComputeCoins.coinsDeltaForContinuation(20, 40), r2.coinsAwarded)
     }
 }

@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <include domain="sharedpref" path="." />
     <include domain="database" path="twin.db" />
-    <include domain="file" path="datastore" />
     <exclude domain="database" path="twin.db-shm" />
     <exclude domain="database" path="twin.db-wal" />
     <exclude domain="database" path="twin.db-journal" />

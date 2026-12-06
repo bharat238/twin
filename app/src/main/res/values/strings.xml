@@ -1,147 +1,88 @@
 <resources>
     <string name="app_name">Twin</string>
-    <string name="tagline">Two worlds, one finger.</string>
-
-    <!-- Shortcuts -->
-    <string name="shortcut_classic_short">Classic</string>
-    <string name="shortcut_classic_long">Play Classic Twin</string>
-    <string name="shortcut_daily_short">Daily</string>
-    <string name="shortcut_daily_long">Daily Challenge</string>
+    <string name="tagline">Two orbs, one finger.</string>
 
     <!-- Common -->
     <string name="btn_play">Play</string>
     <string name="btn_start">Start</string>
-    <string name="btn_again">Again</string>
-    <string name="btn_retry_seed">Retry This Level</string>
+    <string name="btn_again">Play Again</string>
     <string name="btn_menu">Menu</string>
     <string name="btn_resume">Resume</string>
     <string name="btn_restart">Restart</string>
     <string name="btn_share">Share</string>
-    <string name="btn_continue_ad">Continue (Ad)</string>
-    <string name="btn_double_coins_ad">2x Coins (Ad)</string>
+    <string name="btn_continue_ad">Continue - watch ad</string>
+    <string name="btn_continue_free">Continue (Free)</string>
     <string name="btn_back">Back</string>
     <string name="btn_skip">Skip</string>
+    <string name="btn_next">Next</string>
     <string name="btn_close">Close</string>
     <string name="btn_confirm">Confirm</string>
     <string name="btn_cancel">Cancel</string>
-    <string name="btn_claim">Claim</string>
-    <string name="btn_claimed">Claimed</string>
     <string name="btn_equip">Equip</string>
     <string name="btn_equipped">Equipped</string>
     <string name="btn_buy_coins">%1$d Coins</string>
-    <string name="btn_unlock_shards">Unlock (%1$d Shards)</string>
     <string name="coins_label">%1$d Coins</string>
-    <string name="shards_label">%1$d Shards</string>
     <string name="best_label">Best %1$d</string>
     <string name="score_label">Score</string>
 
-    <!-- Consent Gate -->
-    <string name="consent_title">Privacy &amp; Ads</string>
-    <string name="consent_body">Twin is free and works offline. You can choose whether optional ads are personalised. Gameplay never depends on ad consent.</string>
-    <string name="consent_accept">Personalised Ads</string>
-    <string name="consent_non_personalised">Non-Personalised Only</string>
-
     <!-- Menu -->
-    <string name="menu_play_classic">Play Classic</string>
-    <string name="menu_daily_title">Daily Challenge</string>
-    <string name="menu_daily_reset">Resets in %1$s</string>
-    <string name="menu_modes">Modes</string>
+    <string name="menu_play">Play</string>
+    <string name="menu_ranking">Ranking</string>
     <string name="menu_skins">Skins</string>
-    <string name="menu_missions">Missions</string>
-    <string name="menu_trail">Twin Trail</string>
-    <string name="menu_achievements">Awards</string>
-    <string name="menu_stats">Stats</string>
-    <string name="menu_leaderboards">Ranks</string>
-    <string name="menu_shop">Shop</string>
     <string name="menu_settings">Settings</string>
-    <string name="menu_how_to">How to Play</string>
     <string name="exit_confirm_title">Leave Twin?</string>
     <string name="exit_confirm_body">Tap Exit to close the game.</string>
     <string name="exit_confirm_yes">Exit</string>
 
     <!-- Gameplay & Overlays -->
-    <string name="touch_to_start">Drag anywhere to start</string>
+    <string name="touch_to_start">Touch and slide to start</string>
     <string name="paused_title">Paused</string>
     <string name="leave_run_title">Quit this run?</string>
     <string name="leave_run_body">Your current run score will not be saved.</string>
     <string name="game_over_crossed">Crossed</string>
     <string name="game_over_new_best">New Best!</string>
-    <string name="game_over_continued">Continued</string>
     <string name="game_over_coins_earned">+%1$d Coins</string>
-    <string name="game_over_sync_mult">Sync x%1$s</string>
     <string name="game_over_near_misses">Near %1$d</string>
     <string name="game_over_perfects">Perfect %1$d</string>
     <string name="game_over_max_sync">Max Sync %1$d</string>
     <string name="zone_label">Zone: %1$s</string>
     <string name="sync_level_label">Sync %1$d</string>
-    <string name="ghost_active">Ghost ON</string>
-    <string name="relative_prompt_title">Try Relative Drag?</string>
-    <string name="relative_prompt_body">Relative mode moves the orbs smoothly from wherever your thumb lands instead of snapping. You can switch back anytime in Settings.</string>
-    <string name="relative_prompt_switch">Switch to Relative</string>
-    <string name="relative_prompt_keep">Keep Absolute</string>
 
-    <!-- Modes -->
-    <string name="modes_title">Game Modes</string>
-    <string name="mode_classic_name">Classic</string>
-    <string name="mode_classic_desc">Pure mirrored arcade. Leaderboard ranked.</string>
-    <string name="mode_daily_name">Daily Challenge</string>
-    <string name="mode_daily_desc">Same seed worldwide. One scored attempt per UTC day.</string>
-    <string name="mode_zen_name">Zen</string>
-    <string name="mode_zen_desc">No death, 70% speed, wider gaps, ambient calm.</string>
-    <string name="mode_hardcore_name">Hardcore</string>
-    <string name="mode_hardcore_desc">Tighter gaps, faster ramp, 1.5x coin multiplier.</string>
-    <string name="mode_seed_name">Practice Seed</string>
-    <string name="mode_seed_desc">Enter a 7-character challenge code to race a friend\'s bars.</string>
-    <string name="mode_echo_name">Echo</string>
-    <string name="mode_echo_desc">Lane colours swap every 10 passes. Unlocks at Classic 40.</string>
-    <string name="seed_enter_label">7-Char Challenge Code</string>
-    <string name="seed_invalid">Enter a valid 7-character code</string>
-    <string name="seed_play">Play Code</string>
-
-    <!-- Daily -->
-    <string name="daily_title">Daily Challenge</string>
-    <string name="daily_modifier">Today\'s Modifier: %1$s</string>
-    <string name="daily_scored_btn">Play Scored Attempt</string>
-    <string name="daily_scored_done">Scored Attempt Complete (%1$d)</string>
-    <string name="daily_practice_btn">Practice Today\'s Seed</string>
-    <string name="daily_streak">Streak: %1$d Days</string>
-    <string name="daily_grace_available">Weekly grace token ready</string>
-    <string name="daily_grace_used">Grace token used this week</string>
-    <string name="daily_clock_warning">Device clock changed recently. Scored attempt paused until next launch; practice remains open.</string>
-
-    <!-- Tutorial & How to Play -->
-    <string name="tutorial_title">Tutorial</string>
-    <string name="tutorial_step1">1/3 Drag left and right. Orange follows you; Blue moves in mirror.</string>
-    <string name="tutorial_step2">2/3 Line up the orange orb with the gap and let the bar pass.</string>
-    <string name="tutorial_step3">3/3 Guide both lanes through 4 wide gaps. No death here!</string>
-    <string name="tutorial_bounce">Close! Mirror your thumb the opposite way.</string>
-    <string name="tutorial_done">Ready! Starting Classic...</string>
+    <!-- How to play overlay -->
     <string name="how_to_title">How to Play</string>
-    <string name="how_to_replay_tutorial">Replay Interactive Tutorial</string>
+    <string name="how_to_got_it">Got it</string>
+    <string name="howto_card1_title">One Finger, Two Orbs</string>
+    <string name="howto_card1_body">Slide left or right anywhere on the board. Orange follows your thumb; blue mirrors in the opposite lane.</string>
+    <string name="howto_card2_title">Slip Through Gaps</string>
+    <string name="howto_card2_body">Bars alternate across lanes as speed ramps up. Line up each orb cleanly before the bar arrives.</string>
+    <string name="howto_card3_title">Sync &amp; Collect</string>
+    <string name="howto_card3_body">Center passes stack Sync combos. Every run earns coins automatically toward new Orb Skins.</string>
 
-    <!-- Skins & Shop -->
-    <string name="skins_title">Cosmetics</string>
-    <string name="tab_orbs">Orbs</string>
-    <string name="tab_lanes">Lanes</string>
-    <string name="tab_trails">Trails</string>
-    <string name="tab_titles">Titles</string>
+    <!-- Skins -->
+    <string name="skins_title">Orb Skins</string>
     <string name="badge_colorblind">Colour-Blind Safe</string>
-    <string name="shop_title">Shop</string>
-    <string name="shop_disclaimer">Cosmetics and ad removal only. Nothing sold changes gameplay or scores.</string>
-    <string name="shop_restore">Restore Purchases</string>
-    <string name="shop_owned">Owned</string>
+    <string name="skins_need_more_coins">Need %1$d more coins</string>
+    <string name="skins_earn_hint">Play runs to earn coins automatically at the end of each run.</string>
 
-    <!-- Trail, Missions, Achievements, Stats, Leaderboards -->
-    <string name="trail_title">Twin Trail</string>
-    <string name="trail_progress">%1$d Lifetime Passes</string>
-    <string name="missions_title">Daily Missions</string>
-    <string name="missions_reroll_coins">Reroll (%1$d Coins)</string>
-    <string name="missions_reroll_ad">Reroll (Ad)</string>
-    <string name="achievements_title">Achievements</string>
-    <string name="stats_title">Statistics</string>
-    <string name="leaderboards_title">Leaderboards</string>
-    <string name="lb_signed_out">Playing offline — showing local Top 10 scores.</string>
-    <string name="lb_sign_in">Sign in (Play Games)</string>
+    <!-- Leaderboard -->
+    <string name="leaderboards_title">World Ranking</string>
+    <string name="lb_signed_out">Sign in to Play Games to get your world rank.</string>
+    <string name="lb_sign_in">Sign in</string>
+    <string name="lb_tab_all_time">All time</string>
+    <string name="lb_tab_weekly">Weekly</string>
+    <string name="lb_tab_daily">Today</string>
+    <string name="lb_view_top">Top 25</string>
+    <string name="lb_view_around">Around me</string>
+    <string name="lb_you">You</string>
+    <string name="lb_world_rank">World #%1$d</string>
+    <string name="lb_saved_offline">Saved offline — will sync</string>
+    <string name="lb_sign_in_prompt">Sign in for World Rank</string>
+    <string name="lb_not_configured">Local scores shown below. Connect Play Games to view world rankings.</string>
+    <string name="lb_refresh">Refresh ranking</string>
+    <string name="lb_local_best">Your Recent Runs</string>
+    <string name="gameover_rank_chip">World Rank #%1$d</string>
+    <string name="gameover_rank_up">Moved up %1$d places</string>
+    <string name="gameover_next_rank">%1$d pts to pass #%2$d</string>
 
     <!-- Settings & About -->
     <string name="settings_title">Settings</string>
@@ -163,26 +104,47 @@
     <string name="settings_hud_opacity">HUD Opacity</string>
     <string name="settings_colorblind">Colour-Blind Palette</string>
     <string name="settings_lane_texture">Lane Textures</string>
-    <string name="settings_show_ghost">Show Best Ghost</string>
     <string name="settings_near_miss_fx">Near-Miss Effects</string>
-    <string name="settings_reminders">Daily Challenge Reminder</string>
-    <string name="settings_account">Account &amp; Privacy</string>
-    <string name="settings_privacy_options">Ad Privacy Options</string>
-    <string name="settings_data">Data</string>
-    <string name="settings_export_code">Export Progress Summary</string>
+    <string name="settings_play_games">Play Games</string>
+    <string name="pgs_connected_as">Signed in as %1$s</string>
+    <string name="pgs_not_signed_in">Not signed in</string>
+    <string name="settings_privacy">Privacy</string>
+    <string name="settings_privacy_options">Privacy settings</string>
+    <string name="settings_privacy_policy">Privacy Policy</string>
+    <string name="settings_data">Local Data</string>
     <string name="settings_reset_progress">Reset Local Progress</string>
     <string name="settings_about">About</string>
-    <string name="settings_privacy_policy">Privacy Policy</string>
-    <string name="about_title">About Twin</string>
-    <string name="notification_channel_name">Daily Challenge</string>
-    <string name="notification_daily_title">New Twin Daily Challenge</string>
-    <string name="notification_daily_body">Today\'s mirrored seed and modifier are live.</string>
-    <string name="share_chooser_title">Challenge a friend</string>
-    <string name="share_message">I scored %1$d in Twin (%2$s)! Beat my seed %3$s: %4$s</string>
-    <string name="daily_cap_note">Daily run coin cap: %1$d / %2$d</string>
+    <string name="share_chooser_title">Share Score</string>
+    <string name="share_message">I scored %1$d in Twin! Can you beat it?</string>
 
-    <plurals name="passes_count">
-        <item quantity="one">%1$d pass</item>
-        <item quantity="other">%1$d passes</item>
-    </plurals>
+    <!-- Premium / Ad-Free -->
+    <string name="premium_chip">Remove ads</string>
+    <string name="premium_upgrade_lifetime">Upgrade to lifetime</string>
+    <string name="premium_title">Go Ad-Free</string>
+    <string name="premium_subtitle">Support Twin and enjoy uninterrupted focus.</string>
+    <string name="premium_best_value">Best Value</string>
+    <string name="premium_monthly_title">Monthly Ad-Free</string>
+    <string name="premium_monthly_subtitle">Cancel anytime in Play Store</string>
+    <string name="premium_monthly_disclosure">Auto-renews monthly via Google Play until cancelled. Manage or cancel anytime in Google Play subscriptions at least 24 hours before renewal.</string>
+    <string name="premium_lifetime_title">Lifetime Ad-Free</string>
+    <string name="premium_lifetime_subtitle">Pay once, never see ads again</string>
+    <string name="premium_benefit_no_interstitial">No interstitial ads between runs</string>
+    <string name="premium_benefit_no_banner">No bottom banner ads</string>
+    <string name="premium_benefit_free_continue">Free Continue once per run (no ad)</string>
+    <string name="premium_benefit_support">Directly supports the developer</string>
+    <string name="premium_btn_buy">Buy</string>
+    <string name="premium_btn_owned">Active</string>
+    <string name="premium_btn_restore">Restore purchases</string>
+    <string name="premium_btn_manage_sub">Manage subscription</string>
+    <string name="premium_thank_you_title">Ads removed. Thank you!</string>
+    <string name="premium_thank_you_body">Banners and interstitials are off, and your once-per-run Continue is now free.</string>
+    <string name="premium_price_unavailable">Connect to Google Play for price</string>
+    <string name="premium_upsell_gameover">Tired of ads? Go ad-free</string>
+    <string name="premium_not_now">Not now</string>
+    <string name="settings_premium">Ad-Free</string>
+    <string name="settings_remove_ads">Go Ad-Free</string>
+    <string name="settings_premium_free">Currently ad-supported</string>
+    <string name="settings_premium_monthly">Monthly Ad-Free active</string>
+    <string name="settings_premium_lifetime">Lifetime Ad-Free active</string>
+    <string name="ad_rewarded_unavailable">Ad not available, try again</string>
 </resources>
