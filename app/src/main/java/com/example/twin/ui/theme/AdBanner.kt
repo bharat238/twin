@@ -1,10 +1,10 @@
 package com.example.twin.ui.theme
 
-import android.os.Build
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +19,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
+import com.example.TwinApplication
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
@@ -27,17 +28,19 @@ import com.google.android.gms.ads.LoadAdError
 
 /**
  * Anchored adaptive banner that stays completely collapsed (0dp) when ad-free,
- * consent isn't ready, Robolectric is running, or an ad fails to fill.
+ * consent isn't ready, real ads are disabled in container/tests, or an ad fails to fill.
  */
 @Composable
 fun AdaptiveBanner(
     isAdFree: Boolean,
     canRequestAds: Boolean,
     modifier: Modifier = Modifier,
-    adUnitId: String = BuildConfig.AD_BANNER_ID
+    billingFirstCheckDone: Boolean = true,
+    adUnitId: String = BuildConfig.AD_BANNER_ID,
+    useRealAds: Boolean = (LocalContext.current.applicationContext as? TwinApplication)
+        ?.container?.useRealAds ?: BuildConfig.ENABLE_REAL_ADS
 ) {
-    val isRobolectric = remember { Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
-    if (isAdFree || !canRequestAds || !BuildConfig.ENABLE_REAL_ADS || isRobolectric) {
+    if (isAdFree || !billingFirstCheckDone || !canRequestAds || !useRealAds) {
         return
     }
 
@@ -45,7 +48,11 @@ fun AdaptiveBanner(
     val lifecycleOwner = LocalLifecycleOwner.current
     var adLoaded by remember { mutableStateOf(false) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .widthIn(max = 480.dp)
+            .fillMaxWidth()
+    ) {
         val widthDp = maxWidth.value.toInt().coerceAtLeast(320)
         val adSize = remember(widthDp, context) {
             AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp)

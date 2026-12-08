@@ -72,14 +72,23 @@ class TwinRepositoryImpl(
             db.runDao().pruneOldRuns(keep = 50)
 
             val previousBest = profileRow.bestScore
-            val eligibleForBest = !summary.continued
-            val newBest = eligibleForBest && summary.score > previousBest
+            val newBest = summary.score > previousBest
 
             val coinsAwarded = if (summary.isContinuation) {
-                ComputeCoins.coinsDeltaForContinuation(
+                val deltaBase = ComputeCoins.coinsDeltaForContinuation(
                     priorScore = summary.priorScoreBeforeContinue,
                     finalScore = summary.score
                 )
+                val bonus = if (
+                    newBest &&
+                    !summary.priorNewBestBonusPaid &&
+                    summary.score >= com.example.twin.domain.usecase.EconomyConfig.NEW_BEST_MIN_SCORE
+                ) {
+                    com.example.twin.domain.usecase.EconomyConfig.NEW_BEST_BONUS_COINS
+                } else {
+                    0
+                }
+                deltaBase + bonus
             } else {
                 ComputeCoins.coinsForRun(score = summary.score, isNewBest = newBest)
             }

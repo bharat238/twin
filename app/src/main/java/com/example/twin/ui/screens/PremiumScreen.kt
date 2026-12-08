@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.twin.di.AppContainer
 import com.example.twin.platform.billing.AdFreeSource
@@ -87,7 +88,7 @@ fun PremiumScreen(
 
     val monthly = products.firstOrNull { it.productId == BillingIds.AD_FREE_MONTHLY }
     val lifetime = products.firstOrNull { it.productId == BillingIds.AD_FREE_LIFETIME }
-    val packageName = context.packageName
+    val packageName = BuildConfig.APPLICATION_ID
 
     Column(
         modifier = Modifier

@@ -1,0 +1,57 @@
+# Firebase Crashlytics Drop-In Implementation (Deferred Until google-services.json Is Added)
+#
+# Status in this build:
+# - `app/google-services.json` is not present and Firebase Crashlytics Gradle/SDK artifacts
+#   are not pre-cached in the offline build container.
+# - Therefore `AppContainer.crashReporter` defaults to `NoOpCrashReporter`, while all
+#   non-PII call sites (`TwinDatabase`, `RealBillingManager`, `RealAdsManager`,
+#   `RealPlayGamesManager`, `GameViewModel`) are already wired to `CrashReporter`.
+#
+# How to enable Firebase Crashlytics before or after launch:
+# 1. Create a Firebase project for your final `TWIN_APPLICATION_ID`, enable Crashlytics,
+#    and download `google-services.json` into `app/google-services.json`.
+# 2. Add to `gradle/libs.versions.toml`:
+#    [versions]
+#    googleServices = "4.4.2"
+#    firebaseBom = "33.7.0"
+#    firebaseCrashlyticsPlugin = "3.0.2"
+#
+#    [libraries]
+#    firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
+#    firebase-crashlytics = { group = "com.google.firebase", name = "firebase-crashlytics" }
+#
+#    [plugins]
+#    google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }
+#    firebase-crashlytics = { id = "com.google.firebase.crashlytics", version.ref = "firebaseCrashlyticsPlugin" }
+#
+# 3. Conditionally apply the plugins in `app/build.gradle.kts` only when `google-services.json` exists:
+#    plugins {
+#        ...
+#        alias(libs.plugins.google.services) apply false
+#        alias(libs.plugins.firebase.crashlytics) apply false
+#    }
+#    if (file("google-services.json").exists()) {
+#        apply(plugin = "com.google.gms.google-services")
+#        apply(plugin = "com.google.firebase.crashlytics")
+#    }
+#    dependencies {
+#        implementation(platform(libs.firebase.bom))
+#        implementation(libs.firebase.crashlytics)
+#    }
+#
+# 4. Save this class as `app/src/main/java/com/example/twin/platform/analytics/RealCrashReporter.kt`
+#    and return `RealCrashReporter()` from `AppContainer.crashReporter` when `useRealAds || useRealBilling`.
+# 5. Update `docs/PRIVACY_POLICY.md` and `docs/DATA_SAFETY_ANSWERS.md` to declare Crash logs = Yes.
+
+package com.example.twin.platform.analytics
+
+import com.google.firebase.crashlytics.FirebaseCrashlytics
+
+class RealCrashReporter : CrashReporter {
+    override fun recordNonFatal(throwable: Throwable) {
+        runCatching {
+            // Do NOT attach player names, Play Games IDs, scores, or raw purchase tokens.
+            FirebaseCrashlytics.getInstance().recordException(throwable)
+        }
+    }
+}

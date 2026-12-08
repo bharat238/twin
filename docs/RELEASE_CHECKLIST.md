@@ -3,7 +3,10 @@
 > Rollback baseline note: original baseline commit `37fe922` (no local `.git` history in the AI Studio workspace container).
 
 ## A. Decide the permanent package name
-The current `applicationId` `com.aistudio.twin.rkvmtq` is permanent the moment you upload to Google Play. If you want a clean ID (for example `com.bharat.twin`), change `applicationId` in `app/build.gradle.kts` **BEFORE** the first upload. Do not change `namespace`.
+Choose the final `applicationId` first. Once you upload a build to Google Play—even to **Internal testing**—you can **NEVER** change the `applicationId` without creating a brand new app listing.
+- Set `TWIN_APPLICATION_ID` in `gradle.properties` (for example `com.<yourhandle>.twin`) **BEFORE** the first upload.
+- Do **NOT** change `namespace = "com.example"` in `app/build.gradle.kts`.
+- Release builds automatically fail `:app:checkReleaseIds` if `TWIN_APPLICATION_ID` still contains `aistudio` or `example`.
 
 ## B. Play Console
 Create the app, upload the `.aab` to **Internal testing**, enable **Play App Signing**, and add testers.
@@ -52,6 +55,8 @@ Fill out:
 ## E. Signing
 Create the upload keystore (`my-upload-key.jks`) once, back it up in two safe locations, and set `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` as environment variables before running:
 `gradle :app:bundleRelease`
+
+Note: Release builds (`assembleRelease` / `bundleRelease`) fail automatically if any `TWIN_*` property in `gradle.properties` still holds Google's sample AdMob IDs (`3940256099942544`), `000000000000`, or `REPLACE_WITH_*`. Replace all six values before production upload, or pass `-PallowTestIds=true` for local release-build smoke testing.
 
 ## F. Pre-Launch Checks
 - Run the Play **Pre-launch report**.

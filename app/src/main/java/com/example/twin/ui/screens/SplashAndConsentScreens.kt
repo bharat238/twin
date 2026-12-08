@@ -68,13 +68,14 @@ import kotlin.math.sin
 fun SplashScreen(
     settingsReady: Boolean,
     consentController: ConsentController,
+    canShowFormNow: () -> Boolean = { true },
     onDone: () -> Unit
 ) {
     val colors = LocalTwinColors.current
     val context = LocalContext.current
     val activity = context as? Activity
     val transition = rememberInfiniteTransition(label = "splash_orbs")
-    val angle by transition.animateFloat(
+    val angleState = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
@@ -82,17 +83,19 @@ fun SplashScreen(
     )
 
     val latestOnDone by rememberUpdatedState(onDone)
+    val latestCanShowForm by rememberUpdatedState(canShowFormNow)
 
     LaunchedEffect(settingsReady) {
         if (!settingsReady) return@LaunchedEffect
         val animDeferred = async { delay(600L) }
-        val consentDeferred = async {
-            withTimeoutOrNull(1_500L) {
-                consentController.gatherConsent(activity)
-            }
+        val consentJob = consentController.startGatherConsent(
+            activity = activity,
+            canShowFormNow = { latestCanShowForm() }
+        )
+        withTimeoutOrNull(1_500L) {
+            consentJob.join()
         }
         animDeferred.await()
-        consentDeferred.await()
         latestOnDone()
     }
 
@@ -105,6 +108,7 @@ fun SplashScreen(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(modifier = Modifier.size(110.dp)) {
+                val angle = angleState.value
                 val cx = size.width / 2f
                 val cy = size.height / 2f
                 val orbit = 28.dp.toPx()

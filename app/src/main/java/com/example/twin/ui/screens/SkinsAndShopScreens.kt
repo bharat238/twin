@@ -79,7 +79,8 @@ fun SkinsScreen(
     val scope = rememberCoroutineScope()
     val unlockedIds by container.twinRepository.observeUnlockedIds()
         .collectAsStateWithLifecycle(initialValue = setOf("orb_classic"))
-    val isAdFree by container.isAdFree.collectAsStateWithLifecycle()
+    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+    val isAdFree = adFreeState.isAdFree
     val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
     var confirmBuySkin by remember { mutableStateOf<OrbSkin?>(null) }
     var shortfallSkin by remember { mutableStateOf<OrbSkin?>(null) }
@@ -87,17 +88,16 @@ fun SkinsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_START) { isStarted = true }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isStarted = false }
 
-    val previewPhase = if (isStarted) {
+    val previewPhaseState = if (isStarted) {
         val anim = rememberInfiniteTransition(label = "skins_preview")
-        val value by anim.animateFloat(
+        anim.animateFloat(
             initialValue = 0f,
             targetValue = 6.28318f,
             animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
             label = "preview"
         )
-        value
     } else {
-        0f
+        null
     }
 
     val previewPal = remember(profile.equippedOrbId, colors.isDark) {
@@ -145,6 +145,7 @@ fun SkinsScreen(
                     drawRect(previewPal.laneA, Offset.Zero, Size(size.width / 2f, size.height))
                     drawRect(previewPal.laneB, Offset(size.width / 2f, 0f), Size(size.width / 2f, size.height))
                     drawLine(previewPal.bar, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 4f)
+                    val previewPhase = previewPhaseState?.value ?: 0f
                     val u = 0.5f + 0.35f * sin(previewPhase)
                     val ax = 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * u
                     val bx = size.width / 2f + 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * (1f - u)
@@ -218,7 +219,11 @@ fun SkinsScreen(
             }
         }
     }
-    AdaptiveBanner(isAdFree = isAdFree, canRequestAds = canRequestAds)
+    AdaptiveBanner(
+        isAdFree = isAdFree,
+        canRequestAds = canRequestAds,
+        billingFirstCheckDone = adFreeState.firstCheckDone
+    )
     }
 
     confirmBuySkin?.let { target ->

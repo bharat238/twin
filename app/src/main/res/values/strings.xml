@@ -75,6 +75,8 @@
     <string name="lb_view_around">Around me</string>
     <string name="lb_you">You</string>
     <string name="lb_world_rank">World #%1$d</string>
+    <string name="lb_world_rank_pct">World #%1$d · Top %2$d%%</string>
+    <string name="lb_of_total_top_pct">of %1$s · Top %2$d%%</string>
     <string name="lb_saved_offline">Saved offline — will sync</string>
     <string name="lb_sign_in_prompt">Sign in for World Rank</string>
     <string name="lb_not_configured">Local scores shown below. Connect Play Games to view world rankings.</string>
@@ -114,6 +116,7 @@
     <string name="settings_data">Local Data</string>
     <string name="settings_reset_progress">Reset Local Progress</string>
     <string name="settings_about">About</string>
+    <string name="settings_age_notice">Twin is for players aged 13 and over.</string>
     <string name="share_chooser_title">Share Score</string>
     <string name="share_message">I scored %1$d in Twin! Can you beat it?</string>
 

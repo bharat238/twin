@@ -1,5 +1,7 @@
 package com.example.twin.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.GameSettings
@@ -334,14 +337,34 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 TwinButton(
                     text = stringResource(R.string.settings_privacy_policy),
-                    onClick = { showPrivacyPolicy = true },
-                    style = TwinButtonStyle.GHOST
+                    onClick = {
+                        val policyUrl = BuildConfig.PRIVACY_POLICY_URL.trim()
+                        if (policyUrl.startsWith("https://")) {
+                            val opened = runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(policyUrl)))
+                            }.isSuccess
+                            if (!opened) {
+                                showPrivacyPolicy = true
+                            }
+                        } else {
+                            showPrivacyPolicy = true
+                        }
+                    },
+                    style = TwinButtonStyle.GHOST,
+                    testTag = "settings_privacy_policy_button"
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = "• Jetpack Compose, Navigation, Room, DataStore (Apache 2.0)\n• Archivo & Archivo Black Fonts (SIL Open Font License 1.1)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.settings_age_notice),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    modifier = Modifier.testTag("settings_age_notice")
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -400,7 +423,7 @@ fun SettingsScreen(
             title = { Text(stringResource(R.string.settings_privacy_policy).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink) },
             text = {
                 Text(
-                    "Twin stores your scores, orb skins, and preferences locally on your device. No location, contacts, microphone, camera, or notification permissions are requested. World ranking uses Google Play Games Services when signed in. Google AdMob and UMP may use your Advertising ID subject to your consent choice. Google Play Billing handles ad-free purchases securely via your Google account.",
+                    "Twin is for players aged 13 and over. Twin stores your scores, orb skins, and preferences locally on your device. No location, contacts, microphone, camera, or notification permissions are requested. World ranking uses Google Play Games Services when signed in. Google AdMob and UMP may use your Advertising ID subject to your consent choice. Google Play Billing handles ad-free purchases securely via your Google account.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted
                 )

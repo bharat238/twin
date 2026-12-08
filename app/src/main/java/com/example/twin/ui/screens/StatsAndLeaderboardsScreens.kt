@@ -74,7 +74,8 @@ fun LeaderboardsScreen(
     val recentRuns by container.twinRepository.observeRecentRuns(25)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val signedIn by container.playGamesManager.signedIn.collectAsStateWithLifecycle()
-    val isAdFree by container.isAdFree.collectAsStateWithLifecycle()
+    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+    val isAdFree = adFreeState.isAdFree
     val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
 
     var selectedSpan by remember { mutableStateOf(LeaderboardSpan.ALL_TIME) }
@@ -190,6 +191,7 @@ fun LeaderboardsScreen(
             }
 
             spanRank?.let { me ->
+                val topPct = com.example.twin.platform.games.RankMath.topPercent(me.rank, me.totalPlayers)
                 TwinCard(containerColor = colors.laneA) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -201,11 +203,26 @@ fun LeaderboardsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             TwinChip(text = "#${me.rank}", containerColor = colors.card)
-                            Text(
-                                text = stringResource(R.string.lb_you).uppercase(),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.ink
-                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.lb_you).uppercase(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.ink
+                                )
+                                val total = me.totalPlayers
+                                if (total != null && topPct != null) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.lb_of_total_top_pct,
+                                            java.text.NumberFormat.getIntegerInstance().format(total),
+                                            topPct
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.muted,
+                                        modifier = Modifier.testTag("lb_rank_percent")
+                                    )
+                                }
+                            }
                         }
                         Text(
                             text = me.score.toString(),
@@ -303,6 +320,10 @@ fun LeaderboardsScreen(
             }
         }
     }
-    AdaptiveBanner(isAdFree = isAdFree, canRequestAds = canRequestAds)
+    AdaptiveBanner(
+        isAdFree = isAdFree,
+        canRequestAds = canRequestAds,
+        billingFirstCheckDone = adFreeState.firstCheckDone
+    )
     }
 }

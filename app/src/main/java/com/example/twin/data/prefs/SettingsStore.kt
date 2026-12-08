@@ -17,8 +17,10 @@ import com.example.twin.domain.model.HudStyle
 import com.example.twin.domain.model.ThemeChoice
 import com.example.twin.domain.repo.SettingsRepository
 import com.example.twin.engine.InputMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 private val Context.twinSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "twin_settings")
 
@@ -95,7 +97,8 @@ class SettingsStore(private val context: Context) : SettingsRepository {
     )
 
     override suspend fun update(transform: (GameSettings) -> GameSettings) {
-        context.twinSettingsDataStore.edit { prefs ->
+        withContext(Dispatchers.IO) {
+            context.twinSettingsDataStore.edit { prefs ->
             val current = readSettings(prefs)
             val next = transform(current)
             prefs[Keys.MASTER_MUTE] = next.masterMute
@@ -128,6 +131,7 @@ class SettingsStore(private val context: Context) : SettingsRepository {
             prefs[Keys.AD_FREE_SOURCE] = next.adFreeSource
             prefs[Keys.AD_FREE_VERIFIED_MS] = next.adFreeLastVerifiedAtMs
             prefs[Keys.LAST_AD_FREE_UPSELL_MS] = next.lastAdFreeUpsellMs
+            }
         }
     }
 
@@ -144,7 +148,9 @@ class SettingsStore(private val context: Context) : SettingsRepository {
     }
 
     override suspend fun resetAll() {
-        context.twinSettingsDataStore.edit { it.clear() }
+        withContext(Dispatchers.IO) {
+            context.twinSettingsDataStore.edit { it.clear() }
+        }
     }
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T =

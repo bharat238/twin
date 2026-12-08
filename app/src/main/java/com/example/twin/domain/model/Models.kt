@@ -59,7 +59,8 @@ data class RunSummary(
     val requiredSlewAtDeath: Double,
     val timestampUtcMs: Long,
     val isContinuation: Boolean = false,
-    val priorScoreBeforeContinue: Int = 0
+    val priorScoreBeforeContinue: Int = 0,
+    val priorNewBestBonusPaid: Boolean = false
 )
 
 data class PlayerProfile(

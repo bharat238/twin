@@ -2,13 +2,16 @@ package com.example.twin.platform.games
 
 import android.app.Activity
 import android.content.Context
-import android.os.Build
 import com.example.BuildConfig
 import com.example.twin.domain.repo.SettingsRepository
 import com.example.twin.engine.Config
+import com.example.twin.platform.analytics.CrashReporter
+import com.example.twin.platform.analytics.NoOpCrashReporter
 import com.google.android.gms.games.PlayGames
 import com.google.android.gms.games.leaderboard.LeaderboardVariant
 import com.google.android.gms.tasks.Task
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
@@ -47,6 +51,16 @@ object ScorePlausibility {
         if (durationMs < score * 300L) return false
         val maxPossible = floor((durationMs / 1000.0) / Config.SPAWN_LATE_MIN_SEC).toInt() + 3
         return score <= maxPossible
+    }
+}
+
+object RankMath {
+    fun topPercent(rank: Long, totalPlayers: Long?): Int? {
+        if (totalPlayers == null || rank < 1L || totalPlayers < 1L) return null
+        if (rank == 1L) return 1
+        return ceil((rank.toDouble() / totalPlayers.toDouble()) * 100.0)
+            .toInt()
+            .coerceIn(1, 100)
     }
 }
 
@@ -107,10 +121,10 @@ interface PlayGamesManager {
 class RealPlayGamesManager(
     context: Context,
     private val settingsRepository: SettingsRepository,
-    private val nowMs: () -> Long = { System.currentTimeMillis() }
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val useRealPlayGames: Boolean = BuildConfig.ENABLE_REAL_PLAY_GAMES,
+    private val crashReporter: CrashReporter = NoOpCrashReporter()
 ) : PlayGamesManager {
-
-    private val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
 
     private val _signedIn = MutableStateFlow(false)
     override val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
@@ -127,9 +141,11 @@ class RealPlayGamesManager(
     private data class CacheKey(val span: LeaderboardSpan, val view: LeaderboardView)
     private data class CachedRows(val rows: List<RankRow>, val fetchedAtMs: Long)
     private data class CachedMyRank(val rank: MyRank?, val fetchedAtMs: Long)
+    private data class CachedTotalPlayers(val totalPlayers: Long?, val fetchedAtMs: Long)
 
     private val rowsCache = HashMap<CacheKey, CachedRows>()
     private val myRankCache = HashMap<LeaderboardSpan, CachedMyRank>()
+    private val totalPlayersCache = HashMap<LeaderboardSpan, CachedTotalPlayers>()
 
     private suspend fun queuePending(score: Int) {
         settingsRepository.update { cur ->
@@ -142,7 +158,7 @@ class RealPlayGamesManager(
     }
 
     override suspend fun refreshSignIn(activity: Activity?) {
-        if (isRobolectric || activity == null) return
+        if (!useRealPlayGames || activity == null) return
         val result = runCatching {
             PlayGames.getGamesSignInClient(activity).isAuthenticated.awaitOrNull(10_000L)
         }.getOrNull()
@@ -157,7 +173,7 @@ class RealPlayGamesManager(
     }
 
     override suspend fun signInInteractive(activity: Activity?): Boolean {
-        if (isRobolectric || activity == null) return false
+        if (!useRealPlayGames || activity == null) return false
         val authResult = runCatching {
             PlayGames.getGamesSignInClient(activity).signIn().awaitOrNull(10_000L)
         }.getOrNull()
@@ -200,7 +216,7 @@ class RealPlayGamesManager(
             return SubmitResult.SKIPPED_RATE_LIMIT
         }
 
-        if (isRobolectric || activity == null) {
+        if (!useRealPlayGames || activity == null) {
             queuePending(score)
             return SubmitResult.SKIPPED_NOT_SIGNED_IN
         }
@@ -233,6 +249,9 @@ class RealPlayGamesManager(
             SubmitResult.SUBMITTED
         } else {
             queuePending(score)
+            runCatching {
+                crashReporter.recordNonFatal(IllegalStateException("pgs_score_submit_failed"))
+            }
             SubmitResult.FAILED
         }
     }
@@ -243,12 +262,39 @@ class RealPlayGamesManager(
         return submitScore(activity, pending, Long.MAX_VALUE)
     }
 
+    private suspend fun loadTotalPlayers(
+        activity: Activity,
+        span: LeaderboardSpan,
+        forceRefresh: Boolean
+    ): Long? {
+        val now = nowMs()
+        val cached = totalPlayersCache[span]
+        if (!forceRefresh && cached != null && cached.totalPlayers != null && now - cached.fetchedAtMs < METADATA_CACHE_TTL_MS) {
+            return cached.totalPlayers
+        }
+        val annotated = runCatching {
+            PlayGames.getLeaderboardsClient(activity)
+                .loadLeaderboardMetadata(GamesIds.LEADERBOARD_WORLD, forceRefresh)
+                .awaitOrNull(10_000L)
+        }.getOrNull() ?: return cached?.totalPlayers
+
+        val leaderboard = annotated.get() ?: return cached?.totalPlayers
+        for (s in LeaderboardSpan.entries) {
+            val raw = leaderboard.variants
+                .firstOrNull { it.timeSpan == s.pgsSpan && it.collection == LeaderboardVariant.COLLECTION_PUBLIC }
+                ?.numScores
+            val clean = if (raw != null && raw != LeaderboardVariant.NUM_SCORES_UNKNOWN.toLong() && raw > 0L) raw else null
+            totalPlayersCache[s] = CachedTotalPlayers(clean, now)
+        }
+        return totalPlayersCache[span]?.totalPlayers
+    }
+
     override suspend fun loadMyRank(
         activity: Activity?,
         span: LeaderboardSpan,
         forceRefresh: Boolean
     ): MyRank? {
-        if (isRobolectric || activity == null || !GamesIds.isConfigured() || !_signedIn.value) {
+        if (!useRealPlayGames || activity == null || !GamesIds.isConfigured() || !_signedIn.value) {
             return _myRank.value
         }
         val now = nowMs()
@@ -258,22 +304,30 @@ class RealPlayGamesManager(
             return cached.rank
         }
 
-        val annotated = runCatching {
-            PlayGames.getLeaderboardsClient(activity)
-                .loadCurrentPlayerLeaderboardScore(
-                    GamesIds.LEADERBOARD_WORLD,
-                    span.pgsSpan,
-                    LeaderboardVariant.COLLECTION_PUBLIC
-                )
-                .awaitOrNull(10_000L)
-        }.getOrNull()
+        val (annotatedScore, totalPlayers) = coroutineScope {
+            val scoreDeferred = async {
+                runCatching {
+                    PlayGames.getLeaderboardsClient(activity)
+                        .loadCurrentPlayerLeaderboardScore(
+                            GamesIds.LEADERBOARD_WORLD,
+                            span.pgsSpan,
+                            LeaderboardVariant.COLLECTION_PUBLIC
+                        )
+                        .awaitOrNull(10_000L)
+                }.getOrNull()
+            }
+            val metaDeferred = async {
+                loadTotalPlayers(activity, span, forceRefresh)
+            }
+            scoreDeferred.await() to metaDeferred.await()
+        }
 
-        val lbScore = annotated?.get()
+        val lbScore = annotatedScore?.get()
         val parsed = if (lbScore != null && lbScore.rank > 0L) {
             MyRank(
                 rank = lbScore.rank,
                 score = lbScore.rawScore,
-                totalPlayers = null
+                totalPlayers = totalPlayers
             )
         } else {
             null
@@ -306,7 +360,7 @@ class RealPlayGamesManager(
         limit: Int,
         forceRefresh: Boolean
     ): List<RankRow> {
-        if (isRobolectric || activity == null || !GamesIds.isConfigured() || !_signedIn.value) {
+        if (!useRealPlayGames || activity == null || !GamesIds.isConfigured() || !_signedIn.value) {
             return emptyList()
         }
         val key = CacheKey(span, view)
@@ -364,6 +418,7 @@ class RealPlayGamesManager(
 
     private companion object {
         const val CACHE_TTL_MS = 60_000L
+        const val METADATA_CACHE_TTL_MS = 5L * 60_000L
         const val SUBMIT_COOLDOWN_MS = 5_000L
     }
 }

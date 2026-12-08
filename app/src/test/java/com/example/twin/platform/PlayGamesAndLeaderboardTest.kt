@@ -1,14 +1,17 @@
 package com.example.twin.platform
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
-import com.example.twin.data.prefs.SettingsStore
+import com.example.twin.domain.model.GameSettings
+import com.example.twin.domain.repo.SettingsRepository
+import com.example.twin.engine.InputMode
 import com.example.twin.platform.games.FakePlayGamesManager
 import com.example.twin.platform.games.GamesIds
 import com.example.twin.platform.games.LeaderboardSpan
 import com.example.twin.platform.games.ScorePlausibility
 import com.example.twin.platform.games.SubmitResult
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -25,19 +28,27 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class PlayGamesAndLeaderboardTest {
 
-    private lateinit var settingsStore: SettingsStore
+    private class InMemorySettingsRepository : SettingsRepository {
+        private val state = MutableStateFlow(GameSettings())
+        override val settings: Flow<GameSettings> = state
+        override suspend fun update(transform: (GameSettings) -> GameSettings) {
+            state.update(transform)
+        }
+        override suspend fun setInputMode(mode: InputMode) = update { it.copy(inputMode = mode) }
+        override suspend fun markHowToSeen() = update { it.copy(hasSeenHowTo = true) }
+        override suspend fun incrementSessionCount() = update { it.copy(sessionCount = it.sessionCount + 1) }
+        override suspend fun resetAll() { state.value = GameSettings() }
+    }
+
+    private lateinit var settingsStore: InMemorySettingsRepository
 
     @Before
-    fun setUp() = runBlocking {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        settingsStore = SettingsStore(ctx)
-        settingsStore.resetAll()
+    fun setUp() {
+        settingsStore = InMemorySettingsRepository()
     }
 
     @After
-    fun tearDown() = runBlocking {
-        settingsStore.resetAll()
-    }
+    fun tearDown() = Unit
 
     @Test
     fun `plausibility check rejects impossible scores and allows real runs`() {
@@ -86,5 +97,17 @@ class PlayGamesAndLeaderboardTest {
         assertNull(manager.loadMyRank(null, LeaderboardSpan.DAILY))
         assertFalse(GamesIds.isConfigured("REPLACE_WITH_LEADERBOARD_ID"))
         assertTrue(GamesIds.isConfigured("CgkI123456EAIQAA"))
+    }
+
+    @Test
+    fun `rank math computes top percent across edge cases and hides unknown totals`() {
+        assertEquals(1, com.example.twin.platform.games.RankMath.topPercent(1L, 1L))
+        assertEquals(8, com.example.twin.platform.games.RankMath.topPercent(4213L, 58120L))
+        assertEquals(100, com.example.twin.platform.games.RankMath.topPercent(58120L, 58120L))
+        assertNull(com.example.twin.platform.games.RankMath.topPercent(0L, 100L))
+        assertNull(com.example.twin.platform.games.RankMath.topPercent(-1L, 100L))
+        assertNull(com.example.twin.platform.games.RankMath.topPercent(5L, 0L))
+        assertNull(com.example.twin.platform.games.RankMath.topPercent(5L, -1L))
+        assertNull(com.example.twin.platform.games.RankMath.topPercent(5L, null))
     }
 }

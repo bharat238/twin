@@ -1,7 +1,6 @@
 package com.example.twin.di
 
 import android.content.Context
-import android.os.Build
 import com.example.BuildConfig
 import com.example.twin.data.db.TwinDatabase
 import com.example.twin.data.prefs.SettingsStore
@@ -37,15 +36,29 @@ import kotlinx.coroutines.flow.stateIn
 /**
  * Manual dependency container for Twin's single-game architecture.
  */
-class AppContainer(context: Context) {
+class AppContainer(
+    context: Context,
+    val useRealAds: Boolean = BuildConfig.ENABLE_REAL_ADS,
+    val useRealBilling: Boolean = BuildConfig.ENABLE_REAL_BILLING,
+    val useRealPlayGames: Boolean = BuildConfig.ENABLE_REAL_PLAY_GAMES
+) {
+    constructor(context: Context, useRealSdks: Boolean) : this(
+        context = context,
+        useRealAds = useRealSdks && BuildConfig.ENABLE_REAL_ADS,
+        useRealBilling = useRealSdks && BuildConfig.ENABLE_REAL_BILLING,
+        useRealPlayGames = useRealSdks && BuildConfig.ENABLE_REAL_PLAY_GAMES
+    )
+
     private val appContext = context.applicationContext
-    private val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @Volatile
     var lastPremiumClosedMs: Long = 0L
 
-    val database: TwinDatabase by lazy { TwinDatabase.create(appContext) }
+    val analytics: Analytics by lazy { NoOpAnalytics() }
+    val crashReporter: CrashReporter by lazy { NoOpCrashReporter() }
+
+    val database: TwinDatabase by lazy { TwinDatabase.create(appContext, crashReporter = crashReporter) }
     val settingsRepository: SettingsRepository by lazy { SettingsStore(appContext) }
     val twinRepository: TwinRepository by lazy { TwinRepositoryImpl(database) }
 
@@ -53,8 +66,15 @@ class AppContainer(context: Context) {
     val hapticsManager: HapticsManager by lazy { HapticsManager(appContext) }
 
     val billingManager: BillingManager by lazy {
-        if (BuildConfig.ENABLE_REAL_BILLING && !isRobolectric) {
-            RealBillingManager(appContext, database, settingsRepository, appScope)
+        if (useRealBilling) {
+            RealBillingManager(
+                appContext,
+                database,
+                settingsRepository,
+                appScope,
+                useRealBilling = true,
+                crashReporter = crashReporter
+            )
         } else {
             FakeBillingManager(database, settingsRepository)
         }
@@ -67,23 +87,34 @@ class AppContainer(context: Context) {
     }
 
     val consentController: ConsentController by lazy {
-        if (BuildConfig.ENABLE_REAL_ADS && !isRobolectric) RealConsentController(appContext) else FakeConsentController()
+        if (useRealAds) {
+            RealConsentController(appContext, appScope = appScope, useRealAds = true)
+        } else {
+            FakeConsentController()
+        }
     }
     val adsManager: AdsManager by lazy {
-        if (BuildConfig.ENABLE_REAL_ADS && !isRobolectric) {
-            RealAdsManager(appContext, isAdFreeProvider = { billingManager.adFree.value.isAdFree })
+        if (useRealAds) {
+            RealAdsManager(
+                appContext,
+                isAdFreeProvider = { billingManager.adFree.value.isAdFree },
+                useRealAds = true,
+                crashReporter = crashReporter
+            )
         } else {
             FakeAdsManager()
         }
     }
     val playGamesManager: PlayGamesManager by lazy {
-        if (BuildConfig.ENABLE_REAL_PLAY_GAMES && !isRobolectric) {
-            RealPlayGamesManager(appContext, settingsRepository)
+        if (useRealPlayGames) {
+            RealPlayGamesManager(
+                appContext,
+                settingsRepository,
+                useRealPlayGames = true,
+                crashReporter = crashReporter
+            )
         } else {
             FakePlayGamesManager(settingsRepository = settingsRepository)
         }
     }
-
-    val analytics: Analytics by lazy { NoOpAnalytics() }
-    val crashReporter: CrashReporter by lazy { NoOpCrashReporter() }
 }

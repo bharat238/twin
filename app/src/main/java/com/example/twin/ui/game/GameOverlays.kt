@@ -309,6 +309,7 @@ fun GameOverOverlay(
     onContinueAd: () -> Unit,
     onOpenPremium: () -> Unit = {},
     onDismissMilestoneUpsell: () -> Unit = {},
+    billingFirstCheckDone: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
@@ -402,6 +403,20 @@ fun GameOverOverlay(
                             text = stringResource(R.string.gameover_rank_chip, rankAfter.rank),
                             containerColor = colors.laneB
                         )
+                        val total = rankAfter.totalPlayers
+                        val topPct = com.example.twin.platform.games.RankMath.topPercent(rankAfter.rank, total)
+                        if (total != null && topPct != null) {
+                            Text(
+                                text = stringResource(
+                                    R.string.lb_of_total_top_pct,
+                                    java.text.NumberFormat.getIntegerInstance().format(total),
+                                    topPct
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.muted,
+                                modifier = Modifier.testTag("gameover_rank_percent")
+                            )
+                        }
                         val delta = uiState.rankDeltaPlaces
                         if (delta != null && delta > 0L) {
                             Text(
@@ -546,7 +561,11 @@ fun GameOverOverlay(
             }
         }
         }
-        AdaptiveBanner(isAdFree = isAdFree, canRequestAds = canRequestAds)
+        AdaptiveBanner(
+            isAdFree = isAdFree,
+            canRequestAds = canRequestAds,
+            billingFirstCheckDone = billingFirstCheckDone
+        )
     }
 
     if (!isAdFree && uiState.showMilestoneUpsellCard) {

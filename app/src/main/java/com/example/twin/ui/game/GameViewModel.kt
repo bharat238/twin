@@ -67,7 +67,7 @@ data class GameUiState(
 
 class GameViewModel(
     private val container: AppContainer,
-    @Suppress("UNUSED_PARAMETER") savedStateHandle: SavedStateHandle
+    private val savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
     val engine: Engine = Engine()
@@ -83,11 +83,13 @@ class GameViewModel(
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
 
     private val drainedEvents = ArrayList<EngineEvent>(16)
+    private var sessionInitialized: Boolean = false
     private var lastCountdownShown: Int = 0
     private var usedContinueThisRun: Boolean = false
     private var watchedRewardedThisRun: Boolean = false
     private var activeRunId: String = UUID.randomUUID().toString()
     private var firstDeathSummary: RunSummary? = null
+    private var firstDeathPaidNewBestBonus: Boolean = false
     private var continueInFlight: Boolean = false
     private var lastBoardTouchMs: Long = 0L
     private var syncedRunId: String? = null
@@ -109,10 +111,159 @@ class GameViewModel(
                 container.audioEngine.updateSettings(s)
             }
         }
+        restoreFromSavedStateIfNeeded()
+    }
+
+    private fun restoreFromSavedStateIfNeeded() {
+        val savedPhaseName = savedStateHandle.get<String>(KEY_PHASE) ?: return
+        val savedPhase = runCatching { Phase.valueOf(savedPhaseName) }.getOrNull() ?: return
+        val savedRunId = savedStateHandle.get<String>(KEY_RUN_ID) ?: return
+        val savedSeed = savedStateHandle.get<Int>(KEY_SEED) ?: 1
+        val savedScore = savedStateHandle.get<Int>(KEY_SCORE) ?: 0
+        val savedPasses = savedStateHandle.get<Int>(KEY_PASSES) ?: savedScore
+        val savedNearMisses = savedStateHandle.get<Int>(KEY_NEAR_MISSES) ?: 0
+        val savedPerfects = savedStateHandle.get<Int>(KEY_PERFECTS) ?: 0
+        val savedMaxSync = savedStateHandle.get<Int>(KEY_MAX_SYNC) ?: 0
+        val savedDurationMs = savedStateHandle.get<Long>(KEY_DURATION_MS) ?: (savedPasses * 900L)
+        val savedContinued = savedStateHandle.get<Boolean>(KEY_CONTINUED) ?: false
+        val savedWatchedRewarded = savedStateHandle.get<Boolean>(KEY_WATCHED_REWARDED) ?: false
+        val savedApplied = savedStateHandle.get<Boolean>(KEY_APPLIED_TO_DB) ?: false
+        val savedPriorScore = savedStateHandle.get<Int>(KEY_PRIOR_SCORE) ?: 0
+        val savedPriorPasses = savedStateHandle.get<Int>(KEY_PRIOR_PASSES) ?: 0
+        val savedPriorNearMisses = savedStateHandle.get<Int>(KEY_PRIOR_NEAR_MISSES) ?: 0
+        val savedPriorPerfects = savedStateHandle.get<Int>(KEY_PRIOR_PERFECTS) ?: 0
+        val savedPriorDurationMs = savedStateHandle.get<Long>(KEY_PRIOR_DURATION_MS) ?: 0L
+        val savedPriorBonusPaid = savedStateHandle.get<Boolean>(KEY_PRIOR_BONUS_PAID) ?: false
+
+        // Only restore mid-run with progress or Game Over state; READY/0-score resets cleanly.
+        val shouldSettleOrShowDead = savedPhase == Phase.DEAD ||
+            ((savedPhase == Phase.PLAYING || savedPhase == Phase.PAUSED || savedPhase == Phase.COUNTDOWN) && savedScore > 0)
+        if (!shouldSettleOrShowDead) return
+
+        sessionInitialized = true
+        activeRunId = savedRunId
+        usedContinueThisRun = savedContinued
+        watchedRewardedThisRun = savedWatchedRewarded
+        firstDeathPaidNewBestBonus = savedPriorBonusPaid
+
+        val s = settings.value
+        engine.configure(GameRules(fairnessEnabled = true, reducedMotion = s.reducedMotion), savedSeed)
+
+        val deathLane = savedStateHandle.get<Int>(KEY_DEATH_LANE) ?: 0
+        val deathX = savedStateHandle.get<Double>(KEY_DEATH_X) ?: Config.orbAX(0.5)
+        val reqSlew = savedStateHandle.get<Double>(KEY_REQ_SLEW) ?: 0.0
+        val restoredSummary = RunSummary(
+            runId = savedRunId,
+            seed = savedSeed,
+            score = savedScore,
+            passes = savedPasses,
+            nearMisses = savedNearMisses,
+            perfects = savedPerfects,
+            maxSync = savedMaxSync,
+            durationMs = savedDurationMs,
+            continued = savedContinued,
+            deathLane = deathLane,
+            deathX = deathX,
+            requiredSlewAtDeath = reqSlew,
+            timestampUtcMs = savedStateHandle.get<Long>(KEY_TIMESTAMP_MS) ?: System.currentTimeMillis()
+        )
+        val restoredHint = savedStateHandle.get<String>(KEY_DEATH_HINT)
+            ?.takeIf { it.isNotBlank() }
+            ?: DeathHintEngine.pickHint(restoredSummary)
+        val restoredApplyResult = if (savedApplied) {
+            RunApplyResult(
+                coinsAwarded = savedStateHandle.get<Int>(KEY_COINS_AWARDED) ?: 0,
+                newBest = savedStateHandle.get<Boolean>(KEY_WAS_NEW_BEST) ?: false,
+                previousBest = savedStateHandle.get<Int>(KEY_PREV_BEST) ?: profile.value.bestScore
+            )
+        } else null
+
+        val continuePossible = savedPhase == Phase.DEAD &&
+            !savedContinued &&
+            savedScore >= AdPolicy.MIN_SCORE_FOR_CONTINUE
+
+        _uiState.value = GameUiState(
+            phase = Phase.DEAD,
+            score = savedScore,
+            bestScore = maxOf(profile.value.bestScore, if (restoredApplyResult?.newBest == true) savedScore else 0),
+            seed = savedSeed,
+            showGameOverCard = true,
+            buttonsUnlocked = true,
+            runApplyResult = restoredApplyResult,
+            lastDeathSummary = restoredSummary,
+            deathHint = restoredHint,
+            continueAvailable = continuePossible
+        )
+
+        viewModelScope.launch {
+            val bestBefore = container.twinRepository.observeBestScore().first()
+            if (!savedApplied) {
+                val toApply = if (savedContinued) {
+                    restoredSummary.copy(
+                        passes = (restoredSummary.passes - savedPriorPasses).coerceAtLeast(0),
+                        nearMisses = (restoredSummary.nearMisses - savedPriorNearMisses).coerceAtLeast(0),
+                        perfects = (restoredSummary.perfects - savedPriorPerfects).coerceAtLeast(0),
+                        durationMs = (restoredSummary.durationMs - savedPriorDurationMs).coerceAtLeast(0L),
+                        isContinuation = true,
+                        priorScoreBeforeContinue = savedPriorScore,
+                        priorNewBestBonusPaid = savedPriorBonusPaid
+                    )
+                } else {
+                    restoredSummary
+                }
+                val result = runCatching { container.twinRepository.applyRunSummary(toApply) }.getOrNull()
+                if (result != null) {
+                    persistAppliedResultToSavedState(result)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            bestScore = maxOf(bestBefore, if (result.newBest) savedScore else bestBefore),
+                            runApplyResult = result
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(bestScore = bestBefore) }
+                }
+            } else {
+                _uiState.update { cur ->
+                    cur.copy(bestScore = maxOf(bestBefore, cur.bestScore))
+                }
+            }
+        }
+    }
+
+    private fun persistActiveStateToSavedState(phaseOverride: Phase? = null) {
+        val snap = engine.snapshot()
+        savedStateHandle[KEY_PHASE] = (phaseOverride ?: engine.phase).name
+        savedStateHandle[KEY_RUN_ID] = activeRunId
+        savedStateHandle[KEY_SEED] = engine.seed
+        savedStateHandle[KEY_SCORE] = snap.score
+        savedStateHandle[KEY_PASSES] = snap.passes
+        savedStateHandle[KEY_NEAR_MISSES] = snap.nearMisses
+        savedStateHandle[KEY_PERFECTS] = snap.perfects
+        savedStateHandle[KEY_MAX_SYNC] = snap.maxSyncLevel
+        savedStateHandle[KEY_DURATION_MS] = (snap.elapsedPlaySec * 1000.0).roundToInt().toLong()
+        savedStateHandle[KEY_CONTINUED] = usedContinueThisRun
+        savedStateHandle[KEY_WATCHED_REWARDED] = watchedRewardedThisRun
+        savedStateHandle[KEY_PRIOR_BONUS_PAID] = firstDeathPaidNewBestBonus
+        firstDeathSummary?.let { prior ->
+            savedStateHandle[KEY_PRIOR_SCORE] = prior.score
+            savedStateHandle[KEY_PRIOR_PASSES] = prior.passes
+            savedStateHandle[KEY_PRIOR_NEAR_MISSES] = prior.nearMisses
+            savedStateHandle[KEY_PRIOR_PERFECTS] = prior.perfects
+            savedStateHandle[KEY_PRIOR_DURATION_MS] = prior.durationMs
+        }
+    }
+
+    private fun persistAppliedResultToSavedState(result: RunApplyResult) {
+        savedStateHandle[KEY_APPLIED_TO_DB] = true
+        savedStateHandle[KEY_COINS_AWARDED] = result.coinsAwarded
+        savedStateHandle[KEY_WAS_NEW_BEST] = result.newBest
+        savedStateHandle[KEY_PREV_BEST] = result.previousBest
     }
 
     fun initSession() {
-        initSessionJob?.cancel()
+        if (sessionInitialized) return
+        sessionInitialized = true
         val s = settings.value
         val freshSeed = Engine.freshSeed()
         val rules = GameRules(fairnessEnabled = true, reducedMotion = s.reducedMotion)
@@ -122,6 +273,9 @@ class GameViewModel(
         usedContinueThisRun = false
         watchedRewardedThisRun = false
         firstDeathSummary = null
+        firstDeathPaidNewBestBonus = false
+        savedStateHandle[KEY_APPLIED_TO_DB] = false
+        persistActiveStateToSavedState(Phase.READY)
 
         _uiState.value = GameUiState(
             phase = Phase.READY,
@@ -130,6 +284,7 @@ class GameViewModel(
             seed = freshSeed
         )
 
+        initSessionJob?.cancel()
         initSessionJob = viewModelScope.launch {
             val best = container.twinRepository.observeBestScore().first()
             _uiState.update { it.copy(bestScore = best) }
@@ -147,6 +302,7 @@ class GameViewModel(
     }
 
     private fun startRun(reuseSeed: Boolean, overrideSeed: Int = _uiState.value.seed) {
+        sessionInitialized = true
         val s = settings.value
         val rules = engine.rules.copy(reducedMotion = s.reducedMotion)
         val seedToUse = if (reuseSeed) engine.seed else overrideSeed
@@ -156,6 +312,14 @@ class GameViewModel(
         usedContinueThisRun = false
         watchedRewardedThisRun = false
         firstDeathSummary = null
+        firstDeathPaidNewBestBonus = false
+        savedStateHandle[KEY_APPLIED_TO_DB] = false
+        savedStateHandle[KEY_PRIOR_SCORE] = 0
+        savedStateHandle[KEY_PRIOR_PASSES] = 0
+        savedStateHandle[KEY_PRIOR_NEAR_MISSES] = 0
+        savedStateHandle[KEY_PRIOR_PERFECTS] = 0
+        savedStateHandle[KEY_PRIOR_DURATION_MS] = 0L
+        persistActiveStateToSavedState(Phase.PLAYING)
 
         _uiState.update {
             it.copy(
@@ -220,6 +384,7 @@ class GameViewModel(
     fun pauseGame() {
         if (engine.phase == Phase.PLAYING || engine.phase == Phase.COUNTDOWN) {
             engine.pause()
+            persistActiveStateToSavedState(Phase.PAUSED)
             _uiState.update { it.copy(phase = Phase.PAUSED, countdownNumber = 0) }
         }
     }
@@ -228,6 +393,7 @@ class GameViewModel(
         if (engine.phase == Phase.PAUSED) {
             engine.resume(withCountdown = true)
             lastCountdownShown = 3
+            persistActiveStateToSavedState(Phase.COUNTDOWN)
             _uiState.update { it.copy(phase = Phase.COUNTDOWN, countdownNumber = 3) }
         }
     }
@@ -275,9 +441,11 @@ class GameViewModel(
         when (event) {
             is EngineEvent.Started -> Unit
             is EngineEvent.Resumed -> {
+                persistActiveStateToSavedState(Phase.PLAYING)
                 _uiState.update { it.copy(phase = Phase.PLAYING, countdownNumber = 0) }
             }
             is EngineEvent.Paused -> {
+                persistActiveStateToSavedState(Phase.PAUSED)
                 _uiState.update { it.copy(phase = Phase.PAUSED) }
             }
             is EngineEvent.Passed -> {
@@ -299,6 +467,7 @@ class GameViewModel(
                     triggerMilestone("${event.score}!")
                 }
 
+                persistActiveStateToSavedState(Phase.PLAYING)
                 _uiState.update {
                     it.copy(
                         score = event.score,
@@ -353,6 +522,23 @@ class GameViewModel(
         val hint = DeathHintEngine.pickHint(summary)
         val canContinue = !usedContinueThisRun && event.score >= AdPolicy.MIN_SCORE_FOR_CONTINUE
 
+        savedStateHandle[KEY_PHASE] = Phase.DEAD.name
+        savedStateHandle[KEY_RUN_ID] = summary.runId
+        savedStateHandle[KEY_SEED] = summary.seed
+        savedStateHandle[KEY_SCORE] = summary.score
+        savedStateHandle[KEY_PASSES] = summary.passes
+        savedStateHandle[KEY_NEAR_MISSES] = summary.nearMisses
+        savedStateHandle[KEY_PERFECTS] = summary.perfects
+        savedStateHandle[KEY_MAX_SYNC] = summary.maxSync
+        savedStateHandle[KEY_DURATION_MS] = summary.durationMs
+        savedStateHandle[KEY_CONTINUED] = summary.continued
+        savedStateHandle[KEY_DEATH_LANE] = summary.deathLane
+        savedStateHandle[KEY_DEATH_X] = summary.deathX
+        savedStateHandle[KEY_REQ_SLEW] = summary.requiredSlewAtDeath
+        savedStateHandle[KEY_TIMESTAMP_MS] = summary.timestampUtcMs
+        savedStateHandle[KEY_DEATH_HINT] = hint
+        savedStateHandle[KEY_APPLIED_TO_DB] = false
+
         _uiState.update {
             it.copy(
                 phase = Phase.DEAD,
@@ -371,10 +557,18 @@ class GameViewModel(
                 perfects = (summary.perfects - prior.perfects).coerceAtLeast(0),
                 durationMs = (summary.durationMs - prior.durationMs).coerceAtLeast(0L),
                 isContinuation = true,
-                priorScoreBeforeContinue = prior.score
+                priorScoreBeforeContinue = prior.score,
+                priorNewBestBonusPaid = firstDeathPaidNewBestBonus
             )
         } else {
             firstDeathSummary = summary
+            firstDeathPaidNewBestBonus = false
+            savedStateHandle[KEY_PRIOR_SCORE] = summary.score
+            savedStateHandle[KEY_PRIOR_PASSES] = summary.passes
+            savedStateHandle[KEY_PRIOR_NEAR_MISSES] = summary.nearMisses
+            savedStateHandle[KEY_PRIOR_PERFECTS] = summary.perfects
+            savedStateHandle[KEY_PRIOR_DURATION_MS] = summary.durationMs
+            savedStateHandle[KEY_PRIOR_BONUS_PAID] = false
             summary
         }
 
@@ -384,6 +578,11 @@ class GameViewModel(
             var result: RunApplyResult? = null
             try {
                 result = container.twinRepository.applyRunSummary(toApply)
+                persistAppliedResultToSavedState(result)
+                if (!toApply.isContinuation && result.newBest && toApply.score >= com.example.twin.domain.usecase.EconomyConfig.NEW_BEST_MIN_SCORE) {
+                    firstDeathPaidNewBestBonus = true
+                    savedStateHandle[KEY_PRIOR_BONUS_PAID] = true
+                }
                 if (result.newBest) {
                     container.audioEngine.playNewBest()
                 }
@@ -415,8 +614,8 @@ class GameViewModel(
                         )
                     }
                 }
-            } catch (_: Throwable) {
-                // Ensure Game Over card unlocks even if persistence fails
+            } catch (t: Throwable) {
+                runCatching { container.crashReporter.recordNonFatal(t) }
             }
 
             slowMoJob.join()
@@ -461,7 +660,7 @@ class GameViewModel(
         if (syncedRunId == summary.runId) return
         syncedRunId = summary.runId
 
-        if (!result.newBest || summary.continued || summary.score <= 0) return
+        if (!result.newBest || summary.score <= 0) return
 
         viewModelScope.launch {
             val prevRank = container.playGamesManager.myRank.value?.rank
@@ -542,7 +741,9 @@ class GameViewModel(
                     usedContinueThisRun = true
                     watchedRewardedThisRun = true
                     activeRunId = UUID.randomUUID().toString()
+                    savedStateHandle[KEY_APPLIED_TO_DB] = false
                     engine.continueAfterDeath()
+                    persistActiveStateToSavedState(Phase.PLAYING)
                     _uiState.update {
                         it.copy(
                             phase = Phase.PLAYING,
@@ -566,14 +767,16 @@ class GameViewModel(
         val s = settings.value
         val now = System.currentTimeMillis()
         val durationMs = state.lastDeathSummary?.durationMs ?: 0L
+        val adFreeState = container.billingManager.adFree.value
         val eligible = AdPolicy.shouldShowInterstitial(
             settings = s,
-            isAdFree = container.billingManager.adFree.value.isAdFree,
+            isAdFree = adFreeState.isAdFree,
             runDurationMs = durationMs,
             watchedRewardedThisRun = watchedRewardedThisRun,
             lastBoardTouchMs = lastBoardTouchMs,
             nowMs = now,
-            lastPremiumClosedMs = container.lastPremiumClosedMs
+            lastPremiumClosedMs = container.lastPremiumClosedMs,
+            billingFirstCheckDone = adFreeState.firstCheckDone
         )
         if (!eligible) {
             onDone()
@@ -600,4 +803,33 @@ class GameViewModel(
     }
 
     fun snapshot(): RenderSnapshot = engine.snapshot()
+
+    private companion object {
+        const val KEY_PHASE = "twin_vm_phase"
+        const val KEY_RUN_ID = "twin_vm_run_id"
+        const val KEY_SEED = "twin_vm_seed"
+        const val KEY_SCORE = "twin_vm_score"
+        const val KEY_PASSES = "twin_vm_passes"
+        const val KEY_NEAR_MISSES = "twin_vm_near_misses"
+        const val KEY_PERFECTS = "twin_vm_perfects"
+        const val KEY_MAX_SYNC = "twin_vm_max_sync"
+        const val KEY_DURATION_MS = "twin_vm_duration_ms"
+        const val KEY_CONTINUED = "twin_vm_continued"
+        const val KEY_WATCHED_REWARDED = "twin_vm_watched_rewarded"
+        const val KEY_DEATH_LANE = "twin_vm_death_lane"
+        const val KEY_DEATH_X = "twin_vm_death_x"
+        const val KEY_REQ_SLEW = "twin_vm_req_slew"
+        const val KEY_TIMESTAMP_MS = "twin_vm_timestamp_ms"
+        const val KEY_DEATH_HINT = "twin_vm_death_hint"
+        const val KEY_APPLIED_TO_DB = "twin_vm_applied_to_db"
+        const val KEY_COINS_AWARDED = "twin_vm_coins_awarded"
+        const val KEY_WAS_NEW_BEST = "twin_vm_was_new_best"
+        const val KEY_PREV_BEST = "twin_vm_prev_best"
+        const val KEY_PRIOR_SCORE = "twin_vm_prior_score"
+        const val KEY_PRIOR_PASSES = "twin_vm_prior_passes"
+        const val KEY_PRIOR_NEAR_MISSES = "twin_vm_prior_near_misses"
+        const val KEY_PRIOR_PERFECTS = "twin_vm_prior_perfects"
+        const val KEY_PRIOR_DURATION_MS = "twin_vm_prior_duration_ms"
+        const val KEY_PRIOR_BONUS_PAID = "twin_vm_prior_bonus_paid"
+    }
 }

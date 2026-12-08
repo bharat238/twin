@@ -10,7 +10,9 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.twin.rkvmtq"
+    applicationId = providers.gradleProperty("TWIN_APPLICATION_ID")
+      .orElse("com.aistudio.twin.rkvmtq")
+      .get()
     minSdk = 24
     targetSdk = 36
     versionCode = 1
@@ -23,6 +25,8 @@ android {
     val adRewardedId = project.findProperty("TWIN_AD_REWARDED_ID")?.toString() ?: "ca-app-pub-3940256099942544/5224354917"
     val gamesProjectId = project.findProperty("TWIN_GAME_SERVICES_PROJECT_ID")?.toString() ?: "000000000000"
     val leaderboardId = project.findProperty("TWIN_LEADERBOARD_ID")?.toString() ?: "REPLACE_WITH_LEADERBOARD_ID"
+    val privacyPolicyUrl = (project.findProperty("TWIN_PRIVACY_POLICY_URL")?.toString() ?: "").trim()
+    val escapedPrivacyUrl = privacyPolicyUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 
     manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
     resValue("string", "game_services_project_id", gamesProjectId)
@@ -30,6 +34,7 @@ android {
     buildConfigField("String", "AD_INTERSTITIAL_ID", "\"$adInterstitialId\"")
     buildConfigField("String", "AD_REWARDED_ID", "\"$adRewardedId\"")
     buildConfigField("String", "LEADERBOARD_ID", "\"$leaderboardId\"")
+    buildConfigField("String", "PRIVACY_POLICY_URL", "\"$escapedPrivacyUrl\"")
     buildConfigField("boolean", "ENABLE_REAL_ADS", "true")
     buildConfigField("boolean", "ENABLE_REAL_BILLING", "true")
     buildConfigField("boolean", "ENABLE_REAL_PLAY_GAMES", "true")
@@ -137,4 +142,58 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   debugImplementation(libs.androidx.compose.ui.tooling.preview)
   "ksp"(libs.androidx.room.compiler)
+}
+
+val checkReleaseIds by tasks.registering {
+  val allowTestIds = project.findProperty("allowTestIds")?.toString()?.toBoolean() == true
+  val appId = providers.gradleProperty("TWIN_APPLICATION_ID")
+    .orElse("com.aistudio.twin.rkvmtq")
+    .get()
+  val privacyPolicyUrl = providers.gradleProperty("TWIN_PRIVACY_POLICY_URL")
+    .orElse("")
+    .get()
+    .trim()
+  val idEntries = listOf(
+    "TWIN_ADMOB_APP_ID" to (project.findProperty("TWIN_ADMOB_APP_ID")?.toString() ?: "ca-app-pub-3940256099942544~3347511713"),
+    "TWIN_AD_BANNER_ID" to (project.findProperty("TWIN_AD_BANNER_ID")?.toString() ?: "ca-app-pub-3940256099942544/9214589741"),
+    "TWIN_AD_INTERSTITIAL_ID" to (project.findProperty("TWIN_AD_INTERSTITIAL_ID")?.toString() ?: "ca-app-pub-3940256099942544/1033173712"),
+    "TWIN_AD_REWARDED_ID" to (project.findProperty("TWIN_AD_REWARDED_ID")?.toString() ?: "ca-app-pub-3940256099942544/5224354917"),
+    "TWIN_GAME_SERVICES_PROJECT_ID" to (project.findProperty("TWIN_GAME_SERVICES_PROJECT_ID")?.toString() ?: "000000000000"),
+    "TWIN_LEADERBOARD_ID" to (project.findProperty("TWIN_LEADERBOARD_ID")?.toString() ?: "REPLACE_WITH_LEADERBOARD_ID")
+  )
+  doLast {
+    if (!allowTestIds) {
+      val errors = mutableListOf<String>()
+      val lowerAppId = appId.lowercase()
+      if (appId.isBlank() || lowerAppId.contains("aistudio") || lowerAppId.contains("example")) {
+        errors.add("  - TWIN_APPLICATION_ID = $appId (must not contain 'aistudio' or 'example')")
+      }
+      if (!privacyPolicyUrl.startsWith("https://")) {
+        errors.add("  - TWIN_PRIVACY_POLICY_URL = '$privacyPolicyUrl' (must be a non-empty https:// URL)")
+      }
+      idEntries.filter { (_, value) ->
+        value.isBlank() ||
+          value.contains("3940256099942544") ||
+          value.startsWith("REPLACE_") ||
+          value == "000000000000"
+      }.forEach { (k, v) ->
+        errors.add("  - $k = $v")
+      }
+      if (errors.isNotEmpty()) {
+        val details = errors.joinToString("\n")
+        throw GradleException(
+          "Release build blocked: sample or placeholder configuration detected in gradle.properties:\n$details\n" +
+            "Set final production values in gradle.properties, or pass -PallowTestIds=true for local release testing."
+        )
+      }
+    }
+  }
+}
+
+tasks.configureEach {
+  if (name == "bundleRelease" || name == "assembleRelease" ||
+    name == "packageReleaseBundle" || name == "packageRelease"
+  ) {
+    dependsOn(checkReleaseIds)
+  }
 }

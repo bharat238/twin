@@ -115,17 +115,16 @@ fun MenuScreen(
         showExitConfirm = true
     }
 
-    val phase = if (isStarted && !settings.reducedMotion) {
+    val phaseState = if (isStarted && !settings.reducedMotion) {
         val anim = rememberInfiniteTransition(label = "menu_bg")
-        val animatedPhase by anim.animateFloat(
+        anim.animateFloat(
             initialValue = 0f,
             targetValue = 6.28318f,
             animationSpec = infiniteRepeatable(tween(4500, easing = LinearEasing), RepeatMode.Restart),
             label = "orb_drift"
         )
-        animatedPhase
     } else {
-        0f
+        null
     }
 
     Box(
@@ -138,6 +137,7 @@ fun MenuScreen(
                 drawRect(colors.laneA.copy(alpha = 0.42f), Offset.Zero, Size(size.width / 2f, size.height))
                 drawRect(colors.laneB.copy(alpha = 0.42f), Offset(size.width / 2f, 0f), Size(size.width / 2f, size.height))
                 drawLine(colors.ink.copy(alpha = 0.14f), Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 3f)
+                val phase = phaseState?.value ?: 0f
                 val u = 0.5f + 0.32f * sin(phase)
                 val ax = size.width * 0.08f + (size.width * 0.34f) * u
                 val bx = size.width * 0.58f + (size.width * 0.34f) * (1f - u)
@@ -222,8 +222,13 @@ fun MenuScreen(
                             )
                             val rank = myRank
                             if (rank != null) {
+                                val pct = com.example.twin.platform.games.RankMath.topPercent(rank.rank, rank.totalPlayers)
                                 TwinChip(
-                                    text = stringResource(R.string.lb_world_rank, rank.rank),
+                                    text = if (pct != null) {
+                                        stringResource(R.string.lb_world_rank_pct, rank.rank, pct)
+                                    } else {
+                                        stringResource(R.string.lb_world_rank, rank.rank)
+                                    },
                                     containerColor = colors.laneB
                                 )
                             }
@@ -329,7 +334,11 @@ fun MenuScreen(
                 }
             }
         }
-        AdaptiveBanner(isAdFree = isAdFree, canRequestAds = canRequestAds)
+        AdaptiveBanner(
+            isAdFree = isAdFree,
+            canRequestAds = canRequestAds,
+            billingFirstCheckDone = adFreeState.firstCheckDone
+        )
         }
     }
 

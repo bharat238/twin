@@ -2,7 +2,6 @@ package com.example.twin.platform.billing
 
 import android.app.Activity
 import android.content.Context
-import android.os.Build
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -17,6 +16,8 @@ import com.android.billingclient.api.QueryPurchasesParams
 import com.example.twin.data.db.EntitlementEntity
 import com.example.twin.data.db.TwinDatabase
 import com.example.twin.domain.repo.SettingsRepository
+import com.example.twin.platform.analytics.CrashReporter
+import com.example.twin.platform.analytics.NoOpCrashReporter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ object BillingIds {
     const val MONTHLY_BASE_PLAN = "monthly"
     const val OFFLINE_MONTHLY_GRACE_MS = 3L * 24L * 60L * 60L * 1000L
     const val REFRESH_THROTTLE_MS = 60_000L
+    const val FIRST_CHECK_TIMEOUT_MS = 5_000L
 }
 
 enum class AdFreeSource { NONE, MONTHLY, LIFETIME }
@@ -45,7 +47,8 @@ enum class AdFreeSource { NONE, MONTHLY, LIFETIME }
 data class AdFreeState(
     val isAdFree: Boolean = false,
     val source: AdFreeSource = AdFreeSource.NONE,
-    val lastVerifiedAtMs: Long = 0L
+    val lastVerifiedAtMs: Long = 0L,
+    val firstCheckDone: Boolean = false
 )
 
 data class PremiumProduct(
@@ -70,13 +73,15 @@ object EntitlementPolicy {
     fun resolveOfflineFallback(
         cachedSource: String,
         lastVerifiedAtMs: Long,
-        nowMs: Long
+        nowMs: Long,
+        firstCheckDone: Boolean = false
     ): AdFreeState {
         return when (cachedSource) {
             AdFreeSource.LIFETIME.name -> AdFreeState(
                 isAdFree = true,
                 source = AdFreeSource.LIFETIME,
-                lastVerifiedAtMs = lastVerifiedAtMs
+                lastVerifiedAtMs = lastVerifiedAtMs,
+                firstCheckDone = firstCheckDone
             )
             AdFreeSource.MONTHLY.name -> {
                 val withinGrace = lastVerifiedAtMs > 0L &&
@@ -86,20 +91,23 @@ object EntitlementPolicy {
                     AdFreeState(
                         isAdFree = true,
                         source = AdFreeSource.MONTHLY,
-                        lastVerifiedAtMs = lastVerifiedAtMs
+                        lastVerifiedAtMs = lastVerifiedAtMs,
+                        firstCheckDone = firstCheckDone
                     )
                 } else {
                     AdFreeState(
                         isAdFree = false,
                         source = AdFreeSource.NONE,
-                        lastVerifiedAtMs = lastVerifiedAtMs
+                        lastVerifiedAtMs = lastVerifiedAtMs,
+                        firstCheckDone = firstCheckDone
                     )
                 }
             }
             else -> AdFreeState(
                 isAdFree = false,
                 source = AdFreeSource.NONE,
-                lastVerifiedAtMs = lastVerifiedAtMs
+                lastVerifiedAtMs = lastVerifiedAtMs,
+                firstCheckDone = firstCheckDone
             )
         }
     }
@@ -107,31 +115,89 @@ object EntitlementPolicy {
     fun resolveFromPurchases(
         hasLifetime: Boolean,
         hasMonthly: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        firstCheckDone: Boolean = true
     ): AdFreeState {
         return when {
             hasLifetime -> AdFreeState(
                 isAdFree = true,
                 source = AdFreeSource.LIFETIME,
-                lastVerifiedAtMs = nowMs
+                lastVerifiedAtMs = nowMs,
+                firstCheckDone = firstCheckDone
             )
             hasMonthly -> AdFreeState(
                 isAdFree = true,
                 source = AdFreeSource.MONTHLY,
-                lastVerifiedAtMs = nowMs
+                lastVerifiedAtMs = nowMs,
+                firstCheckDone = firstCheckDone
             )
             else -> AdFreeState(
                 isAdFree = false,
                 source = AdFreeSource.NONE,
-                lastVerifiedAtMs = nowMs
+                lastVerifiedAtMs = nowMs,
+                firstCheckDone = firstCheckDone
             )
         }
+    }
+
+    fun resolveIncrementalWithStored(
+        callbackPurchasedIds: Set<String>,
+        storedRows: List<EntitlementEntity>,
+        nowMs: Long
+    ): AdFreeState {
+        val hasLifetime = (BillingIds.AD_FREE_LIFETIME in callbackPurchasedIds) ||
+            storedRows.any { it.productId == BillingIds.AD_FREE_LIFETIME && it.state == "PURCHASED" }
+        val hasMonthly = (BillingIds.AD_FREE_MONTHLY in callbackPurchasedIds) ||
+            storedRows.any { it.productId == BillingIds.AD_FREE_MONTHLY && it.state == "PURCHASED" }
+        return resolveFromPurchases(
+            hasLifetime = hasLifetime,
+            hasMonthly = hasMonthly,
+            nowMs = nowMs,
+            firstCheckDone = true
+        )
     }
 
     fun sha256Short(token: String): String {
         if (token.isBlank()) return ""
         val bytes = MessageDigest.getInstance("SHA-256").digest(token.toByteArray())
         return bytes.take(8).joinToString("") { "%02x".format(it) }
+    }
+}
+
+data class PricingPhaseInfo(
+    val formattedPrice: String,
+    val priceAmountMicros: Long,
+    val recurrenceMode: Int,
+    val billingCycleCount: Int
+)
+
+data class SubscriptionOfferInfo(
+    val basePlanId: String?,
+    val offerId: String?,
+    val offerToken: String,
+    val pricingPhases: List<PricingPhaseInfo>
+)
+
+object BillingOfferSelector {
+    fun selectMonthlyOffer(offers: List<SubscriptionOfferInfo>): SubscriptionOfferInfo? {
+        if (offers.isEmpty()) return null
+        val matchingBase = offers.filter { it.basePlanId == BillingIds.MONTHLY_BASE_PLAN }
+            .ifEmpty { offers }
+        return matchingBase.firstOrNull { offer ->
+            offer.offerId.isNullOrBlank() && offer.pricingPhases.isNotEmpty()
+        } ?: matchingBase.firstOrNull { offer ->
+            offer.pricingPhases.isNotEmpty() && offer.pricingPhases.all { it.priceAmountMicros > 0L }
+        } ?: matchingBase.firstOrNull { offer ->
+            offer.pricingPhases.isNotEmpty()
+        } ?: matchingBase.firstOrNull()
+    }
+
+    fun recurringFormattedPrice(offer: SubscriptionOfferInfo?): String {
+        val phases = offer?.pricingPhases.orEmpty()
+        if (phases.isEmpty()) return ""
+        return phases.lastOrNull { it.priceAmountMicros > 0L }?.formattedPrice
+            ?: phases.lastOrNull()?.formattedPrice
+            ?: ""
     }
 }
 
@@ -162,11 +228,12 @@ class RealBillingManager(
     private val database: TwinDatabase,
     private val settingsRepository: SettingsRepository,
     private val appScope: CoroutineScope,
-    private val nowMs: () -> Long = { System.currentTimeMillis() }
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val useRealBilling: Boolean = com.example.BuildConfig.ENABLE_REAL_BILLING,
+    private val crashReporter: CrashReporter = NoOpCrashReporter()
 ) : BillingManager {
 
     private val appContext = context.applicationContext
-    private val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
 
     private val _adFree = MutableStateFlow(AdFreeState())
     override val adFree: StateFlow<AdFreeState> = _adFree.asStateFlow()
@@ -184,7 +251,9 @@ class RealBillingManager(
     override val justPurchasedCelebration: StateFlow<Boolean> = _justPurchasedCelebration.asStateFlow()
 
     private val refreshMutex = Mutex()
+    private val connectMutex = Mutex()
     private var lastQueryMs: Long = 0L
+    private var lastConnectFailureMs: Long = 0L
     private var cachedProductDetails: Map<String, ProductDetails> = emptyMap()
     private var cachedMonthlyOfferToken: String? = null
     private var activePurchaseDeferred: CompletableDeferred<PurchaseResult>? = null
@@ -218,6 +287,11 @@ class RealBillingManager(
             BillingClient.BillingResponseCode.BILLING_UNAVAILABLE -> {
                 val msg = "Google Play Billing unavailable right now. Please try again."
                 _statusMessage.value = msg
+                runCatching {
+                    crashReporter.recordNonFatal(
+                        IllegalStateException("billing_update_unavailable: code=${billingResult.responseCode}")
+                    )
+                }
                 if (deferred != null && !deferred.isCompleted) {
                     deferred.complete(PurchaseResult.Error(msg))
                 }
@@ -225,6 +299,11 @@ class RealBillingManager(
             else -> {
                 val msg = "Purchase could not be completed (${billingResult.responseCode})."
                 _statusMessage.value = msg
+                runCatching {
+                    crashReporter.recordNonFatal(
+                        IllegalStateException("billing_update_error: code=${billingResult.responseCode}")
+                    )
+                }
                 if (deferred != null && !deferred.isCompleted) {
                     deferred.complete(PurchaseResult.Error(msg))
                 }
@@ -233,7 +312,7 @@ class RealBillingManager(
     }
 
     private val billingClient: BillingClient? by lazy {
-        if (isRobolectric) null
+        if (!useRealBilling) null
         else BillingClient.newBuilder(appContext)
             .setListener(purchasesUpdatedListener)
             .enablePendingPurchases(
@@ -256,29 +335,46 @@ class RealBillingManager(
 
     override suspend fun connect() {
         loadOfflineCacheIntoState()
-        if (isRobolectric) return
-        val client = billingClient ?: return
-        if (!client.isReady) {
-            ensureConnected(client)
+        if (!useRealBilling) {
+            _adFree.value = _adFree.value.copy(firstCheckDone = true)
+            return
         }
-        queryCatalog(client)
-        refreshEntitlements(force = true)
+        val timeoutJob = appScope.launch {
+            kotlinx.coroutines.delay(BillingIds.FIRST_CHECK_TIMEOUT_MS)
+            if (!_adFree.value.firstCheckDone) {
+                _adFree.value = _adFree.value.copy(firstCheckDone = true)
+            }
+        }
+        try {
+            val client = billingClient ?: return
+            val connected = ensureConnected(client)
+            if (!connected) return
+            queryCatalog(client)
+            refreshEntitlements(force = true)
+        } finally {
+            timeoutJob.cancel()
+            if (!_adFree.value.firstCheckDone) {
+                _adFree.value = _adFree.value.copy(firstCheckDone = true)
+            }
+        }
     }
 
     private suspend fun loadOfflineCacheIntoState() {
         runCatching {
             val s = settingsRepository.settings.first()
+            val alreadyChecked = _adFree.value.firstCheckDone
             _adFree.value = EntitlementPolicy.resolveOfflineFallback(
                 cachedSource = s.adFreeSource,
                 lastVerifiedAtMs = s.adFreeLastVerifiedAtMs,
-                nowMs = nowMs()
+                nowMs = nowMs(),
+                firstCheckDone = alreadyChecked
             )
         }
     }
 
-    private suspend fun ensureConnected(client: BillingClient): Boolean {
+    private suspend fun ensureConnected(client: BillingClient): Boolean = connectMutex.withLock {
         if (client.isReady) return true
-        return withTimeoutOrNull(10_000L) {
+        val ok = withTimeoutOrNull(10_000L) {
             kotlinx.coroutines.suspendCancellableCoroutine { cont ->
                 client.startConnection(object : BillingClientStateListener {
                     override fun onBillingSetupFinished(result: BillingResult) {
@@ -293,6 +389,15 @@ class RealBillingManager(
                 })
             }
         } ?: false
+        if (ok) {
+            lastConnectFailureMs = 0L
+        } else {
+            lastConnectFailureMs = nowMs()
+            runCatching {
+                crashReporter.recordNonFatal(IllegalStateException("billing_connect_failed"))
+            }
+        }
+        ok
     }
 
     private suspend fun queryCatalog(client: BillingClient) {
@@ -326,11 +431,10 @@ class RealBillingManager(
 
         val out = ArrayList<PremiumProduct>(2)
         combined[BillingIds.AD_FREE_MONTHLY]?.let { sub ->
-            val offer = sub.subscriptionOfferDetails
-                ?.firstOrNull { it.basePlanId == BillingIds.MONTHLY_BASE_PLAN }
-                ?: sub.subscriptionOfferDetails?.firstOrNull()
+            val offerInfos = sub.subscriptionOfferDetails.orEmpty().map { it.toOfferInfo() }
+            val offer = BillingOfferSelector.selectMonthlyOffer(offerInfos)
             cachedMonthlyOfferToken = offer?.offerToken
-            val price = offer?.pricingPhases?.pricingPhaseList?.firstOrNull()?.formattedPrice.orEmpty()
+            val price = BillingOfferSelector.recurringFormattedPrice(offer)
             out.add(
                 PremiumProduct(
                     productId = sub.productId,
@@ -384,7 +488,7 @@ class RealBillingManager(
     }
 
     override suspend fun launchPurchase(activity: Activity?, productId: String): PurchaseResult {
-        if (isRobolectric || activity == null) {
+        if (!useRealBilling || activity == null) {
             val msg = "Purchases require an active Google Play environment."
             _statusMessage.value = msg
             return PurchaseResult.Error(msg)
@@ -410,10 +514,8 @@ class RealBillingManager(
             val pdParamsBuilder = BillingFlowParams.ProductDetailsParams.newBuilder()
                 .setProductDetails(details)
             if (details.productType == BillingClient.ProductType.SUBS) {
-                val token = details.subscriptionOfferDetails
-                    ?.firstOrNull { it.basePlanId == BillingIds.MONTHLY_BASE_PLAN }
-                    ?.offerToken
-                    ?: details.subscriptionOfferDetails?.firstOrNull()?.offerToken
+                val offerInfos = details.subscriptionOfferDetails.orEmpty().map { it.toOfferInfo() }
+                val token = BillingOfferSelector.selectMonthlyOffer(offerInfos)?.offerToken
                     ?: cachedMonthlyOfferToken
                 if (token == null) {
                     val msg = "Subscription offer not available."
@@ -457,8 +559,11 @@ class RealBillingManager(
             if (!force && lastQueryMs > 0L && (now - lastQueryMs) < BillingIds.REFRESH_THROTTLE_MS) {
                 return
             }
+            if (!force && lastConnectFailureMs > 0L && (now - lastConnectFailureMs) < BillingIds.REFRESH_THROTTLE_MS) {
+                return
+            }
             loadOfflineCacheIntoState()
-            if (isRobolectric) return
+            if (!useRealBilling) return
             val client = billingClient ?: return
             if (!ensureConnected(client)) return
             if (cachedProductDetails.isEmpty()) {
@@ -469,6 +574,9 @@ class RealBillingManager(
             val subs = queryPurchases(client, BillingClient.ProductType.SUBS)
             if (inApp == null || subs == null) {
                 // Keep offline cache on partial/failed query
+                runCatching {
+                    crashReporter.recordNonFatal(IllegalStateException("billing_query_purchases_failed"))
+                }
                 return
             }
             lastQueryMs = now
@@ -514,6 +622,9 @@ class RealBillingManager(
         val hadPending = purchases.any { it.purchaseState == Purchase.PurchaseState.PENDING }
         val wasAdFree = _adFree.value.isAdFree
         reconcilePurchases(purchases, client, celebrateNewPurchase = true)
+        if (client != null && client.isReady) {
+            refreshEntitlements(force = true)
+        }
         return when {
             _adFree.value.isAdFree && !wasAdFree -> PurchaseResult.Success
             _adFree.value.isAdFree -> PurchaseResult.Success
@@ -585,10 +696,10 @@ class RealBillingManager(
             }
         }
 
+        val existingRows = withContext(Dispatchers.IO) { database.entitlementDao().getAll() }
         // If reconciling full purchase list (not just incremental delta callback), mark absent items revoked
         if (!celebrateNewPurchase) {
-            val existing = withContext(Dispatchers.IO) { database.entitlementDao().getAll() }
-            for (row in existing) {
+            for (row in existingRows) {
                 if (row.productId !in seenProducts && row.state != "REVOKED") {
                     withContext(Dispatchers.IO) {
                         database.entitlementDao().upsert(row.copy(state = "REVOKED", lastSeenMs = now))
@@ -597,11 +708,24 @@ class RealBillingManager(
             }
         }
 
-        val resolved = EntitlementPolicy.resolveFromPurchases(
-            hasLifetime = hasLifetime,
-            hasMonthly = hasMonthly,
-            nowMs = now
-        )
+        val resolved = if (celebrateNewPurchase) {
+            val callbackPurchased = buildSet {
+                if (hasLifetime) add(BillingIds.AD_FREE_LIFETIME)
+                if (hasMonthly) add(BillingIds.AD_FREE_MONTHLY)
+            }
+            EntitlementPolicy.resolveIncrementalWithStored(
+                callbackPurchasedIds = callbackPurchased,
+                storedRows = existingRows,
+                nowMs = now
+            )
+        } else {
+            EntitlementPolicy.resolveFromPurchases(
+                hasLifetime = hasLifetime,
+                hasMonthly = hasMonthly,
+                nowMs = now,
+                firstCheckDone = true
+            )
+        }
         _adFree.value = resolved
         settingsRepository.update {
             it.copy(
@@ -613,6 +737,21 @@ class RealBillingManager(
             _justPurchasedCelebration.value = true
         }
     }
+
+    private fun ProductDetails.SubscriptionOfferDetails.toOfferInfo(): SubscriptionOfferInfo =
+        SubscriptionOfferInfo(
+            basePlanId = basePlanId,
+            offerId = offerId,
+            offerToken = offerToken,
+            pricingPhases = pricingPhases.pricingPhaseList.map { phase ->
+                PricingPhaseInfo(
+                    formattedPrice = phase.formattedPrice,
+                    priceAmountMicros = phase.priceAmountMicros,
+                    recurrenceMode = phase.recurrenceMode,
+                    billingCycleCount = phase.billingCycleCount
+                )
+            }
+        )
 }
 
 /**
@@ -664,6 +803,8 @@ class FakeBillingManager(
 
     var isOffline: Boolean = false
     var nextPurchaseOutcome: PurchaseResult = PurchaseResult.Success
+    var simulatedConnectDelayMs: Long = 0L
+    var connectTimeoutMs: Long = BillingIds.FIRST_CHECK_TIMEOUT_MS
     private var lastQueryMs: Long = 0L
     private val activeOwned = LinkedHashMap<String, EntitlementEntity>()
 
@@ -682,8 +823,23 @@ class FakeBillingManager(
 
     override suspend fun connect() {
         refreshFromOfflineCache()
-        if (!isOffline) {
-            refreshEntitlements(force = true)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        val timeoutJob = scope.launch {
+            kotlinx.coroutines.delay(connectTimeoutMs)
+            if (!_adFree.value.firstCheckDone) {
+                _adFree.value = _adFree.value.copy(firstCheckDone = true)
+            }
+        }
+        try {
+            if (simulatedConnectDelayMs > 0L) {
+                kotlinx.coroutines.delay(simulatedConnectDelayMs)
+            }
+            if (!isOffline) {
+                refreshEntitlements(force = true)
+            }
+        } finally {
+            timeoutJob.cancel()
+            _adFree.value = _adFree.value.copy(firstCheckDone = true)
         }
     }
 
@@ -692,7 +848,8 @@ class FakeBillingManager(
         _adFree.value = EntitlementPolicy.resolveOfflineFallback(
             cachedSource = s.adFreeSource,
             lastVerifiedAtMs = s.adFreeLastVerifiedAtMs,
-            nowMs = nowMs()
+            nowMs = nowMs(),
+            firstCheckDone = _adFree.value.firstCheckDone
         )
     }
 
@@ -804,7 +961,8 @@ class FakeBillingManager(
         val resolved = EntitlementPolicy.resolveFromPurchases(
             hasLifetime = hasLifetime,
             hasMonthly = hasMonthly,
-            nowMs = now
+            nowMs = now,
+            firstCheckDone = true
         )
         _adFree.value = resolved
         settingsRepository.update {

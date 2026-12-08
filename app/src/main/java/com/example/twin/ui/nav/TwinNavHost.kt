@@ -84,8 +84,8 @@ fun TwinNavHost(
 
     val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
     val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
-    LaunchedEffect(canRequestAds, adFreeState.isAdFree) {
-        if (canRequestAds && !adFreeState.isAdFree) {
+    LaunchedEffect(canRequestAds, adFreeState.isAdFree, adFreeState.firstCheckDone) {
+        if (canRequestAds && adFreeState.firstCheckDone && !adFreeState.isAdFree) {
             container.adsManager.initialize()
         }
     }
@@ -100,6 +100,10 @@ fun TwinNavHost(
         currentRoute != Routes.SPLASH &&
         currentRoute != Routes.GAME
 
+    val currentRouteRef = remember { java.util.concurrent.atomic.AtomicReference<String?>(Routes.SPLASH) }
+    currentRouteRef.set(currentRoute)
+    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+
     val lifecycleOwner = LocalLifecycleOwner.current
     var isAppResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -107,6 +111,14 @@ fun TwinNavHost(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                Lifecycle.Event.ON_START -> {
+                    val route = currentRouteRef.get()
+                    if (route != null && route != Routes.SPLASH && route != Routes.GAME) {
+                        container.consentController.retryIfNeededOnStart(activity) {
+                            currentRouteRef.get() != Routes.GAME
+                        }
+                    }
+                }
                 Lifecycle.Event.ON_RESUME -> {
                     isAppResumed = true
                     scope.launch { container.billingManager.refreshEntitlements(force = false) }
@@ -227,6 +239,7 @@ fun TwinNavHost(
                 SplashScreen(
                     settingsReady = settingsReady,
                     consentController = container.consentController,
+                    canShowFormNow = { currentRouteRef.get() != Routes.GAME },
                     onDone = {
                         scope.launch(Dispatchers.Main) {
                             navController.navigate(Routes.MENU) {

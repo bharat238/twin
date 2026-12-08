@@ -7,6 +7,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+import com.example.twin.platform.ads.AdRequestConfigFactory
+import com.google.android.gms.ads.RequestConfiguration
+
 class AdPolicyTest {
 
     private val eligibleSettings = GameSettings(
@@ -59,5 +62,48 @@ class AdPolicyTest {
     @Test
     fun `rewarded continue threshold requires score at least 8`() {
         assertEquals(8, AdPolicy.MIN_SCORE_FOR_CONTINUE)
+    }
+
+    @Test
+    fun `interstitial is suppressed until billing firstCheckDone is true`() {
+        assertFalse(
+            AdPolicy.shouldShowInterstitial(
+                settings = eligibleSettings,
+                isAdFree = false,
+                runDurationMs = 10_000L,
+                watchedRewardedThisRun = false,
+                lastBoardTouchMs = 50_000L,
+                nowMs = 55_000L,
+                billingFirstCheckDone = false
+            )
+        )
+        assertTrue(
+            AdPolicy.shouldShowInterstitial(
+                settings = eligibleSettings,
+                isAdFree = false,
+                runDurationMs = 10_000L,
+                watchedRewardedThisRun = false,
+                lastBoardTouchMs = 50_000L,
+                nowMs = 55_000L,
+                billingFirstCheckDone = true
+            )
+        )
+    }
+
+    @Test
+    fun `ad request configuration locks 13 plus non child directed T rated ads`() {
+        val cfg = AdRequestConfigFactory.build13PlusConfig()
+        assertEquals(
+            RequestConfiguration.TAG_FOR_CHILD_DIRECTED_TREATMENT_FALSE,
+            cfg.tagForChildDirectedTreatment
+        )
+        assertEquals(
+            RequestConfiguration.TAG_FOR_UNDER_AGE_OF_CONSENT_FALSE,
+            cfg.tagForUnderAgeOfConsent
+        )
+        assertEquals(
+            RequestConfiguration.MAX_AD_CONTENT_RATING_T,
+            cfg.maxAdContentRating
+        )
     }
 }

@@ -94,8 +94,10 @@ fun GameScreen(
                     }.getOrNull()
                     if (bestMode != null) {
                         val lp = window.attributes
-                        lp.preferredDisplayModeId = bestMode.modeId
-                        window.attributes = lp
+                        if (lp.preferredDisplayModeId != bestMode.modeId) {
+                            lp.preferredDisplayModeId = bestMode.modeId
+                            window.attributes = lp
+                        }
                     }
                 }
             } else {
@@ -112,10 +114,22 @@ fun GameScreen(
         when (uiState.phase) {
             Phase.PLAYING, Phase.COUNTDOWN -> viewModel.pauseGame()
             Phase.PAUSED -> showLeaveDialog = true
-            Phase.READY, Phase.DEAD -> {
+            Phase.READY -> {
                 if (!exitActionInFlight) {
                     exitActionInFlight = true
-                    viewModel.maybeShowInterstitialBeforeExitOrRetry(activity) {
+                    exitingToMenu = true
+                    onExitToMenu()
+                }
+            }
+            Phase.DEAD -> {
+                if (!exitActionInFlight) {
+                    exitActionInFlight = true
+                    if (uiState.showGameOverCard) {
+                        viewModel.maybeShowInterstitialBeforeExitOrRetry(activity) {
+                            exitingToMenu = true
+                            onExitToMenu()
+                        }
+                    } else {
                         exitingToMenu = true
                         onExitToMenu()
                     }
@@ -222,6 +236,7 @@ fun GameScreen(
                     reducedMotion = settings.reducedMotion,
                     isAdFree = isAdFree,
                     canRequestAds = canRequestAds,
+                    billingFirstCheckDone = adFreeState.firstCheckDone,
                     onAgain = {
                         if (!exitActionInFlight) {
                             exitActionInFlight = true
