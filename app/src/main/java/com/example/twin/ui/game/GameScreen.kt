@@ -48,7 +48,6 @@ fun GameScreen(
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
     val isAdFree = adFreeState.isAdFree
-    val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
     val colors = LocalTwinColors.current
     val context = LocalContext.current
     val activity = context as? Activity
@@ -235,8 +234,6 @@ fun GameScreen(
                     uiState = uiState,
                     reducedMotion = settings.reducedMotion,
                     isAdFree = isAdFree,
-                    canRequestAds = canRequestAds,
-                    billingFirstCheckDone = adFreeState.firstCheckDone,
                     onAgain = {
                         if (!exitActionInFlight) {
                             exitActionInFlight = true

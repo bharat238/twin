@@ -50,7 +50,7 @@ class TwinMigrationAndRecoveryTest {
                         db.execSQL("INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e4c0b9e0deb9c06803c955dca1c70994')")
 
                         db.execSQL(
-                            "INSERT INTO `profile` VALUES(0, 320, 77, 150, 12, 9, 20, 180000, 'orb_teal')"
+                            "INSERT INTO `profile` VALUES(1, 320, 77, 150, 12, 9, 20, 180000, 'orb_teal')"
                         )
                         db.execSQL(
                             "INSERT INTO `runs` VALUES('run-v2', 42, 77, 77, 4, 8, 5, 65000, 0, 1796000000000)"

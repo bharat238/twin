@@ -17,7 +17,7 @@ Status legend:
 | Interstitial never shown on launch or first 2 completed runs | `PASS` | `AdPolicy.shouldShowInterstitial`: blocks when `completedRunsCount <= 2`. Tested in `AdPolicyTest`. |
 | Interstitial spacing (>= 2 runs apart, >= 40s, >= 8s run, 1.2s touch grace, 10s premium grace, skipped after rewarded) | `PASS` | Enforced centrally in `AdPolicy.shouldShowInterstitial` (`MIN_RUNS_BETWEEN_INTERSTITIALS = 2`, `40_000 ms`, `8_000 ms`, `1_200 ms`, `10_000 ms`, `watchedRewardedThisRun`). |
 | Rewarded ad strictly opt-in & granted only on `onUserEarnedReward` | `PASS` | Triggered only from Game Over `Continue - watch ad` button; `RealAdsManager.showRewarded` sets `earned = true` strictly inside `ad.show(activity) { earned = true }`. |
-| Bottom banner constrained on wide screens & hidden for Ad-Free | `PASS` | `AdBanner.kt` (`AdaptiveBanner`) checks `billingFirstCheckDone && !isAdFree && canRequestAds` and applies `.widthIn(max = 480.dp)`. |
+| Zero banner ads (interstitial post-run & opt-in rewarded Continue only) | `PASS` | `AdBanner.kt`, `AdView`, and `AD_BANNER_ID` removed across all screens and build config;Menu/GameOver/Leaderboard/Skins render banner-free. |
 | Sample AdMob IDs blocked in release builds | `PASS` | `:app:checkReleaseIds` fails `bundleRelease`/`assembleRelease` if any `3940256099942544` test ID remains without `-PallowTestIds=true`. |
 | Real AdMob fill, UMP EEA form rendering, & zero test-policy warnings | `HUMAN` | Verify on physical phone using Internal testing build after setting live AdMob IDs and publishing UMP message. |
 
@@ -69,5 +69,5 @@ Status legend:
 | Release code shrinking & resource shrinking enabled | `PASS` | `isMinifyEnabled = true`, `isShrinkResources = true`, `isDebuggable = false` on `release` build type (`app/build.gradle.kts` & `app/proguard-rules.pro`). |
 | Zero synchronous disk/network blocking in `Application.onCreate` | `PASS` | `TwinApplication.onCreate` initializes `AudioEngine` asynchronously and runs Room/DataStore/Billing connection inside `container.appScope.launch`. |
 | Process death & `Activity.recreate()` score/coin preservation without double-award | `PASS` | Fixed during R5 (`GameViewModel.kt` `sessionInitialized` guard + `SavedStateHandle` persistence + Room `runDao().existsById` idempotency). Verified in `GameLifecycleAndLargeScreenTest`. |
-| Tablet / wide-screen responsive layout | `PASS` | `TwinTokens.MaxContentWidth` (`560.dp`) and `AdBanner` (`widthIn(max = 480.dp)`) keep cards/banners centered. Verified at `w840dp-h600dp` in `GameLifecycleAndLargeScreenTest`. |
+| Tablet / wide-screen responsive layout | `PASS` | `TwinTokens.MaxContentWidth` (`440.dp`) keeps cards centered with zero banner bars. Verified across `360x640`, `411x891`, `800x1280`, and `w840dp-h600dp`. |
 | Google Play Pre-launch report, real AdMob/UMP/PGS testing & 12-tester x 14-day closed test | `HUMAN` | Requires Play Console Internal/Closed testing tracks and real devices. |

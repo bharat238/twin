@@ -41,5 +41,5 @@ Additional Play Console & technical docs:
 Replace placeholder values in `gradle.properties` before uploading to Google Play Console:
 - `TWIN_APPLICATION_ID` (set **before** first upload to Play Console!)
 - `TWIN_PRIVACY_POLICY_URL` (public `https://` URL)
-- `TWIN_ADMOB_APP_ID`, `TWIN_AD_BANNER_ID`, `TWIN_AD_INTERSTITIAL_ID`, `TWIN_AD_REWARDED_ID`
+- `TWIN_ADMOB_APP_ID`, `TWIN_AD_INTERSTITIAL_ID`, `TWIN_AD_REWARDED_ID`
 - `TWIN_GAME_SERVICES_PROJECT_ID`, `TWIN_LEADERBOARD_ID`

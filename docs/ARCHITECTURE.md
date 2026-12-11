@@ -32,4 +32,4 @@ Domain (Pure Kotlin: ComputeCoins, DeathHintEngine, CosmeticCatalog, GameSetting
 - `.fallbackToDestructiveMigration(dropAllTables = true)` is restricted strictly to `BuildConfig.DEBUG`. Release builds omit destructive fallback and wrap database opening with `RecoveringOpenHelperFactory` so an unexpected schema or SQLite corruption error on startup logs a non-fatal report via `CrashReporter` and cleanly recreates `twin.db` without crash-looping.
 
 ### 3. Single-Source Configuration (`gradle.properties`)
-- `TWIN_APPLICATION_ID`, `TWIN_PRIVACY_POLICY_URL`, `TWIN_ADMOB_APP_ID`, `TWIN_AD_BANNER_ID`, `TWIN_AD_INTERSTITIAL_ID`, `TWIN_AD_REWARDED_ID`, `TWIN_GAME_SERVICES_PROJECT_ID`, and `TWIN_LEADERBOARD_ID` are read from `gradle.properties` and enforced by `:app:checkReleaseIds`.
+- `TWIN_APPLICATION_ID`, `TWIN_PRIVACY_POLICY_URL`, `TWIN_ADMOB_APP_ID`, `TWIN_AD_INTERSTITIAL_ID`, `TWIN_AD_REWARDED_ID`, `TWIN_GAME_SERVICES_PROJECT_ID`, and `TWIN_LEADERBOARD_ID` are read from `gradle.properties` and enforced by `:app:checkReleaseIds`.

@@ -12,7 +12,7 @@
 - **Category:** Game — Arcade
 - **Target Audience:** Ages 13+ (`13–15`, `16–17`, `18+`)
 - **Content Rating:** Everyone (declare Ads + In-App Purchases + Optional Online Interaction via Play Games Leaderboard)
-- **Ads Declaration:** Contains ads (`banner`, `interstitial`, `rewarded`) — optional Go Ad-Free purchase removes banners and interstitials
+- **Ads Declaration:** Contains ads (`interstitial`, `rewarded`) — optional Go Ad-Free purchase removes interstitials and grants free once-per-run Continue
 - **Tags / Keywords (8):** `arcade`, `reflex`, `one-handed`, `minimalist`, `dodge`, `highscore`, `endless`, `leaderboard`
 
 ## Short Description (77 / 80 chars)
@@ -31,7 +31,7 @@ FEATURES
 - Fair 120 Hz Physics & Sync Combos: Center passes build your Sync streak with rising audio pitch, near-miss callouts, and an in-board personal BEST horizon line.
 - 10 Unlockable Orb Skins: Earn virtual in-game coins automatically on every run to unlock 10 visual orb palettes and trails. Coins are virtual-only inside Twin and have no real-world value.
 - Accessible by Design: Supports colour-blind high-contrast mode, reduced motion, left-handed HUD mirroring, Absolute or Relative touch control, and adjustable HUD sizing.
-- Ad-Supported with Optional Ad Removal: Watch an optional rewarded ad to Continue once per run, or remove banner and interstitial ads via Monthly or Lifetime Ad-Free through Google Play Billing.
+- Ad-Supported with Optional Ad Removal: Watch an optional rewarded ad to Continue once per run, or remove interstitial ads via Monthly or Lifetime Ad-Free through Google Play Billing.
 
 ## Required Visual Assets (Play Console)
 - **App Icon (`512 x 512` PNG, 32-bit, alpha optional):**
@@ -47,7 +47,7 @@ FEATURES
   5. **Orb Skins Grid:** 3-column skins grid with live animated twin preview and high-contrast / colour-blind badge.
   6. **Settings & Accessibility:** Input Mode (`Absolute`/`Relative`), Colour-Blind Palette, Reduced Motion, and HUD customization toggles.
 - **Tablet Screenshots (Recommended if supporting Large Screens):**
-  - Capture 2–4 clean landscape or portrait `16:9` / `4:3` screenshots (`>= 1080 px` minimum dimension) on a tablet emulator/device showing the centered `600.dp` card layout and bottom banner.
+  - Capture 2–4 clean landscape or portrait `16:9` / `4:3` screenshots (`>= 1080 px` minimum dimension) on a tablet emulator/device showing the centered card layout cleanly without banner bars.
 
 ## Store Targets to Monitor Post-Launch
 - Day-1 retention > 25%

@@ -2,6 +2,7 @@ package com.example.twin.ui.game
 
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,12 +14,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -33,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -57,7 +62,6 @@ import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudStyle
 import com.example.twin.engine.Config
-import com.example.twin.ui.theme.AdaptiveBanner
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinButton
 import com.example.twin.ui.theme.TwinButtonStyle
@@ -103,6 +107,19 @@ fun GameHud(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val liveBest = maxOf(uiState.bestScore, uiState.score)
+                    val isBeatingPriorBest = uiState.bestScore > 0 && uiState.score > uiState.bestScore
+                    val bestPulseScale = remember { Animatable(1f) }
+                    LaunchedEffect(uiState.score, isBeatingPriorBest, settings.reducedMotion) {
+                        if (isBeatingPriorBest && !settings.reducedMotion) {
+                            bestPulseScale.snapTo(1f)
+                            bestPulseScale.animateTo(1.12f, tween(durationMillis = 75))
+                            bestPulseScale.animateTo(1f, tween(durationMillis = 75))
+                        } else {
+                            bestPulseScale.snapTo(1f)
+                        }
+                    }
+
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = uiState.score.toString(),
@@ -110,11 +127,21 @@ fun GameHud(
                             color = colors.ink,
                             modifier = Modifier.testTag("hud_score")
                         )
-                        if (settings.hudStyle != HudStyle.MINIMAL) {
+                        if (settings.hudStyle != HudStyle.MINIMAL || liveBest > uiState.bestScore) {
                             Text(
-                                text = stringResource(R.string.best_label, uiState.bestScore).uppercase(),
+                                text = if (isBeatingPriorBest) {
+                                    stringResource(R.string.new_best_label, liveBest).uppercase()
+                                } else {
+                                    stringResource(R.string.best_label, liveBest).uppercase()
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.muted
+                                color = if (isBeatingPriorBest) colors.orbA else colors.muted,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        scaleX = bestPulseScale.value
+                                        scaleY = bestPulseScale.value
+                                    }
+                                    .testTag("hud_best")
                             )
                         }
                     }
@@ -303,13 +330,11 @@ fun GameOverOverlay(
     uiState: GameUiState,
     reducedMotion: Boolean,
     isAdFree: Boolean,
-    canRequestAds: Boolean,
     onAgain: () -> Unit,
     onMenu: () -> Unit,
     onContinueAd: () -> Unit,
     onOpenPremium: () -> Unit = {},
     onDismissMilestoneUpsell: () -> Unit = {},
-    billingFirstCheckDone: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
@@ -323,26 +348,29 @@ fun GameOverOverlay(
         label = "score_countup"
     )
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.bg.copy(alpha = 0.72f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            ),
-        horizontalAlignment = Alignment.CenterHorizontally
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize()
     ) {
         Box(
             modifier = Modifier
-                .weight(1f)
+                .matchParentSize()
+                .background(colors.bg.copy(alpha = 0.72f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        )
+        Column(
+            modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
                 .padding(20.dp),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-        TwinCard(modifier = Modifier.widthIn(max = 340.dp)) {
+            TwinCard(modifier = Modifier.widthIn(max = 340.dp)) {
             val headline = if (result?.newBest == true) {
                 stringResource(R.string.game_over_new_best)
             } else {
@@ -559,13 +587,8 @@ fun GameOverOverlay(
                         .testTag("gameover_adfree_link")
                 )
             }
+            }
         }
-        }
-        AdaptiveBanner(
-            isAdFree = isAdFree,
-            canRequestAds = canRequestAds,
-            billingFirstCheckDone = billingFirstCheckDone
-        )
     }
 
     if (!isAdFree && uiState.showMilestoneUpsellCard) {

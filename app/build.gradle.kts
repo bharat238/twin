@@ -20,7 +20,6 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     val admobAppId = project.findProperty("TWIN_ADMOB_APP_ID")?.toString() ?: "ca-app-pub-3940256099942544~3347511713"
-    val adBannerId = project.findProperty("TWIN_AD_BANNER_ID")?.toString() ?: "ca-app-pub-3940256099942544/9214589741"
     val adInterstitialId = project.findProperty("TWIN_AD_INTERSTITIAL_ID")?.toString() ?: "ca-app-pub-3940256099942544/1033173712"
     val adRewardedId = project.findProperty("TWIN_AD_REWARDED_ID")?.toString() ?: "ca-app-pub-3940256099942544/5224354917"
     val gamesProjectId = project.findProperty("TWIN_GAME_SERVICES_PROJECT_ID")?.toString() ?: "000000000000"
@@ -30,7 +29,6 @@ android {
 
     manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
     resValue("string", "game_services_project_id", gamesProjectId)
-    buildConfigField("String", "AD_BANNER_ID", "\"$adBannerId\"")
     buildConfigField("String", "AD_INTERSTITIAL_ID", "\"$adInterstitialId\"")
     buildConfigField("String", "AD_REWARDED_ID", "\"$adRewardedId\"")
     buildConfigField("String", "LEADERBOARD_ID", "\"$leaderboardId\"")
@@ -155,7 +153,6 @@ val checkReleaseIds by tasks.registering {
     .trim()
   val idEntries = listOf(
     "TWIN_ADMOB_APP_ID" to (project.findProperty("TWIN_ADMOB_APP_ID")?.toString() ?: "ca-app-pub-3940256099942544~3347511713"),
-    "TWIN_AD_BANNER_ID" to (project.findProperty("TWIN_AD_BANNER_ID")?.toString() ?: "ca-app-pub-3940256099942544/9214589741"),
     "TWIN_AD_INTERSTITIAL_ID" to (project.findProperty("TWIN_AD_INTERSTITIAL_ID")?.toString() ?: "ca-app-pub-3940256099942544/1033173712"),
     "TWIN_AD_REWARDED_ID" to (project.findProperty("TWIN_AD_REWARDED_ID")?.toString() ?: "ca-app-pub-3940256099942544/5224354917"),
     "TWIN_GAME_SERVICES_PROJECT_ID" to (project.findProperty("TWIN_GAME_SERVICES_PROJECT_ID")?.toString() ?: "000000000000"),

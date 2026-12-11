@@ -58,7 +58,6 @@ import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.CosmeticCatalog
 import com.example.twin.domain.model.OrbSkin
 import com.example.twin.domain.model.PlayerProfile
-import com.example.twin.ui.theme.AdaptiveBanner
 import com.example.twin.ui.theme.BoardPalettes
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinCard
@@ -79,9 +78,6 @@ fun SkinsScreen(
     val scope = rememberCoroutineScope()
     val unlockedIds by container.twinRepository.observeUnlockedIds()
         .collectAsStateWithLifecycle(initialValue = setOf("orb_classic"))
-    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
-    val isAdFree = adFreeState.isAdFree
-    val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
     var confirmBuySkin by remember { mutableStateOf<OrbSkin?>(null) }
     var shortfallSkin by remember { mutableStateOf<OrbSkin?>(null) }
     var isStarted by remember { mutableStateOf(true) }
@@ -108,15 +104,9 @@ fun SkinsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-    Column(
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(TwinTokens.ScreenPadding),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
@@ -218,12 +208,6 @@ fun SkinsScreen(
                 }
             }
         }
-    }
-    AdaptiveBanner(
-        isAdFree = isAdFree,
-        canRequestAds = canRequestAds,
-        billingFirstCheckDone = adFreeState.firstCheckDone
-    )
     }
 
     confirmBuySkin?.let { target ->

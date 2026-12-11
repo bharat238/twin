@@ -12,7 +12,7 @@ object TwinTokens {
     val LightLaneA = Color(0xFFFFE9A6)
     val LightLaneB = Color(0xFFCADBFF)
     val LightInk = Color(0xFF1B1F2A)
-    val LightMuted = Color(0xFF5F6676)
+    val LightMuted = Color(0xFF4F5666)
     val LightOrbA = Color(0xFFFF5A2E)
     val LightOrbB = Color(0xFF2740FF)
     val LightBar = Color(0xFF1B1F2A)

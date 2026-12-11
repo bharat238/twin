@@ -100,14 +100,50 @@ class PlayGamesAndLeaderboardTest {
     }
 
     @Test
-    fun `rank math computes top percent across edge cases and hides unknown totals`() {
+    fun `rank math computes top percent across edge cases and hides unknown or exceeded totals`() {
         assertEquals(1, com.example.twin.platform.games.RankMath.topPercent(1L, 1L))
         assertEquals(8, com.example.twin.platform.games.RankMath.topPercent(4213L, 58120L))
         assertEquals(100, com.example.twin.platform.games.RankMath.topPercent(58120L, 58120L))
+        assertNull(com.example.twin.platform.games.RankMath.topPercent(15L, 10L))
         assertNull(com.example.twin.platform.games.RankMath.topPercent(0L, 100L))
         assertNull(com.example.twin.platform.games.RankMath.topPercent(-1L, 100L))
         assertNull(com.example.twin.platform.games.RankMath.topPercent(5L, 0L))
         assertNull(com.example.twin.platform.games.RankMath.topPercent(5L, -1L))
         assertNull(com.example.twin.platform.games.RankMath.topPercent(5L, null))
+    }
+
+    @Test
+    fun `syncLocalBestAndLoadRank submits mismatched higher local best and refreshes rank`() = runBlocking {
+        val manager = FakePlayGamesManager(initialSignedIn = true, settingsRepository = settingsStore)
+        manager.fakeMyRank = com.example.twin.platform.games.MyRank(rank = 120L, score = 40L, totalPlayers = 1000L)
+
+        val resolved = manager.syncLocalBestAndLoadRank(activity = null, localBestScore = 88)
+
+        assertEquals(listOf(88), manager.submittedScores)
+        assertEquals(120L, resolved?.rank)
+        assertFalse(manager.rankUpdating.value)
+        assertFalse(manager.rankOffline.value)
+    }
+
+    @Test
+    fun `offline rank and board failure retain last known rank and flag offline retry`() = runBlocking {
+        val manager = FakePlayGamesManager(initialSignedIn = true, settingsRepository = settingsStore)
+        val cached = com.example.twin.platform.games.MyRank(rank = 42L, score = 95L, totalPlayers = 500L)
+        manager.fakeMyRank = cached
+        assertEquals(cached, manager.loadMyRank(null, LeaderboardSpan.ALL_TIME))
+
+        manager.simulateRankOffline = true
+        val offlineRank = manager.loadMyRank(null, LeaderboardSpan.ALL_TIME)
+        assertEquals(cached, offlineRank)
+        assertTrue(manager.rankOffline.value)
+
+        manager.simulateBoardFailure = true
+        assertTrue(manager.loadTop(null, LeaderboardSpan.ALL_TIME, 25).isEmpty())
+        assertTrue(manager.boardLoadFailed.value)
+
+        manager.simulateBoardFailure = false
+        manager.fakeTopRows = listOf(com.example.twin.platform.games.RankRow(1L, "Ada", 250L, false))
+        assertEquals(1, manager.loadTop(null, LeaderboardSpan.ALL_TIME, 25).size)
+        assertFalse(manager.boardLoadFailed.value)
     }
 }

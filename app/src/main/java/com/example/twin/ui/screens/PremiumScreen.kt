@@ -96,7 +96,7 @@ fun PremiumScreen(
             .background(colors.bg)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(TwinTokens.ScreenPadding),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
@@ -152,7 +152,6 @@ fun PremiumScreen(
                 Spacer(Modifier.height(10.dp))
                 val benefits = listOf(
                     R.string.premium_benefit_no_interstitial,
-                    R.string.premium_benefit_no_banner,
                     R.string.premium_benefit_free_continue,
                     R.string.premium_benefit_support
                 )

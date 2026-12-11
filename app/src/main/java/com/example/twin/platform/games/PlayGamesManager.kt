@@ -26,8 +26,10 @@ import kotlin.math.floor
  * Single worldwide Play Games Services v2 leaderboard ID, sourced from gradle.properties.
  */
 object GamesIds {
+    internal var testLeaderboardIdOverride: String? = null
+
     val LEADERBOARD_WORLD: String
-        get() = BuildConfig.LEADERBOARD_ID
+        get() = testLeaderboardIdOverride ?: BuildConfig.LEADERBOARD_ID
 
     fun isConfigured(id: String = LEADERBOARD_WORLD): Boolean =
         id.isNotBlank() && !id.startsWith("REPLACE_WITH_")
@@ -56,7 +58,7 @@ object ScorePlausibility {
 
 object RankMath {
     fun topPercent(rank: Long, totalPlayers: Long?): Int? {
-        if (totalPlayers == null || rank < 1L || totalPlayers < 1L) return null
+        if (totalPlayers == null || rank < 1L || totalPlayers < 1L || rank > totalPlayers) return null
         if (rank == 1L) return 1
         return ceil((rank.toDouble() / totalPlayers.toDouble()) * 100.0)
             .toInt()
@@ -90,6 +92,9 @@ interface PlayGamesManager {
     val signedIn: StateFlow<Boolean>
     val displayName: StateFlow<String?>
     val myRank: StateFlow<MyRank?>
+    val rankUpdating: StateFlow<Boolean>
+    val rankOffline: StateFlow<Boolean>
+    val boardLoadFailed: StateFlow<Boolean>
 
     suspend fun refreshSignIn(activity: Activity?)
     suspend fun signInInteractive(activity: Activity?): Boolean
@@ -101,6 +106,12 @@ interface PlayGamesManager {
     suspend fun flushPendingScore(activity: Activity?): SubmitResult?
     suspend fun loadMyRank(
         activity: Activity?,
+        span: LeaderboardSpan = LeaderboardSpan.ALL_TIME,
+        forceRefresh: Boolean = false
+    ): MyRank?
+    suspend fun syncLocalBestAndLoadRank(
+        activity: Activity?,
+        localBestScore: Int,
         span: LeaderboardSpan = LeaderboardSpan.ALL_TIME,
         forceRefresh: Boolean = false
     ): MyRank?
@@ -134,6 +145,15 @@ class RealPlayGamesManager(
 
     private val _myRank = MutableStateFlow<MyRank?>(null)
     override val myRank: StateFlow<MyRank?> = _myRank.asStateFlow()
+
+    private val _rankUpdating = MutableStateFlow(false)
+    override val rankUpdating: StateFlow<Boolean> = _rankUpdating.asStateFlow()
+
+    private val _rankOffline = MutableStateFlow(false)
+    override val rankOffline: StateFlow<Boolean> = _rankOffline.asStateFlow()
+
+    private val _boardLoadFailed = MutableStateFlow(false)
+    override val boardLoadFailed: StateFlow<Boolean> = _boardLoadFailed.asStateFlow()
 
     private var cachedPlayerId: String? = null
     private var lastSubmitAtMs: Long = 0L
@@ -230,29 +250,36 @@ class RealPlayGamesManager(
         }
 
         lastSubmitAtMs = now
-        val submitted = runCatching {
-            PlayGames.getLeaderboardsClient(activity)
-                .submitScoreImmediate(GamesIds.LEADERBOARD_WORLD, score.toLong())
-                .awaitOrNull(10_000L)
-        }.getOrNull()
+        _rankUpdating.value = true
+        return try {
+            val submitted = runCatching {
+                PlayGames.getLeaderboardsClient(activity)
+                    .submitScoreImmediate(GamesIds.LEADERBOARD_WORLD, score.toLong())
+                    .awaitOrNull(10_000L)
+            }.getOrNull()
 
-        return if (submitted != null) {
-            rowsCache.clear()
-            myRankCache.clear()
-            settingsRepository.update { cur ->
-                val clearedPending = if (cur.pendingLeaderboardScore <= score) 0 else cur.pendingLeaderboardScore
-                cur.copy(
-                    pendingLeaderboardScore = clearedPending,
-                    lastSubmittedBestScore = maxOf(cur.lastSubmittedBestScore, score)
-                )
+            if (submitted != null) {
+                rowsCache.clear()
+                myRankCache.clear()
+                _rankOffline.value = false
+                settingsRepository.update { cur ->
+                    val clearedPending = if (cur.pendingLeaderboardScore <= score) 0 else cur.pendingLeaderboardScore
+                    cur.copy(
+                        pendingLeaderboardScore = clearedPending,
+                        lastSubmittedBestScore = maxOf(cur.lastSubmittedBestScore, score)
+                    )
+                }
+                SubmitResult.SUBMITTED
+            } else {
+                queuePending(score)
+                _rankOffline.value = true
+                runCatching {
+                    crashReporter.recordNonFatal(IllegalStateException("pgs_score_submit_failed"))
+                }
+                SubmitResult.FAILED
             }
-            SubmitResult.SUBMITTED
-        } else {
-            queuePending(score)
-            runCatching {
-                crashReporter.recordNonFatal(IllegalStateException("pgs_score_submit_failed"))
-            }
-            SubmitResult.FAILED
+        } finally {
+            _rankUpdating.value = false
         }
     }
 
@@ -322,7 +349,13 @@ class RealPlayGamesManager(
             scoreDeferred.await() to metaDeferred.await()
         }
 
-        val lbScore = annotatedScore?.get()
+        if (annotatedScore == null) {
+            _rankOffline.value = true
+            return cached?.rank ?: if (span == LeaderboardSpan.ALL_TIME) _myRank.value else null
+        }
+
+        _rankOffline.value = false
+        val lbScore = annotatedScore.get()
         val parsed = if (lbScore != null && lbScore.rank > 0L) {
             MyRank(
                 rank = lbScore.rank,
@@ -337,6 +370,40 @@ class RealPlayGamesManager(
             _myRank.value = parsed
         }
         return parsed
+    }
+
+    override suspend fun syncLocalBestAndLoadRank(
+        activity: Activity?,
+        localBestScore: Int,
+        span: LeaderboardSpan,
+        forceRefresh: Boolean
+    ): MyRank? {
+        if (!useRealPlayGames || activity == null || !GamesIds.isConfigured() || !_signedIn.value) {
+            return _myRank.value
+        }
+        _rankUpdating.value = true
+        return try {
+            val pendingRes = flushPendingScore(activity)
+            val allTimeRank = if (span == LeaderboardSpan.ALL_TIME) {
+                loadMyRank(activity, LeaderboardSpan.ALL_TIME, forceRefresh || pendingRes == SubmitResult.SUBMITTED)
+            } else {
+                loadMyRank(activity, LeaderboardSpan.ALL_TIME, forceRefresh = false)
+            }
+            val needsMismatchSubmit = localBestScore > 0 && localBestScore.toLong() > (allTimeRank?.score ?: 0L)
+            if (needsMismatchSubmit) {
+                val res = submitScore(activity, localBestScore, Long.MAX_VALUE)
+                if (res == SubmitResult.SUBMITTED) {
+                    return loadMyRank(activity, span, forceRefresh = true)
+                }
+            }
+            if (span == LeaderboardSpan.ALL_TIME) {
+                allTimeRank
+            } else {
+                loadMyRank(activity, span, forceRefresh || pendingRes == SubmitResult.SUBMITTED)
+            }
+        } finally {
+            _rankUpdating.value = false
+        }
     }
 
     override suspend fun loadTop(
@@ -361,12 +428,14 @@ class RealPlayGamesManager(
         forceRefresh: Boolean
     ): List<RankRow> {
         if (!useRealPlayGames || activity == null || !GamesIds.isConfigured() || !_signedIn.value) {
+            _boardLoadFailed.value = false
             return emptyList()
         }
         val key = CacheKey(span, view)
         val now = nowMs()
         val cached = rowsCache[key]
         if (!forceRefresh && cached != null && now - cached.fetchedAtMs < CACHE_TTL_MS) {
+            _boardLoadFailed.value = false
             return cached.rows
         }
 
@@ -389,9 +458,16 @@ class RealPlayGamesManager(
                 )
             }
             task.awaitOrNull(10_000L)
-        }.getOrNull() ?: return cached?.rows ?: emptyList()
+        }.getOrNull()
 
-        val scoresWrapper = annotated.get() ?: return cached?.rows ?: emptyList()
+        val scoresWrapper = annotated?.get()
+        if (scoresWrapper == null) {
+            _boardLoadFailed.value = true
+            _rankOffline.value = true
+            return cached?.rows ?: emptyList()
+        }
+        _boardLoadFailed.value = false
+        _rankOffline.value = false
         val myId = cachedPlayerId
         val result = ArrayList<RankRow>()
         try {
@@ -452,8 +528,19 @@ class FakePlayGamesManager(
     private val _myRank = MutableStateFlow<MyRank?>(null)
     override val myRank: StateFlow<MyRank?> = _myRank.asStateFlow()
 
+    private val _rankUpdating = MutableStateFlow(false)
+    override val rankUpdating: StateFlow<Boolean> = _rankUpdating.asStateFlow()
+
+    private val _rankOffline = MutableStateFlow(false)
+    override val rankOffline: StateFlow<Boolean> = _rankOffline.asStateFlow()
+
+    private val _boardLoadFailed = MutableStateFlow(false)
+    override val boardLoadFailed: StateFlow<Boolean> = _boardLoadFailed.asStateFlow()
+
     var shouldSucceedSignIn: Boolean = false
     var simulateSubmitFailure: Boolean = false
+    var simulateRankOffline: Boolean = false
+    var simulateBoardFailure: Boolean = false
     var submittedScores = mutableListOf<Int>()
     var fakeTopRows: List<RankRow> = emptyList()
     var fakeAroundRows: List<RankRow> = emptyList()
@@ -485,31 +572,38 @@ class FakePlayGamesManager(
         if (!ScorePlausibility.isPlausible(score, durationMs)) {
             return SubmitResult.REJECTED_IMPLAUSIBLE
         }
-        if (!_signedIn.value) {
-            settingsRepository?.update { cur ->
-                if (score > cur.pendingLeaderboardScore && score > cur.lastSubmittedBestScore) {
-                    cur.copy(pendingLeaderboardScore = score)
-                } else cur
+        _rankUpdating.value = true
+        try {
+            if (!_signedIn.value) {
+                settingsRepository?.update { cur ->
+                    if (score > cur.pendingLeaderboardScore && score > cur.lastSubmittedBestScore) {
+                        cur.copy(pendingLeaderboardScore = score)
+                    } else cur
+                }
+                return SubmitResult.SKIPPED_NOT_SIGNED_IN
             }
-            return SubmitResult.SKIPPED_NOT_SIGNED_IN
-        }
-        if (simulateSubmitFailure) {
-            settingsRepository?.update { cur ->
-                if (score > cur.pendingLeaderboardScore && score > cur.lastSubmittedBestScore) {
-                    cur.copy(pendingLeaderboardScore = score)
-                } else cur
+            if (simulateSubmitFailure) {
+                _rankOffline.value = true
+                settingsRepository?.update { cur ->
+                    if (score > cur.pendingLeaderboardScore && score > cur.lastSubmittedBestScore) {
+                        cur.copy(pendingLeaderboardScore = score)
+                    } else cur
+                }
+                return SubmitResult.FAILED
             }
-            return SubmitResult.FAILED
+            _rankOffline.value = false
+            submittedScores.add(score)
+            settingsRepository?.update { cur ->
+                val clearedPending = if (cur.pendingLeaderboardScore <= score) 0 else cur.pendingLeaderboardScore
+                cur.copy(
+                    pendingLeaderboardScore = clearedPending,
+                    lastSubmittedBestScore = maxOf(cur.lastSubmittedBestScore, score)
+                )
+            }
+            return SubmitResult.SUBMITTED
+        } finally {
+            _rankUpdating.value = false
         }
-        submittedScores.add(score)
-        settingsRepository?.update { cur ->
-            val clearedPending = if (cur.pendingLeaderboardScore <= score) 0 else cur.pendingLeaderboardScore
-            cur.copy(
-                pendingLeaderboardScore = clearedPending,
-                lastSubmittedBestScore = maxOf(cur.lastSubmittedBestScore, score)
-            )
-        }
-        return SubmitResult.SUBMITTED
     }
 
     override suspend fun flushPendingScore(activity: Activity?): SubmitResult? {
@@ -523,8 +617,45 @@ class FakePlayGamesManager(
         span: LeaderboardSpan,
         forceRefresh: Boolean
     ): MyRank? {
+        if (!_signedIn.value) return null
+        if (simulateRankOffline) {
+            _rankOffline.value = true
+            return _myRank.value
+        }
+        _rankOffline.value = false
         _myRank.value = fakeMyRank
         return fakeMyRank
+    }
+
+    override suspend fun syncLocalBestAndLoadRank(
+        activity: Activity?,
+        localBestScore: Int,
+        span: LeaderboardSpan,
+        forceRefresh: Boolean
+    ): MyRank? {
+        if (!_signedIn.value) return _myRank.value
+        _rankUpdating.value = true
+        return try {
+            val pendingRes = flushPendingScore(activity)
+            val allTimeRank = if (span == LeaderboardSpan.ALL_TIME) {
+                loadMyRank(activity, LeaderboardSpan.ALL_TIME, forceRefresh || pendingRes == SubmitResult.SUBMITTED)
+            } else {
+                loadMyRank(activity, LeaderboardSpan.ALL_TIME, forceRefresh = false)
+            }
+            if (localBestScore > 0 && localBestScore.toLong() > (allTimeRank?.score ?: 0L)) {
+                val res = submitScore(activity, localBestScore, Long.MAX_VALUE)
+                if (res == SubmitResult.SUBMITTED) {
+                    return loadMyRank(activity, span, forceRefresh = true)
+                }
+            }
+            if (span == LeaderboardSpan.ALL_TIME) {
+                allTimeRank
+            } else {
+                loadMyRank(activity, span, forceRefresh || pendingRes == SubmitResult.SUBMITTED)
+            }
+        } finally {
+            _rankUpdating.value = false
+        }
     }
 
     override suspend fun loadTop(
@@ -532,12 +663,36 @@ class FakePlayGamesManager(
         span: LeaderboardSpan,
         limit: Int,
         forceRefresh: Boolean
-    ): List<RankRow> = fakeTopRows.take(limit)
+    ): List<RankRow> {
+        if (!_signedIn.value) {
+            _boardLoadFailed.value = false
+            return emptyList()
+        }
+        if (simulateBoardFailure) {
+            _boardLoadFailed.value = true
+            _rankOffline.value = true
+            return emptyList()
+        }
+        _boardLoadFailed.value = false
+        return fakeTopRows.take(limit)
+    }
 
     override suspend fun loadAroundMe(
         activity: Activity?,
         span: LeaderboardSpan,
         limit: Int,
         forceRefresh: Boolean
-    ): List<RankRow> = fakeAroundRows.take(limit)
+    ): List<RankRow> {
+        if (!_signedIn.value) {
+            _boardLoadFailed.value = false
+            return emptyList()
+        }
+        if (simulateBoardFailure) {
+            _boardLoadFailed.value = true
+            _rankOffline.value = true
+            return emptyList()
+        }
+        _boardLoadFailed.value = false
+        return fakeAroundRows.take(limit)
+    }
 }

@@ -458,7 +458,7 @@ class GameViewModel(
 
                 val best = _uiState.value.bestScore
                 var justPassedBest = false
-                if (!passedBestTriggeredThisRun && best >= 10 && event.score > best) {
+                if (!passedBestTriggeredThisRun && best > 0 && event.score > best) {
                     passedBestTriggeredThisRun = true
                     justPassedBest = true
                     container.audioEngine.playNewBest()

@@ -32,10 +32,9 @@ Fill out:
 
 ## D. AdMob
 1. Create an AdMob account and add the app (link it to the Play listing after it goes live).
-2. Create one **Banner**, one **Interstitial**, and one **Rewarded** ad unit.
-3. Copy the App ID and 3 ad unit IDs into `gradle.properties`, replacing Google's sample test IDs before production release:
+2. Create one **Interstitial** and one **Rewarded** ad unit (no banner ads).
+3. Copy the App ID and 2 ad unit IDs into `gradle.properties`, replacing Google's sample test IDs before production release:
    - `TWIN_ADMOB_APP_ID=...`
-   - `TWIN_AD_BANNER_ID=...`
    - `TWIN_AD_INTERSTITIAL_ID=...`
    - `TWIN_AD_REWARDED_ID=...`
 4. Set up payments (AdSense / AdMob payment profile) and **Privacy and messaging -> European regulations consent message (UMP)** and publish it.

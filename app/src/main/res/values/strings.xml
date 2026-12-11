@@ -23,6 +23,7 @@
     <string name="btn_buy_coins">%1$d Coins</string>
     <string name="coins_label">%1$d Coins</string>
     <string name="best_label">Best %1$d</string>
+    <string name="new_best_label">NEW BEST %1$d</string>
     <string name="score_label">Score</string>
 
     <!-- Menu -->
@@ -74,10 +75,15 @@
     <string name="lb_view_top">Top 25</string>
     <string name="lb_view_around">Around me</string>
     <string name="lb_you">You</string>
+    <string name="lb_span_rank">#%1$d · %2$s</string>
     <string name="lb_world_rank">World #%1$d</string>
     <string name="lb_world_rank_pct">World #%1$d · Top %2$d%%</string>
     <string name="lb_of_total_top_pct">of %1$s · Top %2$d%%</string>
     <string name="lb_saved_offline">Saved offline — will sync</string>
+    <string name="lb_rank_updating">Updating rank…</string>
+    <string name="lb_rank_offline">Offline — last known rank</string>
+    <string name="lb_load_error">Could not load world rankings.</string>
+    <string name="lb_retry">Retry</string>
     <string name="lb_sign_in_prompt">Sign in for World Rank</string>
     <string name="lb_not_configured">Local scores shown below. Connect Play Games to view world rankings.</string>
     <string name="lb_refresh">Refresh ranking</string>
@@ -132,7 +138,6 @@
     <string name="premium_lifetime_title">Lifetime Ad-Free</string>
     <string name="premium_lifetime_subtitle">Pay once, never see ads again</string>
     <string name="premium_benefit_no_interstitial">No interstitial ads between runs</string>
-    <string name="premium_benefit_no_banner">No bottom banner ads</string>
     <string name="premium_benefit_free_continue">Free Continue once per run (no ad)</string>
     <string name="premium_benefit_support">Directly supports the developer</string>
     <string name="premium_btn_buy">Buy</string>
@@ -140,7 +145,7 @@
     <string name="premium_btn_restore">Restore purchases</string>
     <string name="premium_btn_manage_sub">Manage subscription</string>
     <string name="premium_thank_you_title">Ads removed. Thank you!</string>
-    <string name="premium_thank_you_body">Banners and interstitials are off, and your once-per-run Continue is now free.</string>
+    <string name="premium_thank_you_body">Interstitial ads are off, and your once-per-run Continue is now free.</string>
     <string name="premium_price_unavailable">Connect to Google Play for price</string>
     <string name="premium_upsell_gameover">Tired of ads? Go ad-free</string>
     <string name="premium_not_now">Not now</string>

@@ -127,12 +127,8 @@ class GameBackNavigationTest {
 
         composeRule.runOnUiThread {
             vmSlowMo.startIfReady()
-            // Step safely at center beyond 8s so durationMs >= MIN_RUN_DURATION_MS_FOR_INTERSTITIAL
-            repeat(520) {
-                if (vmSlowMo.engine.phase == Phase.PLAYING) {
-                    vmSlowMo.stepFrame(1.0 / 60.0)
-                }
-            }
+            // Step safely beyond 8s so durationMs >= MIN_RUN_DURATION_MS_FOR_INTERSTITIAL
+            stepSafelyFrames(vmSlowMo, 540)
             // Sweep lanes until collision occurs
             var steps = 0
             while (vmSlowMo.engine.phase == Phase.PLAYING && steps < 600) {
@@ -152,6 +148,24 @@ class GameBackNavigationTest {
 
         assertEquals(1, slowMoExitCount.intValue)
         assertEquals("Back during DEAD slow-mo must never show interstitial", 0, fakeAds.interstitialShowCount)
+    }
+
+    private fun stepSafelyFrames(vm: GameViewModel, frames: Int) {
+        repeat(frames) {
+            if (vm.engine.phase != Phase.PLAYING) return
+            val snap = vm.snapshot()
+            var bestY = Double.NEGATIVE_INFINITY
+            var targetU = 0.5
+            for (i in 0 until snap.bars.capacity) {
+                val bar = snap.bars.items[i]
+                if (bar.active && !bar.passed && bar.y > bestY) {
+                    bestY = bar.y
+                    targetU = com.example.twin.engine.FairnessGenerator.requiredU(bar.lane, bar.gapCentre)
+                }
+            }
+            vm.engine.setTarget(targetU)
+            vm.stepFrame(1.0 / 60.0)
+        }
     }
 
     @Test
@@ -177,9 +191,7 @@ class GameBackNavigationTest {
 
         composeRule.runOnUiThread {
             vmCard.startIfReady()
-            repeat(520) {
-                if (vmCard.engine.phase == Phase.PLAYING) vmCard.stepFrame(1.0 / 60.0)
-            }
+            stepSafelyFrames(vmCard, 540)
             var guard = 0
             while (vmCard.engine.phase == Phase.PLAYING && guard < 600) {
                 vmCard.engine.setTarget(if ((guard / 25) % 2 == 0) 0.05 else 0.95)

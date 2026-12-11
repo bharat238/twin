@@ -72,4 +72,33 @@ class SystemsAndDomainTest {
             }
         }
     }
+
+    @Test
+    fun `muted and ink text maintain at least 4_5 to 1 contrast on all light and dark surfaces`() {
+        val lightSurfaces = listOf(
+            "LightBg" to com.example.twin.ui.theme.TwinTokens.LightBg,
+            "LightCard" to com.example.twin.ui.theme.TwinTokens.LightCard,
+            "LightLaneA" to com.example.twin.ui.theme.TwinTokens.LightLaneA,
+            "LightLaneB" to com.example.twin.ui.theme.TwinTokens.LightLaneB
+        )
+        for ((name, bg) in lightSurfaces) {
+            val mutedRatio = BoardPalettes.contrastRatio(com.example.twin.ui.theme.TwinTokens.LightMuted, bg)
+            val inkRatio = BoardPalettes.contrastRatio(com.example.twin.ui.theme.TwinTokens.LightInk, bg)
+            assertTrue("LightMuted on $name contrast $mutedRatio < 4.5", mutedRatio >= 4.5)
+            assertTrue("LightInk on $name contrast $inkRatio < 4.5", inkRatio >= 4.5)
+        }
+
+        val darkSurfaces = listOf(
+            "DarkBg" to com.example.twin.ui.theme.TwinTokens.DarkBg,
+            "DarkCard" to com.example.twin.ui.theme.TwinTokens.DarkCard,
+            "DarkLaneA" to com.example.twin.ui.theme.TwinTokens.DarkLaneA,
+            "DarkLaneB" to com.example.twin.ui.theme.TwinTokens.DarkLaneB
+        )
+        for ((name, bg) in darkSurfaces) {
+            val mutedRatio = BoardPalettes.contrastRatio(com.example.twin.ui.theme.TwinTokens.DarkMuted, bg)
+            val inkRatio = BoardPalettes.contrastRatio(com.example.twin.ui.theme.TwinTokens.DarkInk, bg)
+            assertTrue("DarkMuted on $name contrast $mutedRatio < 4.5", mutedRatio >= 4.5)
+            assertTrue("DarkInk on $name contrast $inkRatio < 4.5", inkRatio >= 4.5)
+        }
+    }
 }

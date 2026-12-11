@@ -24,7 +24,7 @@ You can erase local progress at any time via **Settings -> Reset Local Progress*
 ## 2. Third-Party Services Used in Twin
 
 ### Google AdMob & User Messaging Platform (UMP)
-- Free users see Banner, Interstitial, and optional Rewarded ads provided by **Google AdMob** (`play-services-ads`).
+- Free users see Interstitial ads between runs (respecting pacing rules) and optional Rewarded ads provided by **Google AdMob** (`play-services-ads`).
 - AdMob may collect and process your **Advertising ID (`AD_ID`)**, IP-derived approximate location/country, device diagnostics, and ad interaction metrics to deliver and measure ads.
 - Twin configures AdMob with `TAG_FOR_CHILD_DIRECTED_TREATMENT_FALSE`, `TAG_FOR_UNDER_AGE_OF_CONSENT_FALSE`, and `MAX_AD_CONTENT_RATING_T`.
 - Where required (such as EEA/UK and applicable US states), **Google UMP** presents a consent prompt before ad requests begin. You can review or update consent anytime in **Settings -> Privacy settings** (shown where required by law).

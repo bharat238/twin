@@ -79,7 +79,7 @@ fun SettingsScreen(
             .background(colors.bg)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(TwinTokens.ScreenPadding),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(

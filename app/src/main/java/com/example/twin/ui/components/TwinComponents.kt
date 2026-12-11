@@ -99,6 +99,7 @@ fun TwinButton(
     modifier: Modifier = Modifier,
     style: TwinButtonStyle = TwinButtonStyle.PRIMARY,
     enabled: Boolean = true,
+    minHeight: Dp = 52.dp,
     testTag: String? = null
 ) {
     val colors = LocalTwinColors.current
@@ -130,7 +131,7 @@ fun TwinButton(
 
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 52.dp)
+            .defaultMinSize(minHeight = minHeight)
     ) {
         Box(
             modifier = Modifier
@@ -142,7 +143,7 @@ fun TwinButton(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 52.dp)
+                .defaultMinSize(minHeight = minHeight)
                 .offset(y = shift)
                 .clip(shape)
                 .background(bg)
@@ -273,7 +274,9 @@ fun TwinChip(
             text = text.uppercase(),
             style = MaterialTheme.typography.labelSmall,
             color = textColor,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
