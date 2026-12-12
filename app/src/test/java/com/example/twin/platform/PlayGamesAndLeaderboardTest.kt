@@ -146,4 +146,40 @@ class PlayGamesAndLeaderboardTest {
         assertEquals(1, manager.loadTop(null, LeaderboardSpan.ALL_TIME, 25).size)
         assertFalse(manager.boardLoadFailed.value)
     }
+
+    @Test
+    fun `tampered pending score with short duration is rejected and cleared on flush`() = runBlocking {
+        val manager = FakePlayGamesManager(initialSignedIn = true, settingsRepository = settingsStore)
+        settingsStore.update {
+            it.copy(pendingLeaderboardScore = 9999, pendingLeaderboardDurationMs = 2_000L)
+        }
+
+        val result = manager.flushPendingScore(activity = null)
+
+        assertEquals(SubmitResult.REJECTED_IMPLAUSIBLE, result)
+        assertTrue(manager.submittedScores.isEmpty())
+        val after = settingsStore.settings.first()
+        assertEquals(0, after.pendingLeaderboardScore)
+        assertEquals(0L, after.pendingLeaderboardDurationMs)
+    }
+
+    @Test
+    fun `legacy pending without duration drops above 25 and keeps 25 or below`() = runBlocking {
+        val manager = FakePlayGamesManager(initialSignedIn = true, settingsRepository = settingsStore)
+
+        settingsStore.update {
+            it.copy(pendingLeaderboardScore = 80, pendingLeaderboardDurationMs = 0L)
+        }
+        val highResult = manager.flushPendingScore(activity = null)
+        assertEquals(SubmitResult.REJECTED_IMPLAUSIBLE, highResult)
+        assertEquals(0, settingsStore.settings.first().pendingLeaderboardScore)
+
+        settingsStore.update {
+            it.copy(pendingLeaderboardScore = 18, pendingLeaderboardDurationMs = 0L)
+        }
+        val lowResult = manager.flushPendingScore(activity = null)
+        assertEquals(SubmitResult.SUBMITTED, lowResult)
+        assertEquals(listOf(18), manager.submittedScores)
+        assertEquals(0, settingsStore.settings.first().pendingLeaderboardScore)
+    }
 }

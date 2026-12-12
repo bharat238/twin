@@ -1,4 +1,6 @@
-# Twin v2 Fix Report (F1–F9)
+# Twin v2 Fix Report (F1–F9) — Historical
+
+> **Historical Note:** This report documents Twin v2 (`F1–F9`). Any references below to banner ads / `AdaptiveBanner` / `TWIN_AD_BANNER_ID` are historical only; all banner ads were removed in Twin v4 (Twin uses interstitial and rewarded ads only).
 
 ## Environment & Git Status Disclosure
 - **No `.git` repository in workspace (`NO_GIT_REPO`)**: The AI Studio cloud container workspace contains the project source tree without a `.git` directory, so per-fix `git commit` / `git push` / `git rm` commands could not be executed locally. All source edits, file deletions (F8), builds, and unit/Robolectric tests were executed directly in `/app/applet` and verified with Gradle (`gradle ... --console=plain`; `./gradlew` is not installed in this container).

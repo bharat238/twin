@@ -1,7 +1,10 @@
 package com.example.twin.domain.model
 
+import com.example.twin.domain.social.SocialConfig
+
 /**
- * 10 visually distinct orb skins priced 0 / 150 / 300 / 500 / 800 / 1200 / 1800 / 2600 / 3600 / 5000.
+ * 10 visually distinct orb skins priced 0 / 150 / 300 / 500 / 800 / 1200 / 1800 / 2600 / 3600 / 5000,
+ * plus the Rival Slayer milestone skin unlocked via 5 Challenge wins (no coins).
  * Colour-only cosmetics; never alter gameplay or ranking.
  */
 object CosmeticCatalog {
@@ -19,7 +22,25 @@ object CosmeticCatalog {
         OrbSkin("orb_prism", "Prism Pair", 5000, true, 0xFFFF006E, 0xFF1D3557, OrbTrailStyle.RINGS)
     )
 
+    val rivalSlayerReward: OrbSkin = OrbSkin(
+        id = SocialConfig.RIVAL_SLAYER_ORB_ID,
+        name = "Rival Slayer",
+        costCoins = 0,
+        colorBlindSafe = true,
+        primaryHex = 0xFFFFD60A,
+        secondaryHex = 0xFF7209B7,
+        trailStyle = OrbTrailStyle.RINGS
+    )
+
     val starterIds: Set<String> = setOf("orb_classic")
 
-    fun byId(id: String): OrbSkin? = orbs.firstOrNull { it.id == id }
+    fun byId(id: String): OrbSkin? =
+        if (id == rivalSlayerReward.id) rivalSlayerReward else orbs.firstOrNull { it.id == id }
+
+    fun unlockedAvatarOptions(unlockedIds: Set<String>): List<OrbSkin> =
+        buildList {
+            addAll(orbs.filter { it.id in unlockedIds })
+            if (rivalSlayerReward.id in unlockedIds) add(rivalSlayerReward)
+            if (isEmpty()) add(orbs.first())
+        }
 }

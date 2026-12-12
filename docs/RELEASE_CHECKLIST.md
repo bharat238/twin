@@ -1,6 +1,6 @@
-# Twin v2 Release Checklist (Human Play Console & SDK Steps)
+# Twin Release Checklist (Human Play Console & Firebase Steps)
 
-> Rollback baseline note: original baseline commit `37fe922` (no local `.git` history in the AI Studio workspace container).
+> Rollback baseline note: `TWIN_v5` social/compete release built on `37fe922` / v4 baseline (no local `.git` history in the AI Studio workspace container).
 
 ## A. Decide the permanent package name
 Choose the final `applicationId` first. Once you upload a build to Google Play—even to **Internal testing**—you can **NEVER** change the `applicationId` without creating a brand new app listing.
@@ -11,56 +11,51 @@ Choose the final `applicationId` first. Once you upload a build to Google Play�
 ## B. Play Console
 Create the app, upload the `.aab` to **Internal testing**, enable **Play App Signing**, and add testers.
 Fill out:
-- **Data safety**:
+- **Data safety** (see `docs/DATA_SAFETY_ANSWERS.md`):
+  - Firebase social identity (optional): User IDs, nicknames, game scores (not sold, encrypted in transit, in-app deletion supported).
   - Ads: Yes (Advertising ID, Device or other IDs; data shared with Google AdMob; no data sold).
   - Purchase history: Yes (Play Billing purchases, not shared).
   - Play Games Services: App activity / game ranking when signed in.
-- **Ads declaration**: App contains ads.
-- **Content rating questionnaire**: Complete (Everyone / general audience).
-- **Target audience**: `13+` (or `18+` to avoid children policies).
-- **Privacy policy URL**: Host `docs/PRIVACY_POLICY.md` publicly (e.g., GitHub Pages) and paste the URL into Play Console.
+- **Account Deletion Web URL (MANDATORY for Play review):**
+  - Because users can create an optional anonymous social profile (`PlayerProfile`), Play Console **Data safety** requires both an in-app deletion option (**Menu -> Profile Avatar -> Delete My Profile**) **and** a public `https://` web URL explaining how to delete the profile and contact support.
+  - Host a short static HTML/Markdown page (e.g., alongside your Privacy Policy on GitHub Pages) stating:
+    1. Open **Twin -> Menu -> Tap your Orb Avatar (top bar) -> Delete My Profile -> Confirm Delete Forever**.
+    2. All social data (`users/{uid}`, friend connections, squad memberships) is deleted immediately; local scores and skins on-device can be erased in **Settings -> Reset Local Progress** or by uninstalling Twin.
+    3. Include your support email (`[CONTACT EMAIL]`) for manual verification requests.
+- **Ads declaration**: App contains ads (interstitial & rewarded only).
+- **Content rating questionnaire**: Complete (13+, user interaction via nicknames/squad names + in-app report/block).
+- **Target audience**: `13+` (`13–15`, `16–17`, `18+` only).
+- **Privacy policy URL**: Host `docs/PRIVACY_POLICY.md` publicly and paste the URL into `gradle.properties` (`TWIN_PRIVACY_POLICY_URL`) and Play Console.
 - **Store listing assets**: Phone screenshots (`1080x1920`, at least 4), feature graphic (`1024x500`), app icon (`512x512`). See `docs/STORE_LISTING.md`.
 
-## C. Play Games Services (Global Leaderboard)
+## C. Firebase Social Backend (Friends, Squads, Challenges)
+Twin ships offline-safe with `FakeSocialBackend` whenever `app/google-services.json` is absent or `TWIN_ENABLE_REAL_SOCIAL=false`. To enable the real Spark-plan (free tier) backend:
+1. Create a Firebase project and add an Android app matching your exact final `TWIN_APPLICATION_ID`.
+2. Add **BOTH** your debug SHA-1/SHA-256 and your **Play App Signing** SHA-1/SHA-256 fingerprints in Firebase Project Settings.
+3. Enable **Authentication -> Sign-in method -> Anonymous**.
+4. Create **Cloud Firestore** in Production mode and deploy the root `firestore.rules` file (`firebase deploy --only firestore:rules`).
+5. Enable **App Check -> Play Integrity** for your Android app in Firebase Console (keeps unauthorized scripts out).
+6. Download `google-services.json` into `app/google-services.json` (restrict its API key in Google Cloud Console to your Android package + SHA-1; do NOT commit unrestricted keys to public git).
+7. Set `TWIN_ENABLE_REAL_SOCIAL=true` in `~/.gradle/gradle.properties` or CI flags (and optionally `TWIN_LINK_HOST=your-domain.com` if hosting `assetlinks.json` for HTTPS App Links).
+8. Set a Firebase / Google Cloud budget alert and monitor Spark free quotas (~50k reads/day, ~20k writes/day).
+
+## D. Play Games Services (Global Leaderboard)
 1. In Play Console -> **Grow -> Play Games Services -> Setup and management**: create a project and link the Android app.
 2. Create **ONE** leaderboard named **World Ranking**, format **Numeric**, order **Larger is better**, **All-time**, **Public**.
 3. Copy the Project ID and Leaderboard ID into `gradle.properties`:
    - `TWIN_GAME_SERVICES_PROJECT_ID=...`
    - `TWIN_LEADERBOARD_ID=...`
-4. Add BOTH the SHA-1 of your upload key AND the SHA-1 of the Play App Signing key (shown in Play Console) as OAuth credentials.
-5. Add your Google account as a tester and publish the Play Games project. Leaderboards only work on an installed build signed with a registered key, so test via the **Internal testing** track.
+4. Add BOTH the SHA-1 of your upload key AND the SHA-1 of the Play App Signing key as OAuth credentials.
+5. Add tester Google accounts and publish the Play Games project. Verify `LeaderboardVariant.numScores` behavior on 2 real accounts and log results in `docs/V3_REPORT.md`.
 
-## D. AdMob
-1. Create an AdMob account and add the app (link it to the Play listing after it goes live).
-2. Create one **Interstitial** and one **Rewarded** ad unit (no banner ads).
-3. Copy the App ID and 2 ad unit IDs into `gradle.properties`, replacing Google's sample test IDs before production release:
-   - `TWIN_ADMOB_APP_ID=...`
-   - `TWIN_AD_INTERSTITIAL_ID=...`
-   - `TWIN_AD_REWARDED_ID=...`
-4. Set up payments (AdSense / AdMob payment profile) and **Privacy and messaging -> European regulations consent message (UMP)** and publish it.
-5. Never tap your own live ads; keep test device IDs registered.
+## E. AdMob & Premium Products
+1. Create one **Interstitial** and one **Rewarded** ad unit (no banner ads) and configure `TWIN_ADMOB_APP_ID`, `TWIN_AD_INTERSTITIAL_ID`, `TWIN_AD_REWARDED_ID` outside git (`~/.gradle/gradle.properties` or CI secrets).
+2. Publish the **UMP** GDPR/US consent message in AdMob Privacy & Messaging.
+3. Create `ad_free_lifetime` (in-app product) and `ad_free_monthly` (subscription) in Play Console Monetize and add **License testers**.
 
-## D2. Premium Products (Play Console -> Monetize)
-1. Create a merchant / payments profile first.
-2. **Monetize -> Products -> In-app products**: create `ad_free_lifetime`, price INR 299 (and Play's suggested conversions for other countries), **Activate**.
-3. **Monetize -> Subscriptions**: create `ad_free_monthly`, add base plan `monthly` (auto-renewing, 1 month, INR 99), **Activate**.
-4. Add license testers (**Settings -> License testing**) with your Gmail to test purchases without real charges.
-5. Billing only works on a build uploaded to a Play track and installed from Google Play (Internal testing). Google keeps 15% on subscriptions and on the first USD 1M/year; UPI and cards work automatically in India.
+## F. Signing & Pre-Launch Checks
+Create the upload keystore (`my-upload-key.jks`) once, back it up in two safe locations, and set `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` before running `gradle :app:bundleRelease`.
 
-## D3. Optional Future Enhancements (Post-v1)
-- Optional Firebase Crashlytics / Analytics / Remote Config if desired after launch (`NoOpAnalytics` and `NoOpCrashReporter` interfaces are ready).
-- Optional server-side Play Billing purchase token verification with Google Play Developer API + Real-time Developer Notifications (RTDN).
+**CI-Safe Production IDs (Never Commit Real Secrets/IDs):** Place production `TWIN_*` properties in `~/.gradle/gradle.properties` or pass `-PTWIN_...` / `ORG_GRADLE_PROJECT_TWIN_*`. Release builds fail `:app:checkReleaseIds` if placeholder or sample AdMob IDs (`3940256099942544`, `000000000000`, `REPLACE_WITH_*`) are left without `-PallowTestIds=true`.
 
-## E. Signing
-Create the upload keystore (`my-upload-key.jks`) once, back it up in two safe locations, and set `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` as environment variables before running:
-`gradle :app:bundleRelease`
-
-Note: Release builds (`assembleRelease` / `bundleRelease`) fail automatically if any `TWIN_*` property in `gradle.properties` still holds Google's sample AdMob IDs (`3940256099942544`), `000000000000`, or `REPLACE_WITH_*`. Replace all six values before production upload, or pass `-PallowTestIds=true` for local release-build smoke testing.
-
-## F. Pre-Launch Checks
-- Run the Play **Pre-launch report**.
-- Test on one low-end phone.
-- Test **airplane mode** (offline play, coins, skins, local best, 3-day monthly grace / permanent lifetime grace).
-- Test first install with **no Google account**.
-- Test 2 fresh installs on 2 separate accounts and confirm both appear on the leaderboard and their ranks differ.
-- Test pending, cancelled, restored, upgraded (monthly -> lifetime), and refunded Play Billing purchases with a license tester account.
+Execute all items in `docs/TEST_PLAN.md` on two physical phones via Google Play Internal Testing before rolling out to Closed Testing / Production.

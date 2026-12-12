@@ -25,11 +25,20 @@ import com.example.twin.platform.games.FakePlayGamesManager
 import com.example.twin.platform.games.PlayGamesManager
 import com.example.twin.platform.games.RealPlayGamesManager
 import com.example.twin.platform.haptics.HapticsManager
+import com.example.twin.data.prefs.SocialIdentityStore
+import com.example.twin.data.prefs.SocialStore
+import com.example.twin.platform.notifications.ReminderScheduler
+import com.example.twin.platform.notifications.TwinReminderPolicy
+import com.example.twin.platform.social.FakeSocialBackend
+import com.example.twin.platform.social.FirebaseSocialBackend
+import com.example.twin.platform.social.SocialBackend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -40,13 +49,15 @@ class AppContainer(
     context: Context,
     val useRealAds: Boolean = BuildConfig.ENABLE_REAL_ADS,
     val useRealBilling: Boolean = BuildConfig.ENABLE_REAL_BILLING,
-    val useRealPlayGames: Boolean = BuildConfig.ENABLE_REAL_PLAY_GAMES
+    val useRealPlayGames: Boolean = BuildConfig.ENABLE_REAL_PLAY_GAMES,
+    val useRealSocial: Boolean = BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL
 ) {
     constructor(context: Context, useRealSdks: Boolean) : this(
         context = context,
         useRealAds = useRealSdks && BuildConfig.ENABLE_REAL_ADS,
         useRealBilling = useRealSdks && BuildConfig.ENABLE_REAL_BILLING,
-        useRealPlayGames = useRealSdks && BuildConfig.ENABLE_REAL_PLAY_GAMES
+        useRealPlayGames = useRealSdks && BuildConfig.ENABLE_REAL_PLAY_GAMES,
+        useRealSocial = useRealSdks && BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL
     )
 
     private val appContext = context.applicationContext
@@ -55,15 +66,42 @@ class AppContainer(
     @Volatile
     var lastPremiumClosedMs: Long = 0L
 
+    private val _pendingCompeteTab = MutableStateFlow<String?>(null)
+    val pendingCompeteTab: StateFlow<String?> = _pendingCompeteTab.asStateFlow()
+
+    fun setPendingCompeteTab(tab: String?) {
+        _pendingCompeteTab.value = tab
+    }
+
     val analytics: Analytics by lazy { NoOpAnalytics() }
     val crashReporter: CrashReporter by lazy { NoOpCrashReporter() }
 
     val database: TwinDatabase by lazy { TwinDatabase.create(appContext, crashReporter = crashReporter) }
     val settingsRepository: SettingsRepository by lazy { SettingsStore(appContext) }
-    val twinRepository: TwinRepository by lazy { TwinRepositoryImpl(database) }
+    val twinRepository: TwinRepository by lazy { TwinRepositoryImpl(database, settingsRepository) }
+    val socialStore: SocialStore by lazy { SocialIdentityStore(appContext) }
 
     val audioEngine: AudioEngine by lazy { AudioEngine(appContext, appScope) }
     val hapticsManager: HapticsManager by lazy { HapticsManager(appContext) }
+
+    val socialBackend: SocialBackend by lazy {
+        val milestoneHook: suspend (Int) -> Boolean = { wins ->
+            twinRepository.syncChallengeWinMilestone(wins)
+        }
+        if (useRealSocial) {
+            FirebaseSocialBackend(
+                context = appContext,
+                store = socialStore,
+                crashReporter = crashReporter,
+                onChallengeWinMilestone = milestoneHook
+            )
+        } else {
+            FakeSocialBackend(
+                store = socialStore,
+                onChallengeWinMilestone = milestoneHook
+            )
+        }
+    }
 
     val billingManager: BillingManager by lazy {
         if (useRealBilling) {
@@ -116,5 +154,29 @@ class AppContainer(
         } else {
             FakePlayGamesManager(settingsRepository = settingsRepository)
         }
+    }
+
+    suspend fun recordAppOpenedToday() {
+        val now = System.currentTimeMillis()
+        val today = TwinReminderPolicy.istDayKey(now)
+        socialStore.update { cur ->
+            cur.copy(
+                lastAppOpenedDayIst = today,
+                lastAppOpenedMs = now
+            )
+        }
+    }
+
+    suspend fun recordOpenedFromNotification() {
+        socialStore.update { cur ->
+            cur.copy(
+                lastNotificationOpenedConfirmed = true,
+                ignoredNotificationsStreak = 0
+            )
+        }
+    }
+
+    fun syncReminderSchedule(enabled: Boolean) {
+        ReminderScheduler.scheduleOrCancel(appContext, enabled)
     }
 }

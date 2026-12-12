@@ -31,9 +31,32 @@
     <string name="menu_ranking">Ranking</string>
     <string name="menu_skins">Skins</string>
     <string name="menu_settings">Settings</string>
+    <string name="menu_rank_caption">World Rank</string>
+    <string name="menu_rank_record_caption">Your Record</string>
+    <string name="menu_rank_first_caption">First Run</string>
+    <string name="menu_rank_first_line">Score 10 to enter the ranking</string>
+    <string name="menu_rank_signin_hint">Sign in to see your world rank</string>
+    <string name="menu_rank_top_pct_best">Top %1$d%% · Best %2$d</string>
+    <string name="menu_rank_updated_ago">updated %1$s</string>
+    <string name="menu_goal_next">Next orb · %1$s</string>
+    <string name="menu_goal_ready">Ready to unlock</string>
+    <string name="menu_goal_all_unlocked">All orbs unlocked</string>
+    <string name="menu_streak_hint">Play today to keep it</string>
+    <string name="menu_streak_dots_desc">Played %1$d of the last 7 days</string>
+    <string name="menu_tip_1">Tap or slide to steer. The blue orb always mirrors you.</string>
+    <string name="menu_tip_2">Pass near the divider for bonus Sync combos.</string>
+    <string name="menu_tip_3">Center passes build your Sync streak faster.</string>
+    <string name="menu_tip_4">Every run earns coins automatically toward new orbs.</string>
+    <string name="menu_tip_5">Watch the dark bars as speed climbs across lanes.</string>
+    <string name="menu_tip_6">Try Relative or Tap Swap input modes in Settings.</string>
     <string name="exit_confirm_title">Leave Twin?</string>
     <string name="exit_confirm_body">Tap Exit to close the game.</string>
     <string name="exit_confirm_yes">Exit</string>
+
+    <plurals name="menu_streak_day">
+        <item quantity="one">Day %1$d streak</item>
+        <item quantity="other">Day %1$d streak</item>
+    </plurals>
 
     <!-- Gameplay & Overlays -->
     <string name="touch_to_start">Touch and slide to start</string>
@@ -155,4 +178,113 @@
     <string name="settings_premium_monthly">Monthly Ad-Free active</string>
     <string name="settings_premium_lifetime">Lifetime Ad-Free active</string>
     <string name="ad_rewarded_unavailable">Ad not available, try again</string>
+
+    <!-- Social & Profile (P1) -->
+    <string name="menu_compete">Compete</string>
+    <string name="profile_title">Player Profile</string>
+    <string name="profile_create_title">Create Player Profile</string>
+    <string name="profile_create_subtitle">Pick a nickname and orb pair to play with friends, squads, and challenges.</string>
+    <string name="profile_nickname_label">Nickname (3–16 chars)</string>
+    <string name="profile_nickname_hint">e.g. Rahul</string>
+    <string name="profile_choose_orb">Choose Orb Avatar</string>
+    <string name="profile_create_btn">Create Profile</string>
+    <string name="profile_save_btn">Save Changes</string>
+    <string name="profile_friend_code">Your Friend Code</string>
+    <string name="profile_copy_code">Copy Code</string>
+    <string name="profile_code_copied">Code copied!</string>
+    <string name="profile_share_invite">Share Invite</string>
+    <string name="profile_local_notice">Your profile lives on this phone. Clearing app data or switching phones starts fresh.</string>
+    <string name="profile_delete_btn">Delete My Profile</string>
+    <string name="profile_delete_title1">Delete Profile?</string>
+    <string name="profile_delete_body1">This removes your nickname, friend code, and squad memberships from the leaderboard. Your local best score and orb skins stay on this device.</string>
+    <string name="profile_delete_title2">Confirm Profile Deletion</string>
+    <string name="profile_delete_body2">This cannot be undone. Are you sure you want to permanently delete your social profile?</string>
+    <string name="profile_delete_confirm">Delete Forever</string>
+    <string name="profile_avatar_desc_none">Create player profile</string>
+    <string name="profile_avatar_desc">Player profile: %1$s</string>
+
+    <!-- Compete & Friends (P2) -->
+    <string name="compete_title">Compete</string>
+    <string name="compete_tab_world">World</string>
+    <string name="compete_tab_friends">Friends</string>
+    <string name="compete_tab_squads">Squads</string>
+    <string name="friends_create_cta_title">Play with Friends</string>
+    <string name="friends_create_cta_body">Create a quick nickname profile to add friends by code and compare weekly and all-time scores.</string>
+    <string name="friends_add_code_hint">Friend or Invite Code (TW-XXXXXX)</string>
+    <string name="friends_find_btn">Find</string>
+    <string name="friends_confirm_add">Add %1$s (Best %2$d)?</string>
+    <string name="friends_add_btn">Add Friend</string>
+    <string name="friends_empty">Invite friends with your code to see how your runs stack up.</string>
+    <string name="friends_updated_ago">Updated %1$dm ago</string>
+    <string name="friends_updated_now">Updated just now</string>
+    <string name="friends_offline_cache">Offline — showing saved standings</string>
+    <string name="friends_ahead_delta">+%1$d ahead</string>
+    <string name="friends_behind_delta">-%1$d behind</string>
+    <string name="friends_tied_delta">Tied</string>
+    <string name="friends_remove">Remove Friend</string>
+    <string name="friends_block">Block Player</string>
+    <string name="friends_report">Report</string>
+    <string name="friends_report_title">Report Player</string>
+    <string name="friends_report_name">Offensive nickname</string>
+    <string name="friends_report_score">Suspicious score</string>
+    <string name="friends_report_spam">Spam</string>
+    <string name="friends_report_sent">Report submitted</string>
+    <string name="menu_rival_prompt">%1$s %2$d · need %3$d more</string>
+    <string name="friend_share_message">Add me on Twin! My friend code is %1$s: %2$s</string>
+
+    <!-- Squads (P3) -->
+    <string name="squad_create_btn">Create Squad</string>
+    <string name="squad_join_btn">Join Squad</string>
+    <string name="squad_name_hint">Squad Name (3–24 chars)</string>
+    <string name="squad_code_hint">Squad Code (TW-XXXX)</string>
+    <string name="squad_empty">Create a squad for your group or join with a TW-XXXX code.</string>
+    <string name="squad_rank_count">#%1$d of %2$d</string>
+    <string name="squad_top_player">Top: %1$s (%2$d)</string>
+    <string name="squad_cap_reached">Maximum 5 squads reached. Leave one to join another.</string>
+    <string name="squad_resets_in">Resets in %1$s</string>
+    <string name="squad_last_week_winner">Last week winner: %1$s (%2$d)</string>
+    <string name="squad_points_to_pass">+%1$d to reach #%2$d</string>
+    <string name="squad_leave">Leave Squad</string>
+    <string name="squad_rename">Rename Squad</string>
+    <string name="squad_remove_member">Remove Member</string>
+    <string name="squad_share_message">Join my Twin squad "%1$s" with code %2$s: %3$s</string>
+
+    <!-- Challenges & Rival Slayer (P4) -->
+    <string name="challenge_screen_title">Challenge</string>
+    <string name="challenge_beat_target">Beat %1$d</string>
+    <string name="challenge_from_label">From %1$s</string>
+    <string name="challenge_attempts_left">%1$d of 3 attempts left</string>
+    <string name="challenge_expired">Expired</string>
+    <string name="challenge_also_add_friend">Also add %1$s as a friend</string>
+    <string name="challenge_hud_target">BEAT %1$s %2$d</string>
+    <string name="challenge_milestone_beaten">BEATEN!</string>
+    <string name="challenge_result_win">You %1$d vs %2$s %3$d — YOU WIN</string>
+    <string name="challenge_result_short">%1$d short — try again (%2$d left)</string>
+    <string name="challenge_result_lost">You %1$d vs %2$s %3$d — Out of attempts</string>
+    <string name="challenge_rematch">Rematch</string>
+    <string name="challenge_btn_friend">Challenge a Friend</string>
+    <string name="challenge_share_message">I scored %1$d in Twin — can you beat it in 3 tries? Code %2$s: %3$s</string>
+    <string name="challenge_section_title">Challenges</string>
+    <string name="challenge_empty">No active challenges yet.</string>
+    <string name="rival_slayer_unlocked">Rival Slayer unlocked!</string>
+    <string name="rival_slayer_title">Rival Slayer</string>
+    <string name="rival_slayer_unlock_req">Win 5 Challenges (%1$d/5)</string>
+    <string name="gameover_passed_squad_rival">You passed %1$s (+%2$d) in %3$s</string>
+
+    <!-- Notifications (P5) -->
+    <string name="notif_channel_challenges">Challenges</string>
+    <string name="notif_channel_challenges_desc">Incoming and expiring Twin challenges</string>
+    <string name="notif_channel_reminders">Rankings &amp; Squads</string>
+    <string name="notif_channel_reminders_desc">Friend overtakes and weekly squad reset reminders</string>
+    <string name="notif_explainer_title">Stay in the Loop?</string>
+    <string name="notif_explainer_body">Get a gentle nudge when a friend passes your score, your weekly squad resets, or a challenge is about to expire. Max 1 per day, never between 22:00 and 08:00.</string>
+    <string name="notif_explainer_allow">Allow Notifications</string>
+    <string name="notif_explainer_not_now">Not Now</string>
+    <string name="settings_notifications">Notifications</string>
+    <string name="settings_notif_master">Daily Social Reminders</string>
+    <string name="settings_notif_friends">Friends &amp; Squads</string>
+    <string name="settings_notif_challenges">Challenges</string>
+    <string name="settings_notif_world">World Rank Updates</string>
+    <string name="settings_notif_quiet_hours">Quiet hours: 22:00 – 08:00 local · Max 1 per day</string>
+    <string name="settings_notif_open_system">Notifications blocked in Android Settings — Open Settings</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.example.twin.ui.nav
 
+import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -29,21 +30,29 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
+import com.example.twin.domain.social.PendingInvite
 import com.example.twin.ui.game.GameScreen
 import com.example.twin.ui.game.GameViewModel
-import com.example.twin.ui.screens.LeaderboardsScreen
+import com.example.twin.ui.screens.ChallengeScreen
+import com.example.twin.ui.screens.CompeteScreen
 import com.example.twin.ui.screens.MenuScreen
+import com.example.twin.ui.screens.NotificationExplainerDialog
 import com.example.twin.ui.screens.PremiumScreen
+import com.example.twin.ui.screens.ProfileScreen
 import com.example.twin.ui.screens.SettingsScreen
 import com.example.twin.ui.screens.SkinsScreen
 import com.example.twin.ui.screens.SplashScreen
+import com.example.twin.ui.screens.SquadDetailScreen
 import com.example.twin.ui.theme.LocalTwinColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -53,9 +62,27 @@ object Routes {
     const val MENU = "menu"
     const val GAME = "game"
     const val LEADERBOARD = "leaderboard"
+    const val COMPETE = "compete"
+    const val COMPETE_PATTERN = "compete?tab={tab}&friend={friend}&squad={squad}"
+    const val PROFILE = "profile"
+    const val SQUAD_DETAIL = "squad/{squadId}"
+    const val CHALLENGE = "challenge/{code}"
     const val SKINS = "skins"
     const val SETTINGS = "settings"
     const val PREMIUM = "premium"
+
+    fun compete(
+        tab: Int = 0,
+        friendCode: String? = null,
+        squadCode: String? = null
+    ): String {
+        val f = Uri.encode(friendCode.orEmpty())
+        val s = Uri.encode(squadCode.orEmpty())
+        return "compete?tab=$tab&friend=$f&squad=$s"
+    }
+
+    fun squadDetail(squadId: String): String = "squad/${Uri.encode(squadId)}"
+    fun challenge(code: String): String = "challenge/${Uri.encode(code)}"
 }
 
 @Composable
@@ -71,6 +98,10 @@ fun TwinNavHost(
     val settings = settingsState ?: GameSettings()
 
     val profile by container.twinRepository.observeProfile().collectAsStateWithLifecycle(PlayerProfile())
+    val socialLocal by container.socialBackend.localState.collectAsStateWithLifecycle(initialValue = SocialLocalState())
+    val pendingInvite by container.socialBackend.pendingInvite.collectAsStateWithLifecycle()
+    val pendingCompeteTab by container.pendingCompeteTab.collectAsStateWithLifecycle()
+
     var showDebugOverlay by rememberSaveable { mutableStateOf(false) }
 
     val vmFactory = remember(container) {
@@ -175,6 +206,37 @@ fun TwinNavHost(
         navController.popBackStack()
     }
 
+    // Deep links & deferred notification navigation once Splash finishes
+    LaunchedEffect(currentRoute, pendingInvite, pendingCompeteTab) {
+        if (currentRoute == null || currentRoute == Routes.SPLASH) return@LaunchedEffect
+        val invite = pendingInvite
+        if (invite != null) {
+            container.socialBackend.clearPendingInvite()
+            when (invite) {
+                is PendingInvite.Friend -> navController.navigate(
+                    Routes.compete(tab = 1, friendCode = invite.code)
+                ) { launchSingleTop = true }
+                is PendingInvite.Squad -> navController.navigate(
+                    Routes.compete(tab = 2, squadCode = invite.code)
+                ) { launchSingleTop = true }
+                is PendingInvite.Challenge -> navController.navigate(
+                    Routes.challenge(invite.code)
+                ) { launchSingleTop = true }
+            }
+            return@LaunchedEffect
+        }
+        val tab = pendingCompeteTab
+        if (tab != null) {
+            container.setPendingCompeteTab(null)
+            val idx = when (tab.lowercase()) {
+                "friends" -> 1
+                "squads" -> 2
+                else -> 0
+            }
+            navController.navigate(Routes.compete(tab = idx)) { launchSingleTop = true }
+        }
+    }
+
     val animDuration = if (settings.reducedMotion) 70 else 220
     val colors = LocalTwinColors.current
 
@@ -256,10 +318,11 @@ fun TwinNavHost(
                     profile = profile,
                     settings = settings,
                     onPlay = { safeNavigate(Routes.GAME) },
-                    onOpenRanking = { safeNavigate(Routes.LEADERBOARD) },
+                    onOpenRanking = { safeNavigate(Routes.compete(0)) },
                     onOpenSkins = { safeNavigate(Routes.SKINS) },
                     onOpenSettings = { safeNavigate(Routes.SETTINGS) },
                     onOpenPremium = { safeNavigate(Routes.PREMIUM) },
+                    onOpenProfile = { safeNavigate(Routes.PROFILE) },
                     onExitApp = onExitApp
                 )
                 if (settingsReady && !settings.hasSeenHowTo) {
@@ -292,7 +355,70 @@ fun TwinNavHost(
             }
 
             composable(Routes.LEADERBOARD) {
-                LeaderboardsScreen(container = container, onBack = { safePopBackStack() })
+                CompeteScreen(
+                    container = container,
+                    initialTab = 0,
+                    onOpenProfile = { safeNavigate(Routes.PROFILE) },
+                    onOpenSquadDetail = { id -> safeNavigate(Routes.squadDetail(id)) },
+                    onOpenChallenge = { code -> safeNavigate(Routes.challenge(code)) },
+                    onBack = { safePopBackStack() }
+                )
+            }
+
+            composable(
+                route = Routes.COMPETE_PATTERN,
+                arguments = listOf(
+                    navArgument("tab") { type = NavType.IntType; defaultValue = 0 },
+                    navArgument("friend") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("squad") { type = NavType.StringType; nullable = true; defaultValue = null }
+                )
+            ) { entry ->
+                val tab = entry.arguments?.getInt("tab") ?: 0
+                val friend = entry.arguments?.getString("friend")?.takeIf { it.isNotBlank() }
+                val squad = entry.arguments?.getString("squad")?.takeIf { it.isNotBlank() }
+                CompeteScreen(
+                    container = container,
+                    initialTab = tab,
+                    initialFriendCode = friend,
+                    initialSquadCode = squad,
+                    onOpenProfile = { safeNavigate(Routes.PROFILE) },
+                    onOpenSquadDetail = { id -> safeNavigate(Routes.squadDetail(id)) },
+                    onOpenChallenge = { code -> safeNavigate(Routes.challenge(code)) },
+                    onBack = { safePopBackStack() }
+                )
+            }
+
+            composable(Routes.PROFILE) {
+                ProfileScreen(
+                    container = container,
+                    onBack = { safePopBackStack() }
+                )
+            }
+
+            composable(
+                route = Routes.SQUAD_DETAIL,
+                arguments = listOf(navArgument("squadId") { type = NavType.StringType })
+            ) { entry ->
+                val squadId = entry.arguments?.getString("squadId").orEmpty()
+                SquadDetailScreen(
+                    container = container,
+                    squadId = squadId,
+                    onPlay = { safeNavigate(Routes.GAME) },
+                    onBack = { safePopBackStack() }
+                )
+            }
+
+            composable(
+                route = Routes.CHALLENGE,
+                arguments = listOf(navArgument("code") { type = NavType.StringType })
+            ) { entry ->
+                val code = entry.arguments?.getString("code").orEmpty()
+                ChallengeScreen(
+                    container = container,
+                    challengeCode = code,
+                    onStartGame = { safeNavigate(Routes.GAME) },
+                    onBack = { safePopBackStack() }
+                )
             }
 
             composable(Routes.SKINS) {
@@ -316,6 +442,19 @@ fun TwinNavHost(
                     onBack = { safePopBackStack() }
                 )
             }
+        }
+
+        if (
+            socialLocal.hasCompletedSocialAction &&
+            !socialLocal.notificationExplainerShown &&
+            currentRoute != null &&
+            currentRoute != Routes.SPLASH &&
+            currentRoute != Routes.GAME
+        ) {
+            NotificationExplainerDialog(
+                container = container,
+                onDone = {}
+            )
         }
     }
 }

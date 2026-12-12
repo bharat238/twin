@@ -1,0 +1,91 @@
+package com.example.twin.platform.social
+
+import com.example.twin.data.prefs.SocialLocalState
+import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.ChallengeAttemptOutcome
+import com.example.twin.domain.social.ChallengeRecord
+import com.example.twin.domain.social.FriendLookupResult
+import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.LeaderboardMetric
+import com.example.twin.domain.social.PassedRivalInfo
+import com.example.twin.domain.social.PendingInvite
+import com.example.twin.domain.social.ReportReason
+import com.example.twin.domain.social.RivalPromptInfo
+import com.example.twin.domain.social.SocialProfile
+import com.example.twin.domain.social.SquadDetail
+import com.example.twin.domain.social.SquadSummary
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Abstraction for Twin's social layer (Profile, Friends, Squads, Challenges).
+ * Backed by [FirebaseSocialBackend] when Firebase is configured, or [FakeSocialBackend] offline / in tests.
+ */
+interface SocialBackend {
+    val isRealBackend: Boolean
+    val profile: StateFlow<SocialProfile?>
+    val localState: Flow<SocialLocalState>
+    val pendingInvite: StateFlow<PendingInvite?>
+    val activeChallenge: StateFlow<ActiveChallengeRun?>
+    val lastChallengeOutcome: StateFlow<ChallengeAttemptOutcome?>
+    val lastPassedRival: StateFlow<PassedRivalInfo?>
+
+    suspend fun restoreLocalSession()
+    suspend fun ensureSignedIn(): Result<String>
+
+    suspend fun createProfile(
+        nickname: String,
+        avatarOrb: String,
+        localBestScore: Int,
+        lifetimeRuns: Int
+    ): Result<SocialProfile>
+
+    suspend fun updateProfile(nickname: String, avatarOrb: String): Result<SocialProfile>
+    suspend fun submitBest(score: Int, lifetimeRuns: Int? = null): Result<Unit>
+    suspend fun flushPendingBest(): Result<Unit>
+    suspend fun deleteProfile(): Result<Unit>
+
+    suspend fun markLocalProfileNoticeSeen()
+    suspend fun queuePendingInvite(raw: String)
+    suspend fun clearPendingInvite()
+
+    // P2: Friends
+    suspend fun findPlayerByCode(rawCode: String): Result<FriendLookupResult>
+    suspend fun addFriend(targetUid: String): Result<Unit>
+    suspend fun loadFriendsLeaderboard(
+        metric: LeaderboardMetric,
+        forceRefresh: Boolean = false
+    ): Result<FriendsLeaderboardSnapshot>
+    suspend fun removeFriend(targetUid: String): Result<Unit>
+    suspend fun blockUser(targetUid: String): Result<Unit>
+    suspend fun reportUser(targetUid: String, reason: ReportReason): Result<Unit>
+
+    // P3: Squads
+    suspend fun createSquad(name: String): Result<SquadSummary>
+    suspend fun joinSquad(rawCode: String): Result<SquadSummary>
+    suspend fun loadMySquads(forceRefresh: Boolean = false): Result<List<SquadSummary>>
+    suspend fun loadSquadDetail(
+        squadId: String,
+        metric: LeaderboardMetric,
+        forceRefresh: Boolean = false
+    ): Result<SquadDetail>
+    suspend fun leaveSquad(squadId: String): Result<Unit>
+    suspend fun renameSquad(squadId: String, newName: String): Result<Unit>
+    suspend fun removeSquadMember(squadId: String, memberUid: String): Result<Unit>
+
+    // P4: Challenges
+    suspend fun createChallenge(score: Int, toUid: String? = null): Result<ChallengeRecord>
+    suspend fun getChallengeByCode(rawCode: String): Result<ChallengeRecord>
+    suspend fun acceptChallenge(challengeId: String, alsoAddFriend: Boolean = false): Result<ChallengeRecord>
+    suspend fun startChallengeRun(challenge: ChallengeRecord)
+    fun clearActiveChallenge()
+    suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?>
+    suspend fun loadMyChallenges(forceRefresh: Boolean = false): Result<List<ChallengeRecord>>
+    suspend fun createRematch(previous: ChallengeRecord): Result<ChallengeRecord>
+    fun clearLastChallengeOutcome()
+
+    // P5/P6 Helpers
+    suspend fun bestFriendRival(myBest: Int): RivalPromptInfo?
+    suspend fun checkAndRecordRankImprovement(newScore: Int): PassedRivalInfo?
+    fun clearPassedRival()
+}

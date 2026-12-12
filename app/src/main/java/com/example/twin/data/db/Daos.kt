@@ -83,3 +83,18 @@ interface EntitlementDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface ChallengeStatsDao {
+    @Query("SELECT wins FROM challenge_stats WHERE id = 1")
+    fun observeWins(): Flow<Int?>
+
+    @Query("SELECT * FROM challenge_stats WHERE id = 1")
+    suspend fun get(): ChallengeStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ChallengeStatsEntity)
+
+    @Query("DELETE FROM challenge_stats")
+    suspend fun clearAll()
+}
+

@@ -1,6 +1,7 @@
 package com.example.twin.ui.game
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -27,10 +28,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.HapticIntensity
+import com.example.twin.domain.social.CodeUtils
 import com.example.twin.engine.Phase
+import com.example.twin.ui.screens.CreateProfileBottomSheet
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinConfirmDialog
 import kotlinx.coroutines.launch
@@ -46,6 +50,7 @@ fun GameScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val profile by viewModel.profile.collectAsStateWithLifecycle()
+    val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
     val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
     val isAdFree = adFreeState.isAdFree
     val colors = LocalTwinColors.current
@@ -57,6 +62,30 @@ fun GameScreen(
     var showLeaveDialog by remember { mutableStateOf(false) }
     var exitingToMenu by remember { mutableStateOf(false) }
     var exitActionInFlight by remember(uiState.phase) { mutableStateOf(false) }
+    var pendingChallengeScore by remember { mutableStateOf<Int?>(null) }
+
+    fun shareChallengeCode(score: Int, code: String) {
+        val link = CodeUtils.buildChallengeShareLink(BuildConfig.APPLICATION_ID, code)
+        val msg = context.getString(R.string.challenge_share_message, score, code, link)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, msg)
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(intent, context.getString(R.string.challenge_screen_title))
+            )
+        }
+    }
+
+    fun createAndShareChallenge(score: Int) {
+        scope.launch {
+            container.socialBackend.createChallenge(score)
+                .onSuccess { record ->
+                    shareChallengeCode(record.targetScore, record.code)
+                }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.initSession()
@@ -68,7 +97,6 @@ fun GameScreen(
         }
     }
 
-    // Auto-pause on lifecycle ON_PAUSE / background / screen lock
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
@@ -81,7 +109,6 @@ fun GameScreen(
         }
     }
 
-    // Keep screen on & request highest refresh rate while PLAYING
     DisposableEffect(uiState.phase, activity) {
         val window = activity?.window
         if (window != null) {
@@ -108,7 +135,6 @@ fun GameScreen(
         }
     }
 
-    // Back gesture contract
     BackHandler {
         when (uiState.phase) {
             Phase.PLAYING, Phase.COUNTDOWN -> viewModel.pauseGame()
@@ -117,6 +143,7 @@ fun GameScreen(
                 if (!exitActionInFlight) {
                     exitActionInFlight = true
                     exitingToMenu = true
+                    viewModel.clearChallengeOnExit()
                     onExitToMenu()
                 }
             }
@@ -126,10 +153,12 @@ fun GameScreen(
                     if (uiState.showGameOverCard) {
                         viewModel.maybeShowInterstitialBeforeExitOrRetry(activity) {
                             exitingToMenu = true
+                            viewModel.clearChallengeOnExit()
                             onExitToMenu()
                         }
                     } else {
                         exitingToMenu = true
+                        viewModel.clearChallengeOnExit()
                         onExitToMenu()
                     }
                 }
@@ -176,6 +205,7 @@ fun GameScreen(
                     onPauseClick = {
                         if (uiState.phase == Phase.READY) {
                             exitingToMenu = true
+                            viewModel.clearChallengeOnExit()
                             onExitToMenu()
                         } else {
                             viewModel.pauseGame()
@@ -250,6 +280,7 @@ fun GameScreen(
                             container.audioEngine.playUiTap()
                             viewModel.maybeShowInterstitialBeforeExitOrRetry(activity) {
                                 exitingToMenu = true
+                                viewModel.clearChallengeOnExit()
                                 onExitToMenu()
                             }
                         }
@@ -257,6 +288,37 @@ fun GameScreen(
                     onContinueAd = {
                         container.audioEngine.playUiTap()
                         viewModel.requestContinueWithAd(activity)
+                    },
+                    onChallengeFriend = { score ->
+                        container.audioEngine.playUiTap()
+                        if (socialProfile == null) {
+                            pendingChallengeScore = score
+                        } else {
+                            createAndShareChallenge(score)
+                        }
+                    },
+                    onRetryChallenge = { chId ->
+                        if (!exitActionInFlight) {
+                            exitActionInFlight = true
+                            container.audioEngine.playUiTap()
+                            viewModel.maybeShowInterstitialBeforeExitOrRetry(activity) {
+                                exitActionInFlight = false
+                                viewModel.retryChallengeRun(chId)
+                            }
+                        }
+                    },
+                    onRematchChallenge = { chId ->
+                        container.audioEngine.playUiTap()
+                        scope.launch {
+                            val rec = container.socialBackend.loadMyChallenges(forceRefresh = false)
+                                .getOrNull()?.firstOrNull { it.id == chId }
+                            if (rec != null) {
+                                container.socialBackend.createRematch(rec)
+                                    .onSuccess { rematch ->
+                                        shareChallengeCode(rematch.targetScore, rematch.code)
+                                    }
+                            }
+                        }
                     },
                     onOpenPremium = {
                         container.audioEngine.playUiTap()
@@ -269,6 +331,18 @@ fun GameScreen(
         }
     }
 
+    if (pendingChallengeScore != null) {
+        CreateProfileBottomSheet(
+            container = container,
+            onDismiss = { pendingChallengeScore = null },
+            onCreated = {
+                val score = pendingChallengeScore
+                pendingChallengeScore = null
+                if (score != null) createAndShareChallenge(score)
+            }
+        )
+    }
+
     if (showLeaveDialog) {
         TwinConfirmDialog(
             title = stringResource(R.string.leave_run_title),
@@ -278,6 +352,7 @@ fun GameScreen(
             onConfirm = {
                 showLeaveDialog = false
                 exitingToMenu = true
+                viewModel.clearChallengeOnExit()
                 onExitToMenu()
             },
             onDismiss = { showLeaveDialog = false }

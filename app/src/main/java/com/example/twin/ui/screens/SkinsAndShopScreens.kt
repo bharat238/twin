@@ -58,8 +58,10 @@ import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.CosmeticCatalog
 import com.example.twin.domain.model.OrbSkin
 import com.example.twin.domain.model.PlayerProfile
+import com.example.twin.domain.social.SocialConfig
 import com.example.twin.ui.theme.BoardPalettes
 import com.example.twin.ui.theme.LocalTwinColors
+import com.example.twin.ui.theme.LockedBadge
 import com.example.twin.ui.theme.TwinCard
 import com.example.twin.ui.theme.TwinChip
 import com.example.twin.ui.theme.TwinConfirmDialog
@@ -78,6 +80,8 @@ fun SkinsScreen(
     val scope = rememberCoroutineScope()
     val unlockedIds by container.twinRepository.observeUnlockedIds()
         .collectAsStateWithLifecycle(initialValue = setOf("orb_classic"))
+    val challengeWins by container.twinRepository.observeChallengeWins()
+        .collectAsStateWithLifecycle(initialValue = 0)
     var confirmBuySkin by remember { mutableStateOf<OrbSkin?>(null) }
     var shortfallSkin by remember { mutableStateOf<OrbSkin?>(null) }
     var isStarted by remember { mutableStateOf(true) }
@@ -204,6 +208,62 @@ fun SkinsScreen(
                                 Spacer(Modifier.weight(1f))
                             }
                         }
+                    }
+                }
+            }
+
+            val rivalSkin = CosmeticCatalog.rivalSlayerReward
+            val rivalUnlocked = rivalSkin.id in unlockedIds
+            val rivalEquipped = profile.equippedOrbId == rivalSkin.id
+            TwinCard(
+                containerColor = if (rivalEquipped) colors.laneA else colors.card,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = rivalUnlocked && !rivalEquipped) {
+                        container.audioEngine.playUiTap()
+                        scope.launch { container.twinRepository.equipOrbSkin(rivalSkin.id) }
+                    }
+                    .testTag("skin_card_${rivalSkin.id}")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Canvas(modifier = Modifier.size(width = 50.dp, height = 28.dp)) {
+                        val r = 10.dp.toPx()
+                        drawCircle(Color(rivalSkin.primaryHex), r, Offset(15.dp.toPx(), size.height / 2f))
+                        drawCircle(colors.ink, r, Offset(15.dp.toPx(), size.height / 2f), style = Stroke(2.dp.toPx()))
+                        drawCircle(Color(rivalSkin.secondaryHex), r, Offset(35.dp.toPx(), size.height / 2f))
+                        drawCircle(colors.ink, r, Offset(35.dp.toPx(), size.height / 2f), style = Stroke(2.dp.toPx()))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.rival_slayer_title).uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.rival_slayer_unlock_req,
+                                challengeWins.coerceAtMost(SocialConfig.CHALLENGE_WIN_MILESTONE)
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted
+                        )
+                    }
+                    if (!rivalUnlocked) {
+                        LockedBadge(text = "${challengeWins.coerceAtMost(SocialConfig.CHALLENGE_WIN_MILESTONE)}/${SocialConfig.CHALLENGE_WIN_MILESTONE}")
+                    } else {
+                        TwinChip(
+                            text = if (rivalEquipped) {
+                                stringResource(R.string.btn_equipped)
+                            } else {
+                                stringResource(R.string.btn_equip)
+                            },
+                            containerColor = if (rivalEquipped) colors.orbA else colors.laneB,
+                            textColor = if (rivalEquipped) Color.White else colors.ink
+                        )
                     }
                 }
             }

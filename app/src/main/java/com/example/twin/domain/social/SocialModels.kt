@@ -1,0 +1,207 @@
+package com.example.twin.domain.social
+
+enum class LeaderboardMetric {
+    THIS_WEEK,
+    ALL_TIME
+}
+
+enum class SocialErrorReason {
+    NOT_SIGNED_IN,
+    PROFILE_REQUIRED,
+    INVALID_NICKNAME,
+    INVALID_SQUAD_NAME,
+    INVALID_CODE,
+    NOT_FOUND,
+    ALREADY_ADDED,
+    BLOCKED_USER,
+    SELF_ACTION,
+    CAP_REACHED,
+    SQUAD_FULL,
+    RATE_LIMITED,
+    EXPIRED,
+    NO_ATTEMPTS_LEFT,
+    PERMISSION_DENIED,
+    NETWORK_ERROR
+}
+
+class SocialException(
+    val reason: SocialErrorReason,
+    message: String
+) : Exception(message)
+
+data class SocialProfile(
+    val uid: String,
+    val name: String,
+    val avatarOrb: String,
+    val friendCode: String,
+    val best: Int = 0,
+    val weekId: String = WeekClock.weekId(),
+    val weekBest: Int = 0,
+    val lifetimeRuns: Int = 0,
+    val createdAtMs: Long = 0L,
+    val bestAtMs: Long = 0L,
+    val isLocalOnly: Boolean = false
+)
+
+sealed interface PendingInvite {
+    val code: String
+
+    data class Friend(override val code: String) : PendingInvite
+    data class Squad(override val code: String) : PendingInvite
+    data class Challenge(override val code: String) : PendingInvite
+}
+
+data class FriendLookupResult(
+    val uid: String,
+    val name: String,
+    val avatarOrb: String,
+    val friendCode: String,
+    val best: Int,
+    val weekBest: Int,
+    val weekId: String
+)
+
+data class FriendEntry(
+    val uid: String,
+    val name: String,
+    val avatarOrb: String,
+    val friendCode: String,
+    val score: Int,
+    val isMe: Boolean,
+    val deltaToMe: Int,
+    val bestAtMs: Long,
+    val updatedAtMs: Long = 0L
+)
+
+data class FriendsLeaderboardSnapshot(
+    val entries: List<FriendEntry>,
+    val updatedAtMs: Long,
+    val fromCache: Boolean,
+    val metric: LeaderboardMetric
+)
+
+enum class ReportReason {
+    OFFENSIVE_NAME,
+    CHEATING_SCORE,
+    SPAM
+}
+
+data class SquadSummary(
+    val squadId: String,
+    val name: String,
+    val code: String,
+    val ownerUid: String,
+    val memberCount: Int,
+    val myRank: Int?,
+    val myScore: Int,
+    val topPlayerName: String?,
+    val topPlayerScore: Int?,
+    val weekId: String,
+    val lastWeekWinnerName: String? = null,
+    val lastWeekWinnerScore: Int? = null,
+    val cachedAtMs: Long = 0L
+)
+
+data class SquadMemberRow(
+    val uid: String,
+    val name: String,
+    val avatarOrb: String,
+    val score: Int,
+    val weekId: String,
+    val bestAtMs: Long,
+    val rank: Int,
+    val isMe: Boolean
+)
+
+data class SquadDetail(
+    val squadId: String,
+    val name: String,
+    val code: String,
+    val ownerUid: String,
+    val memberCount: Int,
+    val weekId: String,
+    val metric: LeaderboardMetric,
+    val members: List<SquadMemberRow>,
+    val myRow: SquadMemberRow?,
+    val pointsToAbove: Int?,
+    val aboveRank: Int?,
+    val lastWeekWinnerName: String? = null,
+    val lastWeekWinnerScore: Int? = null,
+    val fromCache: Boolean = false,
+    val updatedAtMs: Long = 0L
+)
+
+enum class ChallengeStatus {
+    OPEN,
+    ACCEPTED,
+    DONE,
+    EXPIRED
+}
+
+data class ChallengeRecord(
+    val id: String,
+    val code: String,
+    val fromUid: String,
+    val fromName: String,
+    val fromOrb: String,
+    val targetScore: Int,
+    val toUid: String? = null,
+    val toName: String? = null,
+    val toOrb: String? = null,
+    val status: ChallengeStatus = ChallengeStatus.OPEN,
+    val createdAtMs: Long,
+    val expiresAtMs: Long,
+    val attemptsByUid: Map<String, List<Int>> = emptyMap()
+) {
+    fun attemptsFor(uid: String): List<Int> = attemptsByUid[uid].orEmpty()
+
+    fun attemptsRemainingFor(uid: String): Int =
+        (SocialConfig.CHALLENGE_MAX_ATTEMPTS - attemptsFor(uid).size).coerceAtLeast(0)
+
+    fun bestAttemptFor(uid: String): Int? = attemptsFor(uid).maxOrNull()
+
+    fun isParticipant(uid: String): Boolean = uid == fromUid || uid == toUid
+
+    fun isExpiredAt(nowMs: Long): Boolean = nowMs >= expiresAtMs || status == ChallengeStatus.EXPIRED
+
+    fun hasBeatenTarget(uid: String): Boolean {
+        if (uid == fromUid) return false
+        return (bestAttemptFor(uid) ?: -1) > targetScore
+    }
+}
+
+data class ActiveChallengeRun(
+    val challengeId: String,
+    val code: String,
+    val targetScore: Int,
+    val opponentName: String,
+    val opponentOrb: String,
+    val attemptsUsedBefore: Int
+)
+
+data class ChallengeAttemptOutcome(
+    val challengeId: String,
+    val code: String,
+    val targetScore: Int,
+    val opponentName: String,
+    val scoreAchieved: Int,
+    val bestAttemptScore: Int,
+    val won: Boolean,
+    val attemptsLeft: Int,
+    val expired: Boolean,
+    val rivalSlayerJustUnlocked: Boolean,
+    val totalChallengeWins: Int
+)
+
+data class RivalPromptInfo(
+    val rivalName: String,
+    val rivalScore: Int,
+    val pointsNeeded: Int,
+    val sourceLabel: String
+)
+
+data class PassedRivalInfo(
+    val passedName: String,
+    val placesGained: Int,
+    val squadName: String
+)

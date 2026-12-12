@@ -74,7 +74,7 @@ class CompactQualifierUiTest {
         pumpFrames(6, 16L)
 
         awaitTag("menu_play_button")
-        composeRule.onNodeWithTag("menu_play_button").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("menu_play_button").assertIsDisplayed().performClick()
         pumpFrames(6, 16L)
 
         awaitTag("ready_start_button")

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -58,6 +59,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,10 +69,17 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.twin.di.AppContainer
+import com.example.twin.domain.model.CosmeticCatalog
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
+import com.example.twin.domain.social.RivalPromptInfo
 import com.example.twin.platform.billing.AdFreeSource
 import com.example.twin.platform.games.GamesIds
+import com.example.twin.platform.games.MyRank
+import com.example.twin.ui.screens.menu.NextGoalStrip
+import com.example.twin.ui.screens.menu.RankHero
+import com.example.twin.ui.screens.menu.buildMenuModules
+import com.example.twin.ui.screens.menu.toStreakSnapshot
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.OrbPairBadge
 import com.example.twin.ui.theme.TwinButton
@@ -80,6 +89,7 @@ import com.example.twin.ui.theme.TwinChip
 import com.example.twin.ui.theme.TwinConfirmDialog
 import com.example.twin.ui.theme.TwinTokens
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import kotlin.math.sin
 
 @Composable
@@ -92,6 +102,7 @@ fun MenuScreen(
     onOpenSkins: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPremium: () -> Unit,
+    onOpenProfile: () -> Unit = {},
     onExitApp: () -> Unit
 ) {
     val colors = LocalTwinColors.current
@@ -103,7 +114,11 @@ fun MenuScreen(
     val rankUpdating by container.playGamesManager.rankUpdating.collectAsStateWithLifecycle()
     val rankOffline by container.playGamesManager.rankOffline.collectAsStateWithLifecycle()
     val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+    val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
+    val unlockedIds by container.twinRepository.observeUnlockedIds()
+        .collectAsStateWithLifecycle(initialValue = CosmeticCatalog.starterIds)
 
+    var rivalPrompt by remember { mutableStateOf<RivalPromptInfo?>(null) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var isStarted by remember { mutableStateOf(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { isStarted = true }
@@ -117,8 +132,63 @@ fun MenuScreen(
         container.playGamesManager.syncLocalBestAndLoadRank(activity, profile.bestScore)
     }
 
+    LaunchedEffect(socialProfile?.uid, profile.bestScore) {
+        rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
+    }
+
     BackHandler {
         showExitConfirm = true
+    }
+
+    val todayDate = remember { LocalDate.now() }
+    val todayEpochDay = todayDate.toEpochDay()
+    val dayOfYear = todayDate.dayOfYear
+    val cachedRank = remember(
+        settings.cachedWorldRank,
+        settings.cachedWorldRankScore,
+        settings.cachedWorldRankTotal
+    ) {
+        if (settings.cachedWorldRank > 0L) {
+            MyRank(
+                rank = settings.cachedWorldRank,
+                score = settings.cachedWorldRankScore,
+                totalPlayers = settings.cachedWorldRankTotal.takeIf { it > 0L }
+            )
+        } else {
+            null
+        }
+    }
+    val modules = remember(
+        profile,
+        unlockedIds,
+        myRank,
+        signedIn,
+        settings,
+        rankUpdating,
+        rankOffline,
+        rivalPrompt
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val liveRankAtMs = if (rankOffline && settings.cachedWorldRankUpdatedAtMs > 0L) {
+            settings.cachedWorldRankUpdatedAtMs
+        } else {
+            nowMs
+        }
+        buildMenuModules(
+            profile = profile,
+            unlockedIds = unlockedIds,
+            skins = CosmeticCatalog.orbs,
+            myRank = myRank,
+            signedIn = signedIn,
+            streak = settings.toStreakSnapshot(todayEpochDay),
+            now = nowMs,
+            rankAtMs = liveRankAtMs,
+            cachedRank = cachedRank,
+            cachedRankAtMs = settings.cachedWorldRankUpdatedAtMs,
+            rankUpdating = rankUpdating,
+            rival = rivalPrompt,
+            dayOfYear = dayOfYear
+        )
     }
 
     val phaseState = if (isStarted && !settings.reducedMotion) {
@@ -131,6 +201,13 @@ fun MenuScreen(
         )
     } else {
         null
+    }
+
+    val triggerSignIn: () -> Unit = {
+        scope.launch {
+            container.playGamesManager.signInInteractive(activity)
+            container.playGamesManager.syncLocalBestAndLoadRank(activity, profile.bestScore, forceRefresh = true)
+        }
     }
 
     Box(
@@ -175,7 +252,27 @@ fun MenuScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clickable {
+                            container.audioEngine.playUiTap()
+                            onOpenProfile()
+                        }
+                        .testTag("menu_profile_avatar"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    OrbAvatarCircle(
+                        orbId = socialProfile?.avatarOrb ?: profile.equippedOrbId,
+                        label = socialProfile?.name ?: "+",
+                        size = 36.dp,
+                        desc = socialProfile?.let {
+                            stringResource(R.string.profile_avatar_desc, it.name)
+                        } ?: stringResource(R.string.profile_avatar_desc_none)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TwinChip(
                         text = stringResource(R.string.coins_label, profile.coins),
@@ -193,34 +290,40 @@ fun MenuScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .heightIn(min = maxHeight)
-                        .padding(horizontal = TwinTokens.ScreenPadding, vertical = TwinTokens.ScreenPadding),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
+                val fontScale = LocalDensity.current.fontScale
+                val showPgsPrompt = !signedIn && !settings.playGamesAutoSignInDeclined && GamesIds.isConfigured()
+                val baseCenterHeight = if (showPgsPrompt) 388.dp else 302.dp
+                val scaledCenterHeight = baseCenterHeight * (1f + ((fontScale - 1f).coerceAtLeast(0f)) * 0.22f)
+                val estimatedTotalHeight = maxHeight + 64.dp
+                val gapAvailable = maxHeight - scaledCenterHeight
+
+                // Hide M2 first, then M1, never clip PLAY. Scroll only as last resort.
+                val showM2 = estimatedTotalHeight >= 590.dp && fontScale <= 1.31f && gapAvailable >= 190.dp
+                val showM1 = estimatedTotalHeight >= 520.dp && fontScale <= 1.35f && gapAvailable >= 110.dp
+                val needsScrollFallback = maxHeight < scaledCenterHeight + 16.dp
+
+                val centerBlock: @Composable () -> Unit = {
                     Column(
                         modifier = Modifier
                             .widthIn(max = TwinTokens.MaxContentWidth)
                             .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        TwinCard {
+                        TwinCard(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 OrbPairBadge(orbSize = 36.dp)
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
                                 Text(
                                     text = stringResource(R.string.tagline),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.muted
                                 )
-                                Spacer(Modifier.height(18.dp))
+                                Spacer(Modifier.height(14.dp))
                                 TwinButton(
                                     text = stringResource(R.string.menu_play),
                                     onClick = {
@@ -231,42 +334,8 @@ fun MenuScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     testTag = "menu_play_button"
                                 )
-                                val rank = myRank
-                                val isStaleMismatch = rank != null && profile.bestScore.toLong() > rank.score
-                                if (rankUpdating || (signedIn && isStaleMismatch && !rankOffline)) {
-                                    Spacer(Modifier.height(12.dp))
-                                    Box(modifier = Modifier.testTag("menu_rank_updating")) {
-                                        TwinChip(
-                                            text = stringResource(R.string.lb_rank_updating),
-                                            containerColor = colors.laneB
-                                        )
-                                    }
-                                } else if (rank != null) {
-                                    Spacer(Modifier.height(12.dp))
-                                    val total = rank.totalPlayers
-                                    val pct = if (total != null && total >= rank.rank) {
-                                        com.example.twin.platform.games.RankMath.topPercent(rank.rank, total)
-                                    } else null
-                                    TwinChip(
-                                        text = if (pct != null) {
-                                            stringResource(R.string.lb_world_rank_pct, rank.rank, pct)
-                                        } else {
-                                            stringResource(R.string.lb_world_rank, rank.rank)
-                                        },
-                                        containerColor = colors.laneB
-                                    )
-                                    if (rankOffline) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = stringResource(R.string.lb_rank_offline),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.muted,
-                                            modifier = Modifier.testTag("menu_rank_offline")
-                                        )
-                                    }
-                                }
                                 if (adFreeState.source != AdFreeSource.LIFETIME) {
-                                    Spacer(Modifier.height(6.dp))
+                                    Spacer(Modifier.height(4.dp))
                                     val chipLabel = if (adFreeState.source == AdFreeSource.MONTHLY) {
                                         stringResource(R.string.premium_upgrade_lifetime)
                                     } else {
@@ -293,7 +362,7 @@ fun MenuScreen(
                             }
                         }
 
-                        if (!signedIn && !settings.playGamesAutoSignInDeclined && GamesIds.isConfigured()) {
+                        if (showPgsPrompt) {
                             TwinCard(containerColor = colors.laneB) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -324,12 +393,7 @@ fun MenuScreen(
                                 Spacer(Modifier.height(6.dp))
                                 TwinButton(
                                     text = stringResource(R.string.lb_sign_in),
-                                    onClick = {
-                                        scope.launch {
-                                            container.playGamesManager.signInInteractive(activity)
-                                            container.playGamesManager.loadMyRank(activity, forceRefresh = true)
-                                        }
-                                    },
+                                    onClick = triggerSignIn,
                                     style = TwinButtonStyle.SECONDARY,
                                     testTag = "menu_pgs_signin_button"
                                 )
@@ -343,7 +407,7 @@ fun MenuScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             MenuActionTile(
-                                label = stringResource(R.string.menu_ranking),
+                                label = stringResource(R.string.menu_compete),
                                 icon = Icons.Default.Leaderboard,
                                 onClick = {
                                     container.audioEngine.playUiTap()
@@ -372,6 +436,73 @@ fun MenuScreen(
                                 testTag = "menu_settings_button",
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
+                        }
+                    }
+                }
+
+                if (needsScrollFallback) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = maxHeight)
+                            .padding(TwinTokens.ScreenPadding),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        centerBlock()
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = TwinTokens.ScreenPadding),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Region A: centered above PLAY card with equal weight to Region B
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(max = TwinTokens.MaxContentWidth)
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (showM1) {
+                                RankHero(
+                                    state = modules.rankHero,
+                                    reducedMotion = settings.reducedMotion,
+                                    onSignInClick = triggerSignIn,
+                                    onRivalClick = {
+                                        container.audioEngine.playUiTap()
+                                        onPlay()
+                                    }
+                                )
+                            }
+                        }
+
+                        // Region M: PLAY card + action tiles stay centered
+                        centerBlock()
+
+                        // Region B: centered below tiles with equal weight to Region A
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(max = TwinTokens.MaxContentWidth)
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (showM2 && modules.hasBottomModule) {
+                                NextGoalStrip(
+                                    state = modules,
+                                    reducedMotion = settings.reducedMotion,
+                                    onOpenSkins = {
+                                        container.audioEngine.playUiTap()
+                                        onOpenSkins()
+                                    }
+                                )
+                            }
                         }
                     }
                 }

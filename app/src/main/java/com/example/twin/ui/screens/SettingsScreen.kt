@@ -1,7 +1,13 @@
 package com.example.twin.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -34,9 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
+import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
@@ -269,6 +279,86 @@ fun SettingsScreen(
                 }
             }
 
+            val socialLocal by container.socialBackend.localState
+                .collectAsStateWithLifecycle(initialValue = SocialLocalState())
+            var osNotificationsAllowed by remember {
+                mutableStateOf(
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                )
+            }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                osNotificationsAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            }
+            val notifPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                osNotificationsAllowed = granted
+                scope.launch {
+                    container.socialStore.update { it.copy(notificationsEnabled = granted) }
+                    container.syncReminderSchedule(granted)
+                }
+            }
+
+            TwinCard(modifier = Modifier.testTag("settings_notifications_card")) {
+                Text(stringResource(R.string.settings_notifications).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                TwinToggleRow(
+                    title = stringResource(R.string.settings_notif_master),
+                    checked = socialLocal.notificationsEnabled,
+                    onCheckedChange = { enabled ->
+                        if (enabled && !osNotificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            scope.launch {
+                                container.socialStore.update { it.copy(notificationsEnabled = enabled) }
+                                container.syncReminderSchedule(enabled)
+                            }
+                        }
+                    },
+                    testTag = "settings_notif_master_toggle"
+                )
+                if (socialLocal.notificationsEnabled) {
+                    TwinToggleRow(
+                        title = stringResource(R.string.settings_notif_friends),
+                        checked = socialLocal.notifyFriendsSquads,
+                        onCheckedChange = { v -> scope.launch { container.socialStore.update { it.copy(notifyFriendsSquads = v) } } },
+                        testTag = "settings_notif_friends_toggle"
+                    )
+                    TwinToggleRow(
+                        title = stringResource(R.string.settings_notif_challenges),
+                        checked = socialLocal.notifyChallenges,
+                        onCheckedChange = { v -> scope.launch { container.socialStore.update { it.copy(notifyChallenges = v) } } },
+                        testTag = "settings_notif_challenges_toggle"
+                    )
+                    TwinToggleRow(
+                        title = stringResource(R.string.settings_notif_world),
+                        checked = socialLocal.notifyWorldRank,
+                        onCheckedChange = { v -> scope.launch { container.socialStore.update { it.copy(notifyWorldRank = v) } } },
+                        testTag = "settings_notif_world_toggle"
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_notif_quiet_hours),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
+                )
+                if (socialLocal.notificationsEnabled && !osNotificationsAllowed) {
+                    Spacer(Modifier.height(8.dp))
+                    TwinButton(
+                        text = stringResource(R.string.settings_notif_open_system),
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        style = TwinButtonStyle.GHOST,
+                        testTag = "settings_notif_system_button"
+                    )
+                }
+            }
+
             val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
             TwinCard(modifier = Modifier.testTag("settings_premium_card")) {
                 Text(stringResource(R.string.settings_premium).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
@@ -423,7 +513,7 @@ fun SettingsScreen(
             title = { Text(stringResource(R.string.settings_privacy_policy).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink) },
             text = {
                 Text(
-                    "Twin is for players aged 13 and over. Twin stores your scores, orb skins, and preferences locally on your device. No location, contacts, microphone, camera, or notification permissions are requested. World ranking uses Google Play Games Services when signed in. Google AdMob and UMP may use your Advertising ID subject to your consent choice. Google Play Billing handles ad-free purchases securely via your Google account.",
+                    "Twin is for players aged 13 and over. Your game scores, orb skins, and preferences are stored locally on your device. If you create an optional Player Profile, only your chosen nickname, orb avatar, random friend/squad/challenge codes, and scores are stored under an anonymous Firebase ID — no name, email, phone number, contacts, or location are ever collected. Optional local daily reminders (max 1/day, never 22:00–08:00) require notification permission only if you enable them. You can permanently delete your social profile anytime from Player Profile. World ranking uses Google Play Games Services when signed in; Google AdMob, UMP, Play Install Referrer, and Play Billing handle ads, invite links, and purchases per Google Play policies.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted
                 )

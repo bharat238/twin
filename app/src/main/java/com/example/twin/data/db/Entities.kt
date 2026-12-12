@@ -46,3 +46,10 @@ data class EntitlementEntity(
     val acknowledged: Boolean = false
 )
 
+@Entity(tableName = "challenge_stats")
+data class ChallengeStatsEntity(
+    @PrimaryKey val id: Int = 1,
+    val wins: Int = 0,
+    val updatedAtMs: Long = 0L
+)
+

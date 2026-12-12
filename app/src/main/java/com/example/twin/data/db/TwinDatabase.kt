@@ -20,9 +20,10 @@ import kotlinx.coroutines.CancellationException
         RunEntity::class,
         ProfileEntity::class,
         UnlockEntity::class,
-        EntitlementEntity::class
+        EntitlementEntity::class,
+        ChallengeStatsEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class TwinDatabase : RoomDatabase() {
@@ -30,6 +31,7 @@ abstract class TwinDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao
     abstract fun unlockDao(): UnlockDao
     abstract fun entitlementDao(): EntitlementDao
+    abstract fun challengeStatsDao(): ChallengeStatsDao
 
     companion object {
         private const val TAG = "TwinDatabase"
@@ -50,6 +52,18 @@ abstract class TwinDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `challenge_stats` (" +
+                        "`id` INTEGER NOT NULL, " +
+                        "`wins` INTEGER NOT NULL, " +
+                        "`updatedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
         fun create(
             context: Context,
             crashReporter: CrashReporter? = null,
@@ -60,7 +74,7 @@ abstract class TwinDatabase : RoomDatabase() {
             val appContext = context.applicationContext
             val builder = Room.databaseBuilder(appContext, TwinDatabase::class.java, dbName)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .openHelperFactory(RecoveringOpenHelperFactory(appContext, dbName, crashReporter))
 
             if (allowDebugDestructiveFallback) {

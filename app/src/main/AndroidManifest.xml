@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".TwinApplication"
@@ -39,7 +40,30 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="twin" android:host="join" />
+                <data android:scheme="twin" android:host="compete" />
+            </intent-filter>
         </activity>
+
+        <activity-alias
+            android:name=".AppLinkActivity"
+            android:targetActivity=".MainActivity"
+            android:enabled="${TWIN_APP_LINK_ENABLED}"
+            android:exported="true">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="${TWIN_LINK_HOST}"
+                    android:pathPrefix="/join" />
+            </intent-filter>
+        </activity-alias>
     </application>
 
 </manifest>

@@ -26,10 +26,12 @@ interface TwinRepository {
     fun observeUnlockedIds(): Flow<Set<String>>
     fun observeBestScore(): Flow<Int>
     fun observeRecentRuns(limit: Int = 50): Flow<List<Pair<Int, Long>>>
+    fun observeChallengeWins(): Flow<Int>
 
     suspend fun ensureInitialized()
     suspend fun applyRunSummary(summary: RunSummary): RunApplyResult
     suspend fun purchaseOrbSkin(orbId: String): Boolean
     suspend fun equipOrbSkin(orbId: String)
+    suspend fun syncChallengeWinMilestone(totalWins: Int): Boolean
     suspend fun resetLocalProgress()
 }

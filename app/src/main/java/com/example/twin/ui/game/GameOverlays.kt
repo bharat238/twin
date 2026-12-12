@@ -147,6 +147,19 @@ fun GameHud(
                     }
                 }
 
+                if (uiState.activeChallengeOpponentName != null && uiState.activeChallengeTargetScore != null) {
+                    Spacer(Modifier.height(6.dp))
+                    TwinChip(
+                        text = stringResource(
+                            R.string.challenge_hud_target,
+                            uiState.activeChallengeOpponentName,
+                            uiState.activeChallengeTargetScore
+                        ),
+                        containerColor = if (uiState.challengeBeatenThisRun) colors.laneA else colors.laneB,
+                        modifier = Modifier.testTag("hud_challenge_target")
+                    )
+                }
+
                 if (uiState.syncLevel > 0 && settings.hudStyle != HudStyle.MINIMAL) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -333,6 +346,9 @@ fun GameOverOverlay(
     onAgain: () -> Unit,
     onMenu: () -> Unit,
     onContinueAd: () -> Unit,
+    onChallengeFriend: (Int) -> Unit = {},
+    onRetryChallenge: (String) -> Unit = {},
+    onRematchChallenge: (String) -> Unit = {},
     onOpenPremium: () -> Unit = {},
     onDismissMilestoneUpsell: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -472,6 +488,60 @@ fun GameOverOverlay(
                 }
             }
 
+            val chOut = uiState.challengeOutcome
+            if (chOut != null) {
+                Spacer(Modifier.height(10.dp))
+                val chBanner = when {
+                    chOut.won -> stringResource(
+                        R.string.challenge_result_win,
+                        chOut.scoreAchieved,
+                        chOut.opponentName,
+                        chOut.targetScore
+                    )
+                    chOut.attemptsLeft > 0 -> stringResource(
+                        R.string.challenge_result_short,
+                        (chOut.targetScore - chOut.scoreAchieved + 1).coerceAtLeast(1),
+                        chOut.attemptsLeft
+                    )
+                    else -> stringResource(
+                        R.string.challenge_result_lost,
+                        chOut.scoreAchieved,
+                        chOut.opponentName,
+                        chOut.targetScore
+                    )
+                }
+                TwinChip(
+                    text = chBanner,
+                    containerColor = if (chOut.won) colors.laneA else colors.laneB,
+                    modifier = Modifier.testTag("gameover_challenge_result")
+                )
+                if (chOut.rivalSlayerJustUnlocked) {
+                    Spacer(Modifier.height(6.dp))
+                    TwinChip(
+                        text = stringResource(R.string.rival_slayer_unlocked),
+                        containerColor = colors.orbA,
+                        textColor = Color.White,
+                        modifier = Modifier.testTag("gameover_rival_slayer_unlocked")
+                    )
+                }
+            }
+
+            uiState.passedSquadRival?.let { rival ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(
+                        R.string.gameover_passed_squad_rival,
+                        rival.passedName,
+                        rival.placesGained,
+                        rival.squadName
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.orbB,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().testTag("gameover_passed_squad_rival")
+                )
+            }
+
             if (summary != null) {
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -513,10 +583,30 @@ fun GameOverOverlay(
 
             Spacer(Modifier.height(14.dp))
 
+            if (chOut != null && !chOut.won && chOut.attemptsLeft > 0) {
+                TwinButton(
+                    text = "Try Challenge Again (${chOut.attemptsLeft} left)",
+                    onClick = { onRetryChallenge(chOut.challengeId) },
+                    enabled = unlocked,
+                    testTag = "gameover_retry_challenge_button"
+                )
+                Spacer(Modifier.height(8.dp))
+            } else if (chOut != null && (chOut.won || chOut.attemptsLeft == 0)) {
+                TwinButton(
+                    text = stringResource(R.string.challenge_rematch),
+                    onClick = { onRematchChallenge(chOut.challengeId) },
+                    enabled = unlocked,
+                    style = TwinButtonStyle.SECONDARY,
+                    testTag = "gameover_rematch_button"
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+
             TwinButton(
                 text = stringResource(R.string.btn_again),
                 onClick = onAgain,
                 enabled = unlocked,
+                style = if (chOut != null && !chOut.won && chOut.attemptsLeft > 0) TwinButtonStyle.SECONDARY else TwinButtonStyle.PRIMARY,
                 testTag = "gameover_again_button"
             )
 
@@ -528,6 +618,17 @@ fun GameOverOverlay(
                     style = TwinButtonStyle.SECONDARY,
                     enabled = unlocked,
                     testTag = "gameover_continue_button"
+                )
+            }
+
+            if (uiState.score >= com.example.twin.domain.social.SocialConfig.CHALLENGE_MIN_SCORE && chOut == null) {
+                Spacer(Modifier.height(8.dp))
+                TwinButton(
+                    text = stringResource(R.string.challenge_btn_friend),
+                    onClick = { onChallengeFriend(uiState.score) },
+                    style = TwinButtonStyle.SECONDARY,
+                    enabled = unlocked,
+                    testTag = "gameover_challenge_friend_button"
                 )
             }
 

@@ -7,6 +7,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -75,7 +77,7 @@ class ResponsiveLayoutTest {
 
         val titleBounds = composeRule.onNodeWithText("TWIN").getUnclippedBoundsInRoot()
         val coinsBounds = composeRule.onNodeWithText("250 COINS").getUnclippedBoundsInRoot()
-        val bestBounds = composeRule.onNodeWithText("BEST 88").getUnclippedBoundsInRoot()
+        val bestBounds = composeRule.onAllNodesWithText("BEST 88").onFirst().getUnclippedBoundsInRoot()
 
         val titleMidY = (titleBounds.top + titleBounds.bottom) / 2f
         val coinsMidY = (coinsBounds.top + coinsBounds.bottom) / 2f

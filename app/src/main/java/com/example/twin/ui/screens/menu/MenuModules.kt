@@ -1,0 +1,694 @@
+package com.example.twin.ui.screens.menu
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.twin.domain.model.GameSettings
+import com.example.twin.domain.model.OrbSkin
+import com.example.twin.domain.model.PlayerProfile
+import com.example.twin.domain.social.RivalPromptInfo
+import com.example.twin.domain.usecase.StreakTracker
+import com.example.twin.platform.games.MyRank
+import com.example.twin.platform.games.RankMath
+import com.example.twin.ui.theme.LocalTwinColors
+import com.example.twin.ui.theme.TwinCard
+import com.example.twin.ui.theme.TwinChip
+import java.text.NumberFormat
+
+const val STALE_RANK_THRESHOLD_MS = 10L * 60L * 1000L
+const val FIRST_RANK_TARGET_SCORE = 10
+
+@Immutable
+data class StreakSnapshot(
+    val streakCount: Int = 0,
+    val bestStreak: Int = 0,
+    val lastPlayDayEpoch: Long = -1L,
+    val playedDaysMask: Int = 0,
+    val todayEpochDay: Long = 0L
+)
+
+fun GameSettings.toStreakSnapshot(todayEpochDay: Long): StreakSnapshot = StreakSnapshot(
+    streakCount = streakCount,
+    bestStreak = bestStreak,
+    lastPlayDayEpoch = lastPlayDayEpoch,
+    playedDaysMask = playedDaysMask,
+    todayEpochDay = todayEpochDay
+)
+
+@Immutable
+sealed interface RankHeroState {
+    val rival: RivalPromptInfo?
+
+    data class Ranked(
+        val rank: Long,
+        val bestScore: Int,
+        val topPercent: Int?,
+        val updatedAgoText: String?,
+        override val rival: RivalPromptInfo? = null
+    ) : RankHeroState
+
+    data class Record(
+        val bestScore: Int,
+        val showSignInHint: Boolean,
+        val rankUpdating: Boolean = false,
+        override val rival: RivalPromptInfo? = null
+    ) : RankHeroState
+
+    data class FirstRun(
+        val bestScore: Int = 0,
+        val targetScore: Int = FIRST_RANK_TARGET_SCORE,
+        override val rival: RivalPromptInfo? = null
+    ) : RankHeroState {
+        val progress: Float
+            get() = if (targetScore <= 0) 0f else (bestScore.toFloat() / targetScore.toFloat()).coerceIn(0f, 1f)
+    }
+}
+
+@Immutable
+sealed interface NextGoalState {
+    data class LockedOrb(
+        val skinName: String,
+        val coinsHeld: Int,
+        val price: Int,
+        val progress: Float,
+        val readyToUnlock: Boolean
+    ) : NextGoalState
+
+    data object AllUnlocked : NextGoalState
+}
+
+@Immutable
+data class StreakStripState(
+    val streakDays: Int,
+    val lastSevenDays: List<Boolean>,
+    val playedToday: Boolean
+) {
+    val playedDaysInWeek: Int get() = lastSevenDays.count { it }
+}
+
+@Immutable
+data class MenuModulesState(
+    val rankHero: RankHeroState,
+    val nextGoal: NextGoalState,
+    val streak: StreakStripState?,
+    val dailyTipIndex: Int?
+) {
+    val hasBottomModule: Boolean
+        get() = true
+}
+
+/**
+ * Pure decision builder for Menu gap-filler modules (M1 RankHero, M2 NextGoalStrip, M3 DailyTip).
+ * Never invents numbers; stale/missing fields degrade cleanly or hide.
+ */
+fun buildMenuModules(
+    profile: PlayerProfile,
+    unlockedIds: Set<String>,
+    skins: List<OrbSkin>,
+    myRank: MyRank?,
+    signedIn: Boolean,
+    streak: StreakSnapshot,
+    now: Long,
+    rankAtMs: Long = now,
+    cachedRank: MyRank? = null,
+    cachedRankAtMs: Long = 0L,
+    rankUpdating: Boolean = false,
+    rival: RivalPromptInfo? = null,
+    dayOfYear: Int = 1
+): MenuModulesState {
+    val (effectiveRank, effectiveRankAtMs) = when {
+        myRank != null -> myRank to rankAtMs
+        signedIn && cachedRank != null && cachedRank.rank > 0L -> cachedRank to cachedRankAtMs
+        else -> null to 0L
+    }
+
+    val rankHero: RankHeroState = when {
+        signedIn && effectiveRank != null && effectiveRank.rank > 0L -> {
+            val pct = RankMath.topPercent(effectiveRank.rank, effectiveRank.totalPlayers)
+            val ageMs = if (effectiveRankAtMs > 0L) (now - effectiveRankAtMs).coerceAtLeast(0L) else 0L
+            val staleText = if (effectiveRankAtMs > 0L && ageMs > STALE_RANK_THRESHOLD_MS) {
+                formatAgeShort(ageMs)
+            } else {
+                null
+            }
+            RankHeroState.Ranked(
+                rank = effectiveRank.rank,
+                bestScore = maxOf(profile.bestScore, effectiveRank.score.toInt()),
+                topPercent = pct,
+                updatedAgoText = staleText,
+                rival = rival
+            )
+        }
+        profile.bestScore > 0 -> {
+            RankHeroState.Record(
+                bestScore = profile.bestScore,
+                showSignInHint = !signedIn,
+                rankUpdating = rankUpdating,
+                rival = rival
+            )
+        }
+        else -> {
+            RankHeroState.FirstRun(
+                bestScore = 0,
+                targetScore = FIRST_RANK_TARGET_SCORE,
+                rival = rival
+            )
+        }
+    }
+
+    // Cheapest locked skin; ties resolved by catalog order (minByOrNull preserves first minimum).
+    val cheapestLocked = skins
+        .filter { it.id !in unlockedIds }
+        .minByOrNull { it.costCoins }
+
+    val nextGoal: NextGoalState = if (cheapestLocked == null) {
+        NextGoalState.AllUnlocked
+    } else {
+        val price = cheapestLocked.costCoins.coerceAtLeast(1)
+        val rawProgress = (profile.coins.toFloat() / price.toFloat()).coerceIn(0f, 1f)
+        NextGoalState.LockedOrb(
+            skinName = cheapestLocked.name,
+            coinsHeld = profile.coins.coerceAtLeast(0),
+            price = cheapestLocked.costCoins,
+            progress = rawProgress,
+            readyToUnlock = profile.coins >= cheapestLocked.costCoins
+        )
+    }
+
+    val activeStreak = if (profile.bestScore > 0) {
+        StreakTracker.activeStreakCount(
+            lastPlayDayEpoch = streak.lastPlayDayEpoch,
+            streakCount = streak.streakCount,
+            nowEpochDay = streak.todayEpochDay
+        )
+    } else {
+        0
+    }
+
+    val streakState = if (activeStreak > 0 && profile.bestScore > 0) {
+        val sevenDays = StreakTracker.lastSevenDaysPlayed(
+            lastPlayDayEpoch = streak.lastPlayDayEpoch,
+            playedDaysMask = streak.playedDaysMask,
+            nowEpochDay = streak.todayEpochDay
+        )
+        StreakStripState(
+            streakDays = activeStreak,
+            lastSevenDays = sevenDays,
+            playedToday = sevenDays.lastOrNull() == true
+        )
+    } else {
+        null
+    }
+
+    val dailyTipIdx = if (profile.bestScore == 0) {
+        ((dayOfYear % 6) + 6) % 6
+    } else {
+        null
+    }
+
+    return MenuModulesState(
+        rankHero = rankHero,
+        nextGoal = nextGoal,
+        streak = streakState,
+        dailyTipIndex = dailyTipIdx
+    )
+}
+
+internal fun formatAgeShort(ageMs: Long): String {
+    val totalMinutes = (ageMs / 60_000L).coerceAtLeast(1L)
+    val hours = totalMinutes / 60L
+    return if (hours >= 1L) "${hours}h ago" else "${totalMinutes}m ago"
+}
+
+@Composable
+fun RankHero(
+    state: RankHeroState,
+    reducedMotion: Boolean,
+    onSignInClick: () -> Unit,
+    onRivalClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalTwinColors.current
+    val intSpec = if (reducedMotion) snap<Int>() else tween<Int>(durationMillis = 400)
+    val floatSpec = if (reducedMotion) snap<Float>() else tween<Float>(durationMillis = 500)
+
+    val cardAccessibilityDesc = when (state) {
+        is RankHeroState.Ranked -> {
+            if (state.topPercent != null) {
+                "World rank ${state.rank}, top ${state.topPercent} percent"
+            } else {
+                "World rank ${state.rank}"
+            }
+        }
+        is RankHeroState.Record -> "Your record, best ${state.bestScore}"
+        is RankHeroState.FirstRun -> "First run, score ${state.targetScore} to enter the ranking"
+    }
+
+    TwinCard(
+        containerColor = colors.card.copy(alpha = 0.55f),
+        shadowOffset = 3.dp,
+        borderWidth = 2.dp,
+        borderColor = colors.ink.copy(alpha = 0.5f),
+        shadowColor = colors.ink.copy(alpha = 0.22f),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = cardAccessibilityDesc }
+            .testTag("menu_rank_hero")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            when (state) {
+                is RankHeroState.Ranked -> {
+                    val animRank by animateIntAsState(
+                        targetValue = state.rank.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                        animationSpec = intSpec,
+                        label = "hero_rank"
+                    )
+                    val animBest by animateIntAsState(
+                        targetValue = state.bestScore,
+                        animationSpec = intSpec,
+                        label = "hero_best"
+                    )
+                    Text(
+                        text = stringResource(R.string.menu_rank_caption).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "#${NumberFormat.getIntegerInstance().format(animRank)}",
+                        style = MaterialTheme.typography.displayLarge.copy(lineHeight = 46.sp),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val subBase = if (state.topPercent != null) {
+                        stringResource(R.string.menu_rank_top_pct_best, state.topPercent, animBest)
+                    } else {
+                        stringResource(R.string.best_label, animBest)
+                    }
+                    val subFull = if (state.updatedAgoText != null) {
+                        "$subBase · ${stringResource(R.string.menu_rank_updated_ago, state.updatedAgoText)}"
+                    } else {
+                        subBase
+                    }
+                    Text(
+                        text = subFull,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                is RankHeroState.Record -> {
+                    val animBest by animateIntAsState(
+                        targetValue = state.bestScore,
+                        animationSpec = intSpec,
+                        label = "hero_record_best"
+                    )
+                    Text(
+                        text = stringResource(R.string.menu_rank_record_caption).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = stringResource(R.string.best_label, animBest).uppercase(),
+                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 38.sp, lineHeight = 42.sp),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (state.showSignInHint) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onSignInClick)
+                                .padding(horizontal = 8.dp)
+                                .testTag("menu_rank_signin"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.menu_rank_signin_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else if (state.rankUpdating) {
+                        Text(
+                            text = stringResource(R.string.lb_rank_updating),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("menu_rank_updating")
+                        )
+                    }
+                }
+
+                is RankHeroState.FirstRun -> {
+                    val animProgress by animateFloatAsState(
+                        targetValue = state.progress,
+                        animationSpec = floatSpec,
+                        label = "hero_first_progress"
+                    )
+                    Text(
+                        text = stringResource(R.string.menu_rank_first_caption).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = stringResource(R.string.menu_rank_first_line),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(0.78f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SlimGoalProgressBar(
+                            progress = animProgress,
+                            rawProgress = state.progress,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${state.bestScore}/${state.targetScore}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted
+                        )
+                    }
+                }
+            }
+
+            state.rival?.let { rival ->
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRivalClick)
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("menu_rival_prompt"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.menu_rival_prompt,
+                            rival.rivalName.uppercase(),
+                            rival.rivalScore,
+                            rival.pointsNeeded
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NextGoalStrip(
+    state: MenuModulesState,
+    reducedMotion: Boolean,
+    onOpenSkins: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalTwinColors.current
+    val intSpec = if (reducedMotion) snap<Int>() else tween<Int>(durationMillis = 400)
+    val floatSpec = if (reducedMotion) snap<Float>() else tween<Float>(durationMillis = 500)
+
+    val goal = state.nextGoal
+    val isReady = goal is NextGoalState.LockedOrb && goal.readyToUnlock
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.card.copy(alpha = 0.45f))
+            .border(1.5.dp, colors.ink.copy(alpha = 0.28f), shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .then(
+                    if (isReady) {
+                        Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable(onClick = onOpenSkins)
+                    } else {
+                        Modifier
+                    }
+                )
+                .testTag("menu_goal_strip"),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+        ) {
+            when (goal) {
+                is NextGoalState.LockedOrb -> {
+                    val animCoins by animateIntAsState(
+                        targetValue = goal.coinsHeld,
+                        animationSpec = intSpec,
+                        label = "goal_coins"
+                    )
+                    val animProgress by animateFloatAsState(
+                        targetValue = goal.progress,
+                        animationSpec = floatSpec,
+                        label = "goal_progress"
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.menu_goal_next, goal.skinName).uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.ink.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (goal.readyToUnlock) {
+                                stringResource(R.string.menu_goal_ready).uppercase()
+                            } else {
+                                "${NumberFormat.getIntegerInstance().format(animCoins)} / ${NumberFormat.getIntegerInstance().format(goal.price)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (goal.readyToUnlock) colors.orbA else colors.muted,
+                            maxLines = 1
+                        )
+                    }
+                    SlimGoalProgressBar(
+                        progress = animProgress,
+                        rawProgress = goal.progress
+                    )
+                }
+
+                NextGoalState.AllUnlocked -> {
+                    Text(
+                        text = stringResource(R.string.menu_goal_all_unlocked).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 1,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        val streak = state.streak
+        val tipIndex = state.dailyTipIndex
+        if (streak != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TwinChip(
+                        text = pluralStringResource(
+                            R.plurals.menu_streak_day,
+                            streak.streakDays,
+                            streak.streakDays
+                        ),
+                        containerColor = colors.card.copy(alpha = 0.85f),
+                        modifier = Modifier.testTag("menu_streak_chip")
+                    )
+                    StreakDotsRow(
+                        lastSevenDays = streak.lastSevenDays,
+                        playedCount = streak.playedDaysInWeek
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.menu_streak_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else if (tipIndex != null) {
+            val tipRes = when (tipIndex) {
+                0 -> R.string.menu_tip_1
+                1 -> R.string.menu_tip_2
+                2 -> R.string.menu_tip_3
+                3 -> R.string.menu_tip_4
+                4 -> R.string.menu_tip_5
+                else -> R.string.menu_tip_6
+            }
+            Text(
+                text = stringResource(tipRes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("menu_daily_tip"),
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun SlimGoalProgressBar(
+    progress: Float,
+    rawProgress: Float,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalTwinColors.current
+    val shape = RoundedCornerShape(8.dp)
+    val clamped = rawProgress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(8.dp)
+            .clip(shape)
+            .background(colors.ink.copy(alpha = 0.12f))
+            .progressSemantics(clamped)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                .height(8.dp)
+                .clip(shape)
+                .background(colors.orbA)
+        )
+    }
+}
+
+@Composable
+private fun StreakDotsRow(
+    lastSevenDays: List<Boolean>,
+    playedCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalTwinColors.current
+    val desc = stringResource(R.string.menu_streak_dots_desc, playedCount)
+    Canvas(
+        modifier = modifier
+            .width(62.dp)
+            .height(12.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = desc
+            }
+    ) {
+        val count = 7
+        val radius = 3.2.dp.toPx()
+        val step = if (count > 1) (size.width - radius * 2f) / (count - 1) else 0f
+        val cy = size.height / 2f
+        for (i in 0 until count) {
+            val played = lastSevenDays.getOrNull(i) == true
+            val isToday = i == count - 1
+            val cx = radius + i * step
+            if (played) {
+                drawCircle(
+                    color = if (isToday) colors.ink else colors.ink.copy(alpha = 0.72f),
+                    radius = radius,
+                    center = Offset(cx, cy)
+                )
+            } else {
+                drawCircle(
+                    color = if (isToday) colors.ink.copy(alpha = 0.85f) else colors.muted.copy(alpha = 0.35f),
+                    radius = radius - 0.8.dp.toPx(),
+                    center = Offset(cx, cy),
+                    style = Stroke(width = if (isToday) 1.6.dp.toPx() else 1.dp.toPx())
+                )
+            }
+            if (isToday && played) {
+                drawCircle(
+                    color = colors.ink,
+                    radius = radius + 1.5.dp.toPx(),
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+        }
+    }
+}

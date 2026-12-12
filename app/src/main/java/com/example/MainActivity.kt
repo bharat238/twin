@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,8 +8,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.twin.domain.model.GameSettings
+import com.example.twin.platform.notifications.TwinNotificationHelper
 import com.example.twin.ui.nav.TwinNavHost
 import com.example.twin.ui.theme.TwinTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -16,6 +19,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val app = application as TwinApplication
+        handleIncomingIntent(app, intent)
 
         setContent {
             val settings by app.container.settingsRepository.settings
@@ -25,6 +29,36 @@ class MainActivity : ComponentActivity() {
                     container = app.container,
                     onExitApp = { finish() }
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val app = application as TwinApplication
+        handleIncomingIntent(app, intent)
+    }
+
+    private fun handleIncomingIntent(app: TwinApplication, intent: Intent?) {
+        if (intent == null) return
+        val fromNotification = intent.getBooleanExtra(TwinNotificationHelper.EXTRA_FROM_NOTIFICATION, false)
+        val data = intent.data
+        app.container.appScope.launch {
+            if (fromNotification) {
+                app.container.recordOpenedFromNotification()
+            }
+            if (data != null) {
+                val scheme = data.scheme?.lowercase()
+                val host = data.host?.lowercase()
+                if (scheme == "twin" && host == "compete") {
+                    val tab = data.getQueryParameter("tab")
+                    if (!tab.isNullOrBlank()) {
+                        app.container.setPendingCompeteTab(tab)
+                    }
+                } else {
+                    app.container.socialBackend.queuePendingInvite(data.toString())
+                }
             }
         }
     }

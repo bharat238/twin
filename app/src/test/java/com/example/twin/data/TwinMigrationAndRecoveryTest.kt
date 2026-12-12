@@ -6,6 +6,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.twin.data.db.ChallengeStatsEntity
 import com.example.twin.data.db.EntitlementEntity
 import com.example.twin.data.db.TwinDatabase
 import com.example.twin.platform.analytics.CrashReporter
@@ -67,15 +68,54 @@ class TwinMigrationAndRecoveryTest {
         helper.close()
     }
 
+    private fun seedV3Database(ctx: Context, dbName: String) {
+        TwinDatabase.deleteDatabaseFiles(ctx, dbName)
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(ctx)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(3) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `runs` (`id` TEXT NOT NULL, `seed` INTEGER NOT NULL, `score` INTEGER NOT NULL, `passes` INTEGER NOT NULL, `nearMisses` INTEGER NOT NULL, `perfects` INTEGER NOT NULL, `maxSync` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, `continued` INTEGER NOT NULL, `timestampUtc` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `profile` (`id` INTEGER NOT NULL, `coins` INTEGER NOT NULL, `bestScore` INTEGER NOT NULL, `lifetimePasses` INTEGER NOT NULL, `lifetimeRuns` INTEGER NOT NULL, `lifetimeNearMisses` INTEGER NOT NULL, `lifetimePerfects` INTEGER NOT NULL, `playTimeMs` INTEGER NOT NULL, `equippedOrbId` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `unlocks` (`cosmeticId` TEXT NOT NULL, `unlockedAt` INTEGER NOT NULL, PRIMARY KEY(`cosmeticId`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `entitlements` (`productId` TEXT NOT NULL, `state` TEXT NOT NULL, `purchaseTimeMs` INTEGER NOT NULL, `lastSeenMs` INTEGER NOT NULL, `purchaseTokenHash` TEXT NOT NULL, `acknowledged` INTEGER NOT NULL, PRIMARY KEY(`productId`))"
+                        )
+
+                        db.execSQL(
+                            "INSERT INTO `profile` VALUES(1, 500, 95, 200, 15, 11, 25, 210000, 'orb_ember')"
+                        )
+                        db.execSQL(
+                            "INSERT INTO `runs` VALUES('run-v3', 99, 95, 95, 2, 10, 7, 72000, 0, 1796500000000)"
+                        )
+                        db.execSQL("INSERT INTO `unlocks` VALUES('orb_classic', 1000)")
+                        db.execSQL("INSERT INTO `unlocks` VALUES('orb_ember', 2500)")
+                        db.execSQL("INSERT INTO `entitlements` VALUES('ad_free_lifetime', 'PURCHASED', 1000, 2000, 'hash', 1)")
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.writableDatabase.close()
+        helper.close()
+    }
+
     @Test
-    fun `migration 2 to 3 preserves profile runs unlocks and adds entitlements`() = runTest {
+    fun `migration 2 to 4 preserves profile runs unlocks and adds entitlements`() = runTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "test_migration_2_3.db"
+        val dbName = "test_migration_2_4.db"
         dbNames.add(dbName)
         seedV2Database(ctx, dbName)
 
         val migrated = Room.databaseBuilder(ctx, TwinDatabase::class.java, dbName)
-            .addMigrations(TwinDatabase.MIGRATION_2_3)
+            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 
@@ -106,13 +146,39 @@ class TwinMigrationAndRecoveryTest {
     }
 
     @Test
+    fun `migration 3 to 4 preserves data and adds challenge stats table`() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "test_migration_3_4.db"
+        dbNames.add(dbName)
+        seedV3Database(ctx, dbName)
+
+        val migrated = Room.databaseBuilder(ctx, TwinDatabase::class.java, dbName)
+            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val profile = migrated.profileDao().get()!!
+            assertEquals(500, profile.coins)
+            assertEquals(95, profile.bestScore)
+            assertTrue(migrated.runDao().existsById("run-v3"))
+            assertEquals(setOf("orb_classic", "orb_ember"), migrated.unlockDao().getIds().toSet())
+            assertEquals(1, migrated.entitlementDao().getAll().size)
+
+            migrated.challengeStatsDao().upsert(ChallengeStatsEntity(id = 1, wins = 5, updatedAtMs = 9999L))
+            assertEquals(5, migrated.challengeStatsDao().get()?.wins)
+        } finally {
+            migrated.close()
+        }
+    }
+
+    @Test
     fun `release open recovers cleanly from schema mismatch without crashing`() = runTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "test_recovery_mismatch.db"
         dbNames.add(dbName)
         TwinDatabase.deleteDatabaseFiles(ctx, dbName)
 
-        // Seed an incompatible schema version 99 with wrong tables
         val corruptHelper = FrameworkSQLiteOpenHelperFactory().create(
             SupportSQLiteOpenHelper.Configuration.builder(ctx)
                 .name(dbName)

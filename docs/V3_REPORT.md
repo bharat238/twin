@@ -1,5 +1,6 @@
-# Twin v3 Play Store Readiness Report
+# Twin v3 Play Store Readiness Report (Historical)
 
+> **Historical Note:** This report documents Twin v3 (`R1–R8`). References below to `Banner` / `AdaptiveBanner` / `TWIN_AD_BANNER_ID` are historical only; all banner ads were removed in Twin v4 (Twin uses interstitial and rewarded ads only).
 > Workspace notice: This AI Studio environment does not include a `.git` repository (`NO_GIT_REPO`), so no git commits were created.
 
 ---
@@ -63,8 +64,9 @@
   - Zero `robolectric` or `FINGERPRINT` runtime checks inside `app/src/main`.
 
 ### Requires Physical Android Phone + Play Console Internal Testing
-- Live AdMob ad rendering & fill (`Banner`, `Interstitial`, `Rewarded`), plus EEA/UK UMP GDPR consent & Privacy Options forms.
+- Live AdMob ad rendering & fill (`Interstitial`, `Rewarded` — no banners), plus EEA/UK UMP GDPR consent & Privacy Options forms.
 - Live Google Play Games Services v2 OAuth sign-in, interactive prompt, and global `World Ranking` leaderboard read/write.
+- **B6 Real-Device Check (`LeaderboardVariant.numScores`):** `Top X%` depends on `LeaderboardVariant.numScores` returned by `loadLeaderboardMetadata` (documented by Google as potentially returning `NUM_SCORES_UNKNOWN`). Code safely hides `"Top X%"` when unknown; verify with **2 real tester accounts** once the Play Console leaderboard is live and record the observed `numScores` behavior here.
 - Live Google Play Billing checkout (`ad_free_monthly`, `ad_free_lifetime`), pending purchase flow, restore, cancellation, and refund revocation via License Testing.
 
 ---

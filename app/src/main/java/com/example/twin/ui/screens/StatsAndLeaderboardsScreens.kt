@@ -65,11 +65,11 @@ import com.example.twin.ui.theme.TwinTokens
 import com.example.twin.ui.theme.TwinTopBar
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LeaderboardsScreen(
+fun WorldLeaderboardBody(
     container: AppContainer,
-    onBack: () -> Unit
+    refreshNonce: Int,
+    onRefreshRequested: () -> Unit
 ) {
     val colors = LocalTwinColors.current
     val context = LocalContext.current
@@ -90,7 +90,6 @@ fun LeaderboardsScreen(
     var isLoading by remember { mutableStateOf(false) }
     var worldRows by remember { mutableStateOf<List<RankRow>>(emptyList()) }
     var spanRank by remember { mutableStateOf<MyRank?>(null) }
-    var refreshNonce by remember { mutableStateOf(0) }
 
     val localBest = profile?.bestScore ?: 0
 
@@ -122,8 +121,267 @@ fun LeaderboardsScreen(
         LeaderboardSpan.DAILY -> stringResource(R.string.lb_tab_daily)
     }
 
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TwinSegmentedControl(
+            options = listOf(
+                LeaderboardSpan.ALL_TIME to stringResource(R.string.lb_tab_all_time),
+                LeaderboardSpan.WEEKLY to stringResource(R.string.lb_tab_weekly),
+                LeaderboardSpan.DAILY to stringResource(R.string.lb_tab_daily)
+            ),
+            selected = selectedSpan,
+            onSelect = { selectedSpan = it }
+        )
+
+        TwinSegmentedControl(
+            options = listOf(
+                LeaderboardView.TOP_25 to stringResource(R.string.lb_view_top),
+                LeaderboardView.AROUND_ME to stringResource(R.string.lb_view_around)
+            ),
+            selected = selectedView,
+            onSelect = { selectedView = it }
+        )
+
+        if (!signedIn) {
+            TwinCard(containerColor = colors.laneB) {
+                Text(
+                    text = stringResource(R.string.lb_signed_out),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(8.dp))
+                TwinButton(
+                    text = stringResource(R.string.lb_sign_in),
+                    onClick = {
+                        scope.launch {
+                            val ok = container.playGamesManager.signInInteractive(activity)
+                            if (ok) onRefreshRequested()
+                        }
+                    },
+                    style = TwinButtonStyle.SECONDARY,
+                    testTag = "lb_signin_button"
+                )
+            }
+        } else if (!GamesIds.isConfigured()) {
+            TwinCard(containerColor = colors.laneB) {
+                Text(
+                    text = stringResource(R.string.lb_not_configured),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.ink
+                )
+            }
+        }
+
+        if (signedIn && GamesIds.isConfigured()) {
+            val currentRank = spanRank
+            val isStaleMismatch = selectedSpan == LeaderboardSpan.ALL_TIME &&
+                currentRank != null &&
+                localBest.toLong() > currentRank.score
+            if (rankUpdating || (isStaleMismatch && !rankOffline)) {
+                TwinCard(containerColor = colors.laneA) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag("lb_rank_updating"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.lb_rank_updating),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink
+                        )
+                    }
+                }
+            } else if (currentRank != null) {
+                val total = currentRank.totalPlayers
+                val topPct = if (total != null && total >= currentRank.rank) {
+                    RankMath.topPercent(currentRank.rank, total)
+                } else null
+                TwinCard(containerColor = colors.laneA) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TwinChip(
+                                text = stringResource(R.string.lb_span_rank, currentRank.rank, spanLabel),
+                                containerColor = colors.card
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.lb_you).uppercase(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.ink
+                                )
+                                if (total != null && topPct != null) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.lb_of_total_top_pct,
+                                            java.text.NumberFormat.getIntegerInstance().format(total),
+                                            topPct
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.muted,
+                                        modifier = Modifier.testTag("lb_rank_percent")
+                                    )
+                                }
+                                if (rankOffline) {
+                                    Text(
+                                        text = stringResource(R.string.lb_rank_offline),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.muted,
+                                        modifier = Modifier.testTag("lb_rank_offline")
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = currentRank.score.toString(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.ink
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isLoading && worldRows.isEmpty()) {
+            TwinCard {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(32.dp))
+                }
+            }
+        } else if (signedIn && GamesIds.isConfigured() && boardLoadFailed && worldRows.isEmpty()) {
+            TwinCard(containerColor = colors.laneB) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.lb_load_error),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.ink
+                    )
+                    TwinButton(
+                        text = stringResource(R.string.lb_retry),
+                        onClick = onRefreshRequested,
+                        style = TwinButtonStyle.SECONDARY,
+                        testTag = "lb_retry_button"
+                    )
+                }
+            }
+        } else if (signedIn && GamesIds.isConfigured() && worldRows.isNotEmpty()) {
+            TwinCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    worldRows.forEach { row ->
+                        val rowBg = if (row.isMe) colors.laneA else colors.bg
+                        val initials = remember(row.name) { playerInitials(row.name) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rowBg)
+                                .border(if (row.isMe) 2.dp else 1.5.dp, if (row.isMe) colors.ink else colors.ink.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TwinChip(
+                                    text = "#${row.rank}",
+                                    containerColor = if (row.rank <= 3L) colors.laneB else colors.card
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (row.isMe) colors.orbA else colors.laneB)
+                                        .border(1.5.dp, colors.ink, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = initials,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (row.isMe) colors.card else colors.ink,
+                                        maxLines = 1
+                                    )
+                                }
+                                Text(
+                                    text = if (row.isMe) "${row.name} (${stringResource(R.string.lb_you)})" else row.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = row.score.toString(),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = colors.ink
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        TwinCard {
+            Text(
+                text = stringResource(R.string.lb_local_best).uppercase(),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink
+            )
+            Spacer(Modifier.height(8.dp))
+            if (recentRuns.isEmpty()) {
+                Text(
+                    text = "No runs recorded yet. Play a run to set your first score!",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.muted
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    recentRuns.forEachIndexed { idx, (score, _) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TwinChip(text = "#${idx + 1}", containerColor = if (idx == 0) colors.laneA else colors.bg)
+                            Text(
+                                text = score.toString(),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = colors.ink
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LeaderboardsScreen(
+    container: AppContainer,
+    onBack: () -> Unit
+) {
+    val colors = LocalTwinColors.current
+    var refreshNonce by remember { mutableStateOf(0) }
+
     PullToRefreshBox(
-        isRefreshing = isLoading && refreshNonce > 0,
+        isRefreshing = false,
         onRefresh = { refreshNonce++ },
         modifier = Modifier
             .fillMaxSize()
@@ -159,254 +417,11 @@ fun LeaderboardsScreen(
                         )
                     }
                 }
-
-                TwinSegmentedControl(
-                    options = listOf(
-                        LeaderboardSpan.ALL_TIME to stringResource(R.string.lb_tab_all_time),
-                        LeaderboardSpan.WEEKLY to stringResource(R.string.lb_tab_weekly),
-                        LeaderboardSpan.DAILY to stringResource(R.string.lb_tab_daily)
-                    ),
-                    selected = selectedSpan,
-                    onSelect = { selectedSpan = it }
+                WorldLeaderboardBody(
+                    container = container,
+                    refreshNonce = refreshNonce,
+                    onRefreshRequested = { refreshNonce++ }
                 )
-
-                TwinSegmentedControl(
-                    options = listOf(
-                        LeaderboardView.TOP_25 to stringResource(R.string.lb_view_top),
-                        LeaderboardView.AROUND_ME to stringResource(R.string.lb_view_around)
-                    ),
-                    selected = selectedView,
-                    onSelect = { selectedView = it }
-                )
-
-                if (!signedIn) {
-                    TwinCard(containerColor = colors.laneB) {
-                        Text(
-                            text = stringResource(R.string.lb_signed_out),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.ink
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        TwinButton(
-                            text = stringResource(R.string.lb_sign_in),
-                            onClick = {
-                                scope.launch {
-                                    val ok = container.playGamesManager.signInInteractive(activity)
-                                    if (ok) refreshNonce++
-                                }
-                            },
-                            style = TwinButtonStyle.SECONDARY,
-                            testTag = "lb_signin_button"
-                        )
-                    }
-                } else if (!GamesIds.isConfigured()) {
-                    TwinCard(containerColor = colors.laneB) {
-                        Text(
-                            text = stringResource(R.string.lb_not_configured),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.ink
-                        )
-                    }
-                }
-
-                if (signedIn && GamesIds.isConfigured()) {
-                    val currentRank = spanRank
-                    val isStaleMismatch = selectedSpan == LeaderboardSpan.ALL_TIME &&
-                        currentRank != null &&
-                        localBest.toLong() > currentRank.score
-                    if (rankUpdating || (isStaleMismatch && !rankOffline)) {
-                        TwinCard(containerColor = colors.laneA) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().testTag("lb_rank_updating"),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                Text(
-                                    text = stringResource(R.string.lb_rank_updating),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.ink
-                                )
-                            }
-                        }
-                    } else if (currentRank != null) {
-                        val total = currentRank.totalPlayers
-                        val topPct = if (total != null && total >= currentRank.rank) {
-                            RankMath.topPercent(currentRank.rank, total)
-                        } else null
-                        TwinCard(containerColor = colors.laneA) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TwinChip(
-                                        text = stringResource(R.string.lb_span_rank, currentRank.rank, spanLabel),
-                                        containerColor = colors.card
-                                    )
-                                    Column {
-                                        Text(
-                                            text = stringResource(R.string.lb_you).uppercase(),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = colors.ink
-                                        )
-                                        if (total != null && topPct != null) {
-                                            Text(
-                                                text = stringResource(
-                                                    R.string.lb_of_total_top_pct,
-                                                    java.text.NumberFormat.getIntegerInstance().format(total),
-                                                    topPct
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.muted,
-                                                modifier = Modifier.testTag("lb_rank_percent")
-                                            )
-                                        }
-                                        if (rankOffline) {
-                                            Text(
-                                                text = stringResource(R.string.lb_rank_offline),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.muted,
-                                                modifier = Modifier.testTag("lb_rank_offline")
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = currentRank.score.toString(),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = colors.ink
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (isLoading && worldRows.isEmpty()) {
-                    TwinCard {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(32.dp))
-                        }
-                    }
-                } else if (signedIn && GamesIds.isConfigured() && boardLoadFailed && worldRows.isEmpty()) {
-                    TwinCard(containerColor = colors.laneB) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.lb_load_error),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.ink
-                            )
-                            TwinButton(
-                                text = stringResource(R.string.lb_retry),
-                                onClick = { refreshNonce++ },
-                                style = TwinButtonStyle.SECONDARY,
-                                testTag = "lb_retry_button"
-                            )
-                        }
-                    }
-                } else if (signedIn && GamesIds.isConfigured() && worldRows.isNotEmpty()) {
-                    TwinCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            worldRows.forEach { row ->
-                                val rowBg = if (row.isMe) colors.laneA else colors.bg
-                                val initials = remember(row.name) { playerInitials(row.name) }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(rowBg)
-                                        .border(if (row.isMe) 2.dp else 1.5.dp, if (row.isMe) colors.ink else colors.ink.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        TwinChip(
-                                            text = "#${row.rank}",
-                                            containerColor = if (row.rank <= 3L) colors.laneB else colors.card
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(if (row.isMe) colors.orbA else colors.laneB)
-                                                .border(1.5.dp, colors.ink, CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = initials,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = if (row.isMe) colors.card else colors.ink,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        Text(
-                                            text = if (row.isMe) "${row.name} (${stringResource(R.string.lb_you)})" else row.name,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Text(
-                                        text = row.score.toString(),
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = colors.ink
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Local top runs always available offline or as personal fallback
-                TwinCard {
-                    Text(
-                        text = stringResource(R.string.lb_local_best).uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.ink
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (recentRuns.isEmpty()) {
-                        Text(
-                            text = "No runs recorded yet. Play a run to set your first score!",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.muted
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            recentRuns.forEachIndexed { idx, (score, _) ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TwinChip(text = "#${idx + 1}", containerColor = if (idx == 0) colors.laneA else colors.bg)
-                                    Text(
-                                        text = score.toString(),
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = colors.ink
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }

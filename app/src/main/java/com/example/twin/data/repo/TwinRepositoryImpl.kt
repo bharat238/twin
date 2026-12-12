@@ -16,8 +16,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
+import com.example.twin.data.db.ChallengeStatsEntity
+import com.example.twin.domain.repo.SettingsRepository
+import com.example.twin.domain.social.SocialConfig
+import com.example.twin.domain.usecase.StreakTracker
+import java.time.Instant
+import java.time.ZoneId
+import kotlin.math.max
+
 class TwinRepositoryImpl(
-    private val db: TwinDatabase
+    private val db: TwinDatabase,
+    private val settingsRepository: SettingsRepository? = null,
+    private val zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() }
 ) : TwinRepository {
 
     override fun observeProfile(): Flow<PlayerProfile> =
@@ -34,10 +44,16 @@ class TwinRepositoryImpl(
             rows.map { it.score to it.timestampUtc }
         }
 
+    override fun observeChallengeWins(): Flow<Int> =
+        db.challengeStatsDao().observeWins().map { it ?: 0 }
+
     override suspend fun ensureInitialized() = withContext(Dispatchers.IO) {
         db.withTransaction {
             if (db.profileDao().get() == null) {
                 db.profileDao().upsert(ProfileEntity())
+            }
+            if (db.challengeStatsDao().get() == null) {
+                db.challengeStatsDao().upsert(ChallengeStatsEntity())
             }
             val now = System.currentTimeMillis()
             val starterUnlocks = CosmeticCatalog.starterIds.map { UnlockEntity(it, now) }
@@ -46,7 +62,8 @@ class TwinRepositoryImpl(
     }
 
     override suspend fun applyRunSummary(summary: RunSummary): RunApplyResult = withContext(Dispatchers.IO) {
-        db.withTransaction {
+        var recordedNewRun = false
+        val applyResult = db.withTransaction {
             val profileRow = db.profileDao().get() ?: ProfileEntity()
             if (db.runDao().existsById(summary.runId)) {
                 return@withTransaction RunApplyResult(
@@ -55,6 +72,7 @@ class TwinRepositoryImpl(
                     previousBest = profileRow.bestScore
                 )
             }
+            recordedNewRun = true
 
             val runEntity = RunEntity(
                 id = summary.runId,
@@ -110,9 +128,23 @@ class TwinRepositoryImpl(
                 previousBest = previousBest
             )
         }
+        val qualifiesForStreak = recordedNewRun &&
+            !summary.isContinuation &&
+            (summary.score >= 1 || summary.durationMs >= 5_000L)
+        if (qualifiesForStreak && settingsRepository != null) {
+            val todayEpoch = Instant.ofEpochMilli(summary.timestampUtcMs)
+                .atZone(zoneIdProvider())
+                .toLocalDate()
+                .toEpochDay()
+            settingsRepository.update { cur ->
+                StreakTracker.recordRun(cur, todayEpoch)
+            }
+        }
+        applyResult
     }
 
     override suspend fun purchaseOrbSkin(orbId: String): Boolean = withContext(Dispatchers.IO) {
+        if (orbId == SocialConfig.RIVAL_SLAYER_ORB_ID) return@withContext false
         val skin = CosmeticCatalog.byId(orbId) ?: return@withContext false
         db.withTransaction {
             val owned = db.unlockDao().getIds().toSet()
@@ -140,10 +172,28 @@ class TwinRepositoryImpl(
         }
     }
 
+    override suspend fun syncChallengeWinMilestone(totalWins: Int): Boolean = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val now = System.currentTimeMillis()
+            val cur = db.challengeStatsDao().get() ?: ChallengeStatsEntity()
+            val nextWins = max(cur.wins, totalWins)
+            db.challengeStatsDao().upsert(ChallengeStatsEntity(id = 1, wins = nextWins, updatedAtMs = now))
+            if (nextWins >= SocialConfig.CHALLENGE_WIN_MILESTONE) {
+                val owned = db.unlockDao().getIds().toSet()
+                if (SocialConfig.RIVAL_SLAYER_ORB_ID !in owned) {
+                    db.unlockDao().insert(UnlockEntity(SocialConfig.RIVAL_SLAYER_ORB_ID, now))
+                    return@withTransaction true
+                }
+            }
+            false
+        }
+    }
+
     override suspend fun resetLocalProgress() = withContext(Dispatchers.IO) {
         db.withTransaction {
             db.runDao().clearAll()
             db.unlockDao().clearAll()
+            db.challengeStatsDao().clearAll()
             db.profileDao().upsert(ProfileEntity())
         }
         ensureInitialized()

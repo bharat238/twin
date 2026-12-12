@@ -5,6 +5,10 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
+if (file("google-services.json").exists()) {
+  apply(plugin = "com.google.gms.google-services")
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -26,16 +30,24 @@ android {
     val leaderboardId = project.findProperty("TWIN_LEADERBOARD_ID")?.toString() ?: "REPLACE_WITH_LEADERBOARD_ID"
     val privacyPolicyUrl = (project.findProperty("TWIN_PRIVACY_POLICY_URL")?.toString() ?: "").trim()
     val escapedPrivacyUrl = privacyPolicyUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+    val rawLinkHost = (project.findProperty("TWIN_LINK_HOST")?.toString() ?: "").trim()
+    val hasLinkHost = rawLinkHost.isNotBlank()
+    val hasGoogleServicesJson = file("google-services.json").exists()
 
     manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
+    manifestPlaceholders["TWIN_APP_LINK_ENABLED"] = hasLinkHost.toString()
+    manifestPlaceholders["TWIN_LINK_HOST"] = if (hasLinkHost) rawLinkHost else "twin.invalid"
     resValue("string", "game_services_project_id", gamesProjectId)
     buildConfigField("String", "AD_INTERSTITIAL_ID", "\"$adInterstitialId\"")
     buildConfigField("String", "AD_REWARDED_ID", "\"$adRewardedId\"")
     buildConfigField("String", "LEADERBOARD_ID", "\"$leaderboardId\"")
     buildConfigField("String", "PRIVACY_POLICY_URL", "\"$escapedPrivacyUrl\"")
+    buildConfigField("String", "LINK_HOST", "\"${rawLinkHost.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     buildConfigField("boolean", "ENABLE_REAL_ADS", "true")
     buildConfigField("boolean", "ENABLE_REAL_BILLING", "true")
     buildConfigField("boolean", "ENABLE_REAL_PLAY_GAMES", "true")
+    buildConfigField("boolean", "HAS_GOOGLE_SERVICES_JSON", hasGoogleServicesJson.toString())
+    buildConfigField("boolean", "ENABLE_REAL_SOCIAL", "true")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -125,12 +137,20 @@ dependencies {
   implementation(libs.google.play.services.ads)
   implementation(libs.google.play.services.games.v2)
   implementation(libs.android.billing.ktx)
+  implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.installreferrer)
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.auth)
+  implementation(libs.firebase.firestore)
+  implementation(libs.firebase.appcheck.playintegrity)
+  implementation(libs.firebase.appcheck.debug)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  testImplementation(libs.androidx.work.testing)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)

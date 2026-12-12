@@ -167,10 +167,13 @@ class RealPlayGamesManager(
     private val myRankCache = HashMap<LeaderboardSpan, CachedMyRank>()
     private val totalPlayersCache = HashMap<LeaderboardSpan, CachedTotalPlayers>()
 
-    private suspend fun queuePending(score: Int) {
+    private suspend fun queuePending(score: Int, durationMs: Long) {
         settingsRepository.update { cur ->
             if (score > cur.pendingLeaderboardScore && score > cur.lastSubmittedBestScore) {
-                cur.copy(pendingLeaderboardScore = score)
+                cur.copy(
+                    pendingLeaderboardScore = score,
+                    pendingLeaderboardDurationMs = durationMs
+                )
             } else {
                 cur
             }
@@ -226,25 +229,25 @@ class RealPlayGamesManager(
         }
 
         if (!GamesIds.isConfigured()) {
-            queuePending(score)
+            queuePending(score, durationMs)
             return SubmitResult.SKIPPED_UNCONFIGURED
         }
 
         val now = nowMs()
         if (now - lastSubmitAtMs < SUBMIT_COOLDOWN_MS) {
-            queuePending(score)
+            queuePending(score, durationMs)
             return SubmitResult.SKIPPED_RATE_LIMIT
         }
 
         if (!useRealPlayGames || activity == null) {
-            queuePending(score)
+            queuePending(score, durationMs)
             return SubmitResult.SKIPPED_NOT_SIGNED_IN
         }
 
         if (!_signedIn.value) {
             refreshSignIn(activity)
             if (!_signedIn.value) {
-                queuePending(score)
+                queuePending(score, durationMs)
                 return SubmitResult.SKIPPED_NOT_SIGNED_IN
             }
         }
@@ -263,15 +266,16 @@ class RealPlayGamesManager(
                 myRankCache.clear()
                 _rankOffline.value = false
                 settingsRepository.update { cur ->
-                    val clearedPending = if (cur.pendingLeaderboardScore <= score) 0 else cur.pendingLeaderboardScore
+                    val shouldClear = cur.pendingLeaderboardScore <= score
                     cur.copy(
-                        pendingLeaderboardScore = clearedPending,
+                        pendingLeaderboardScore = if (shouldClear) 0 else cur.pendingLeaderboardScore,
+                        pendingLeaderboardDurationMs = if (shouldClear) 0L else cur.pendingLeaderboardDurationMs,
                         lastSubmittedBestScore = maxOf(cur.lastSubmittedBestScore, score)
                     )
                 }
                 SubmitResult.SUBMITTED
             } else {
-                queuePending(score)
+                queuePending(score, durationMs)
                 _rankOffline.value = true
                 runCatching {
                     crashReporter.recordNonFatal(IllegalStateException("pgs_score_submit_failed"))
@@ -284,9 +288,33 @@ class RealPlayGamesManager(
     }
 
     override suspend fun flushPendingScore(activity: Activity?): SubmitResult? {
-        val pending = runCatching { settingsRepository.settings.first().pendingLeaderboardScore }.getOrDefault(0)
+        val current = runCatching { settingsRepository.settings.first() }.getOrNull() ?: return null
+        val pending = current.pendingLeaderboardScore
         if (pending <= 0) return null
-        return submitScore(activity, pending, Long.MAX_VALUE)
+        val storedDuration = current.pendingLeaderboardDurationMs
+        val effectiveDuration = if (storedDuration <= 0L) {
+            // Migrate legacy v4 pending score without stored duration: drop > 25, keep <= 25.
+            if (pending > LEGACY_PENDING_GRACE_MAX_SCORE) {
+                settingsRepository.update { cur ->
+                    if (cur.pendingLeaderboardScore == pending && cur.pendingLeaderboardDurationMs <= 0L) {
+                        cur.copy(pendingLeaderboardScore = 0, pendingLeaderboardDurationMs = 0L)
+                    } else cur
+                }
+                return SubmitResult.REJECTED_IMPLAUSIBLE
+            }
+            Long.MAX_VALUE
+        } else {
+            if (!ScorePlausibility.isPlausible(pending, storedDuration)) {
+                settingsRepository.update { cur ->
+                    if (cur.pendingLeaderboardScore == pending) {
+                        cur.copy(pendingLeaderboardScore = 0, pendingLeaderboardDurationMs = 0L)
+                    } else cur
+                }
+                return SubmitResult.REJECTED_IMPLAUSIBLE
+            }
+            storedDuration
+        }
+        return submitScore(activity, pending, effectiveDuration)
     }
 
     private suspend fun loadTotalPlayers(
@@ -368,6 +396,18 @@ class RealPlayGamesManager(
         myRankCache[span] = CachedMyRank(parsed, now)
         if (span == LeaderboardSpan.ALL_TIME) {
             _myRank.value = parsed
+            if (parsed != null) {
+                runCatching {
+                    settingsRepository.update { cur ->
+                        cur.copy(
+                            cachedWorldRank = parsed.rank,
+                            cachedWorldRankScore = parsed.score,
+                            cachedWorldRankTotal = parsed.totalPlayers ?: 0L,
+                            cachedWorldRankUpdatedAtMs = now
+                        )
+                    }
+                }
+            }
         }
         return parsed
     }
@@ -496,6 +536,7 @@ class RealPlayGamesManager(
         const val CACHE_TTL_MS = 60_000L
         const val METADATA_CACHE_TTL_MS = 5L * 60_000L
         const val SUBMIT_COOLDOWN_MS = 5_000L
+        const val LEGACY_PENDING_GRACE_MAX_SCORE = 25
     }
 }
 
@@ -577,7 +618,10 @@ class FakePlayGamesManager(
             if (!_signedIn.value) {
                 settingsRepository?.update { cur ->
                     if (score > cur.pendingLeaderboardScore && score > cur.lastSubmittedBestScore) {
-                        cur.copy(pendingLeaderboardScore = score)
+                        cur.copy(
+                            pendingLeaderboardScore = score,
+                            pendingLeaderboardDurationMs = durationMs
+                        )
                     } else cur
                 }
                 return SubmitResult.SKIPPED_NOT_SIGNED_IN
@@ -586,7 +630,10 @@ class FakePlayGamesManager(
                 _rankOffline.value = true
                 settingsRepository?.update { cur ->
                     if (score > cur.pendingLeaderboardScore && score > cur.lastSubmittedBestScore) {
-                        cur.copy(pendingLeaderboardScore = score)
+                        cur.copy(
+                            pendingLeaderboardScore = score,
+                            pendingLeaderboardDurationMs = durationMs
+                        )
                     } else cur
                 }
                 return SubmitResult.FAILED
@@ -594,9 +641,10 @@ class FakePlayGamesManager(
             _rankOffline.value = false
             submittedScores.add(score)
             settingsRepository?.update { cur ->
-                val clearedPending = if (cur.pendingLeaderboardScore <= score) 0 else cur.pendingLeaderboardScore
+                val shouldClear = cur.pendingLeaderboardScore <= score
                 cur.copy(
-                    pendingLeaderboardScore = clearedPending,
+                    pendingLeaderboardScore = if (shouldClear) 0 else cur.pendingLeaderboardScore,
+                    pendingLeaderboardDurationMs = if (shouldClear) 0L else cur.pendingLeaderboardDurationMs,
                     lastSubmittedBestScore = maxOf(cur.lastSubmittedBestScore, score)
                 )
             }
@@ -607,9 +655,32 @@ class FakePlayGamesManager(
     }
 
     override suspend fun flushPendingScore(activity: Activity?): SubmitResult? {
-        val pending = runCatching { settingsRepository?.settings?.first()?.pendingLeaderboardScore ?: 0 }.getOrDefault(0)
+        val current = runCatching { settingsRepository?.settings?.first() }.getOrNull() ?: return null
+        val pending = current.pendingLeaderboardScore
         if (pending <= 0) return null
-        return submitScore(activity, pending, Long.MAX_VALUE)
+        val storedDuration = current.pendingLeaderboardDurationMs
+        val effectiveDuration = if (storedDuration <= 0L) {
+            if (pending > 25) {
+                settingsRepository?.update { cur ->
+                    if (cur.pendingLeaderboardScore == pending && cur.pendingLeaderboardDurationMs <= 0L) {
+                        cur.copy(pendingLeaderboardScore = 0, pendingLeaderboardDurationMs = 0L)
+                    } else cur
+                }
+                return SubmitResult.REJECTED_IMPLAUSIBLE
+            }
+            Long.MAX_VALUE
+        } else {
+            if (!ScorePlausibility.isPlausible(pending, storedDuration)) {
+                settingsRepository?.update { cur ->
+                    if (cur.pendingLeaderboardScore == pending) {
+                        cur.copy(pendingLeaderboardScore = 0, pendingLeaderboardDurationMs = 0L)
+                    } else cur
+                }
+                return SubmitResult.REJECTED_IMPLAUSIBLE
+            }
+            storedDuration
+        }
+        return submitScore(activity, pending, effectiveDuration)
     }
 
     override suspend fun loadMyRank(
@@ -624,6 +695,17 @@ class FakePlayGamesManager(
         }
         _rankOffline.value = false
         _myRank.value = fakeMyRank
+        val rank = fakeMyRank
+        if (span == LeaderboardSpan.ALL_TIME && rank != null) {
+            settingsRepository?.update { cur ->
+                cur.copy(
+                    cachedWorldRank = rank.rank,
+                    cachedWorldRankScore = rank.score,
+                    cachedWorldRankTotal = rank.totalPlayers ?: 0L,
+                    cachedWorldRankUpdatedAtMs = System.currentTimeMillis()
+                )
+            }
+        }
         return fakeMyRank
     }
 

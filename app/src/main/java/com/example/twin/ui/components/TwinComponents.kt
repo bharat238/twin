@@ -63,25 +63,30 @@ fun TwinCard(
     modifier: Modifier = Modifier,
     containerColor: Color = LocalTwinColors.current.card,
     shadowOffset: Dp = TwinTokens.CardShadowOffset,
+    borderWidth: Dp = TwinTokens.OutlineWidth,
+    borderColor: Color = LocalTwinColors.current.ink,
+    shadowColor: Color = LocalTwinColors.current.ink,
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val colors = LocalTwinColors.current
     val shape = RoundedCornerShape(TwinTokens.CardRadius)
     Box(modifier = modifier) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .offset(y = shadowOffset)
-                .clip(shape)
-                .background(colors.ink)
-        )
+        if (shadowOffset > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .offset(y = shadowOffset)
+                    .clip(shape)
+                    .background(shadowColor)
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(containerColor)
-                .border(TwinTokens.OutlineWidth, colors.ink, shape)
-                .padding(16.dp),
+                .border(borderWidth, borderColor, shape)
+                .padding(contentPadding),
             content = content
         )
     }

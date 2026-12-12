@@ -250,6 +250,9 @@ fun BoardCanvas(
         val showBestLine = snap.phase == Phase.PLAYING &&
             uiStateSnapshot.bestScore >= 10 &&
             snap.score < uiStateSnapshot.bestScore
+        val showChallengeLine = snap.phase == Phase.PLAYING &&
+            uiStateSnapshot.activeChallengeTargetScore != null &&
+            snap.score < uiStateSnapshot.activeChallengeTargetScore
 
         translate(left = offsetX, top = 0f) {
             scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero) {
@@ -270,6 +273,7 @@ fun BoardCanvas(
                                 yScaleRatio = yScaleRatio,
                                 hasSideGutters = offsetX > 1f,
                                 showBestLine = showBestLine,
+                                showChallengeLine = showChallengeLine,
                                 bestDashEffect = bestDashEffect,
                                 settings = settings,
                                 trailStyle = trailStyle,
@@ -291,6 +295,7 @@ fun BoardCanvas(
                         yScaleRatio = yScaleRatio,
                         hasSideGutters = offsetX > 1f,
                         showBestLine = showBestLine,
+                        showChallengeLine = showChallengeLine,
                         bestDashEffect = bestDashEffect,
                         settings = settings,
                         trailStyle = trailStyle,
@@ -321,6 +326,7 @@ private fun DrawScope.drawBoardContent(
     yScaleRatio: Float,
     hasSideGutters: Boolean,
     showBestLine: Boolean,
+    showChallengeLine: Boolean,
     bestDashEffect: PathEffect,
     settings: GameSettings,
     trailStyle: OrbTrailStyle,
@@ -371,6 +377,16 @@ private fun DrawScope.drawBoardContent(
             start = Offset(2f, bestY),
             end = Offset(98f, bestY),
             strokeWidth = 0.55f,
+            pathEffect = bestDashEffect
+        )
+    }
+    if (showChallengeLine) {
+        val chY = (orbScreenY * 0.34f).coerceAtLeast(24f)
+        drawLine(
+            color = pal.orbB.copy(alpha = 0.55f),
+            start = Offset(2f, chY),
+            end = Offset(98f, chY),
+            strokeWidth = 0.65f,
             pathEffect = bestDashEffect
         )
     }
