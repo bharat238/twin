@@ -13,6 +13,7 @@ enum class SocialErrorReason {
     INVALID_CODE,
     NOT_FOUND,
     ALREADY_ADDED,
+    ALREADY_REQUESTED,
     BLOCKED_USER,
     SELF_ACTION,
     CAP_REACHED,
@@ -50,6 +51,38 @@ sealed interface PendingInvite {
     data class Squad(override val code: String) : PendingInvite
     data class Challenge(override val code: String) : PendingInvite
 }
+
+enum class FriendRequestSource {
+    CODE,
+    CHALLENGE,
+    SQUAD
+}
+
+enum class FriendRequestStatus {
+    PENDING,
+    ACCEPTED,
+    DECLINED
+}
+
+data class FriendRequest(
+    val id: String,
+    val fromUid: String,
+    val toUid: String,
+    val fromName: String,
+    val fromOrb: String,
+    val fromBest: Int,
+    val source: FriendRequestSource,
+    val createdAtMs: Long,
+    val status: FriendRequestStatus
+)
+
+data class FriendRequestsSnapshot(
+    val incoming: List<FriendRequest>,
+    val outgoingPendingUids: Set<String>,
+    val finalizedCount: Int = 0,
+    val capBlockedCount: Int = 0,
+    val offlineQueuedCount: Int = 0
+)
 
 data class FriendLookupResult(
     val uid: String,
@@ -176,7 +209,8 @@ data class ActiveChallengeRun(
     val targetScore: Int,
     val opponentName: String,
     val opponentOrb: String,
-    val attemptsUsedBefore: Int
+    val attemptsUsedBefore: Int,
+    val opponentUid: String? = null
 )
 
 data class ChallengeAttemptOutcome(
@@ -190,7 +224,8 @@ data class ChallengeAttemptOutcome(
     val attemptsLeft: Int,
     val expired: Boolean,
     val rivalSlayerJustUnlocked: Boolean,
-    val totalChallengeWins: Int
+    val totalChallengeWins: Int,
+    val opponentUid: String? = null
 )
 
 data class RivalPromptInfo(

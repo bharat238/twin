@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,12 +30,15 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -42,9 +47,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.twin.domain.model.GameSettings
-import com.example.twin.domain.model.OrbSkin
 import com.example.twin.domain.model.PlayerProfile
 import com.example.twin.domain.social.RivalPromptInfo
+import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.usecase.StreakTracker
 import com.example.twin.platform.games.MyRank
 import com.example.twin.platform.games.RankMath
@@ -103,16 +108,16 @@ sealed interface RankHeroState {
 }
 
 @Immutable
-sealed interface NextGoalState {
-    data class LockedOrb(
-        val skinName: String,
-        val coinsHeld: Int,
-        val price: Int,
-        val progress: Float,
-        val readyToUnlock: Boolean
-    ) : NextGoalState
-
-    data object AllUnlocked : NextGoalState
+sealed interface ChallengeCardState {
+    data object NoProfile : ChallengeCardState
+    data class Locked(val bestScore: Int, val minScore: Int = SocialConfig.CHALLENGE_MIN_SCORE) : ChallengeCardState
+    data class Ready(val bestScore: Int) : ChallengeCardState
+    data class RequestsWaiting(
+        val pendingCount: Int,
+        val previewName: String?,
+        val bestScore: Int
+    ) : ChallengeCardState
+    data object Offline : ChallengeCardState
 }
 
 @Immutable
@@ -127,22 +132,43 @@ data class StreakStripState(
 @Immutable
 data class MenuModulesState(
     val rankHero: RankHeroState,
-    val nextGoal: NextGoalState,
     val streak: StreakStripState?,
     val dailyTipIndex: Int?
 ) {
     val hasBottomModule: Boolean
-        get() = true
+        get() = streak != null || dailyTipIndex != null
 }
 
 /**
- * Pure decision builder for Menu gap-filler modules (M1 RankHero, M2 NextGoalStrip, M3 DailyTip).
+ * Pure decision builder for Home ChallengeFriendCard state (S0..S4, first match wins).
+ */
+fun buildChallengeCardState(
+    hasProfile: Boolean,
+    isBackendAvailable: Boolean,
+    isOffline: Boolean,
+    bestScore: Int,
+    pendingRequestCount: Int,
+    pendingRequestPreviewName: String?,
+    minScore: Int = SocialConfig.CHALLENGE_MIN_SCORE
+): ChallengeCardState = when {
+    !isBackendAvailable -> ChallengeCardState.Offline
+    !hasProfile -> ChallengeCardState.NoProfile
+    bestScore < minScore -> ChallengeCardState.Locked(bestScore = bestScore, minScore = minScore)
+    isOffline -> ChallengeCardState.Offline
+    pendingRequestCount > 0 -> ChallengeCardState.RequestsWaiting(
+        pendingCount = pendingRequestCount,
+        previewName = pendingRequestPreviewName,
+        bestScore = bestScore
+    )
+    else -> ChallengeCardState.Ready(bestScore = bestScore)
+}
+
+/**
+ * Pure decision builder for Menu modules (M1 RankHero, Streak strip / DailyTip).
  * Never invents numbers; stale/missing fields degrade cleanly or hide.
  */
 fun buildMenuModules(
     profile: PlayerProfile,
-    unlockedIds: Set<String>,
-    skins: List<OrbSkin>,
     myRank: MyRank?,
     signedIn: Boolean,
     streak: StreakSnapshot,
@@ -194,25 +220,6 @@ fun buildMenuModules(
         }
     }
 
-    // Cheapest locked skin; ties resolved by catalog order (minByOrNull preserves first minimum).
-    val cheapestLocked = skins
-        .filter { it.id !in unlockedIds }
-        .minByOrNull { it.costCoins }
-
-    val nextGoal: NextGoalState = if (cheapestLocked == null) {
-        NextGoalState.AllUnlocked
-    } else {
-        val price = cheapestLocked.costCoins.coerceAtLeast(1)
-        val rawProgress = (profile.coins.toFloat() / price.toFloat()).coerceIn(0f, 1f)
-        NextGoalState.LockedOrb(
-            skinName = cheapestLocked.name,
-            coinsHeld = profile.coins.coerceAtLeast(0),
-            price = cheapestLocked.costCoins,
-            progress = rawProgress,
-            readyToUnlock = profile.coins >= cheapestLocked.costCoins
-        )
-    }
-
     val activeStreak = if (profile.bestScore > 0) {
         StreakTracker.activeStreakCount(
             lastPlayDayEpoch = streak.lastPlayDayEpoch,
@@ -246,7 +253,6 @@ fun buildMenuModules(
 
     return MenuModulesState(
         rankHero = rankHero,
-        nextGoal = nextGoal,
         streak = streakState,
         dailyTipIndex = dailyTipIdx
     )
@@ -462,103 +468,147 @@ fun RankHero(
 }
 
 @Composable
-fun NextGoalStrip(
-    state: MenuModulesState,
-    reducedMotion: Boolean,
-    onOpenSkins: () -> Unit,
+fun ChallengeFriendCard(
+    state: ChallengeCardState,
+    inFlight: Boolean,
+    compact: Boolean,
+    onCardClick: () -> Unit,
+    onSendClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
-    val intSpec = if (reducedMotion) snap<Int>() else tween<Int>(durationMillis = 400)
-    val floatSpec = if (reducedMotion) snap<Float>() else tween<Float>(durationMillis = 500)
-
-    val goal = state.nextGoal
-    val isReady = goal is NextGoalState.LockedOrb && goal.readyToUnlock
     val shape = RoundedCornerShape(16.dp)
+    val isLocked = state is ChallengeCardState.Locked
 
-    Column(
+    val subtitle = when (state) {
+        ChallengeCardState.NoProfile -> stringResource(R.string.menu_challenge_sub_profile)
+        is ChallengeCardState.Locked -> stringResource(R.string.menu_challenge_sub_locked)
+        is ChallengeCardState.Ready -> stringResource(R.string.menu_challenge_sub_ready, state.bestScore)
+        is ChallengeCardState.RequestsWaiting -> {
+            val preview = state.previewName
+            if (state.pendingCount == 1 && !preview.isNullOrBlank()) {
+                stringResource(R.string.menu_challenge_sub_request_single, preview.uppercase())
+            } else {
+                pluralStringResource(R.plurals.menu_challenge_sub_requests, state.pendingCount, state.pendingCount)
+            }
+        }
+        ChallengeCardState.Offline -> stringResource(R.string.menu_challenge_sub_offline)
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = if (compact) 56.dp else 72.dp)
+            .alpha(if (isLocked) 0.6f else 1f)
+            .clip(shape)
+            .background(colors.card.copy(alpha = 0.85f))
+            .border(2.dp, colors.ink, shape)
+            .clickable(onClick = onCardClick)
+            .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 10.dp)
+            .testTag("menu_challenge_card"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (!compact) {
+            OverlappingMiniOrbs(
+                orbAColor = colors.orbA,
+                orbBColor = colors.orbB,
+                inkColor = colors.ink
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = stringResource(R.string.menu_challenge_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!compact) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("menu_challenge_subtitle")
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 76.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isLocked) colors.muted.copy(alpha = 0.55f) else colors.orbB)
+                .border(2.dp, colors.ink, RoundedCornerShape(12.dp))
+                .clickable(enabled = !inFlight, role = Role.Button, onClick = onSendClick)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("menu_challenge_send"),
+            contentAlignment = Alignment.Center
+        ) {
+            if (inFlight) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.width(18.dp).height(18.dp)
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.menu_challenge_send),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlappingMiniOrbs(
+    orbAColor: Color,
+    orbBColor: Color,
+    inkColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .width(34.dp)
+            .height(24.dp)
+    ) {
+        val r = 10.dp.toPx()
+        val cy = size.height / 2f
+        val leftX = r + 1.dp.toPx()
+        val rightX = size.width - r - 1.dp.toPx()
+        drawCircle(color = orbBColor, radius = r, center = Offset(rightX, cy))
+        drawCircle(color = inkColor, radius = r, center = Offset(rightX, cy), style = Stroke(width = 1.6.dp.toPx()))
+        drawCircle(color = orbAColor, radius = r, center = Offset(leftX, cy))
+        drawCircle(color = inkColor, radius = r, center = Offset(leftX, cy), style = Stroke(width = 1.6.dp.toPx()))
+    }
+}
+
+@Composable
+fun MenuStreakAndTipStrip(
+    state: MenuModulesState,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalTwinColors.current
+    val shape = RoundedCornerShape(14.dp)
+    val streak = state.streak
+    val tipIndex = state.dailyTipIndex
+    if (streak == null && tipIndex == null) return
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(colors.card.copy(alpha = 0.45f))
             .border(1.5.dp, colors.ink.copy(alpha = 0.28f), shape)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .then(
-                    if (isReady) {
-                        Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable(onClick = onOpenSkins)
-                    } else {
-                        Modifier
-                    }
-                )
-                .testTag("menu_goal_strip"),
-            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
-        ) {
-            when (goal) {
-                is NextGoalState.LockedOrb -> {
-                    val animCoins by animateIntAsState(
-                        targetValue = goal.coinsHeld,
-                        animationSpec = intSpec,
-                        label = "goal_coins"
-                    )
-                    val animProgress by animateFloatAsState(
-                        targetValue = goal.progress,
-                        animationSpec = floatSpec,
-                        label = "goal_progress"
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.menu_goal_next, goal.skinName).uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.ink.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (goal.readyToUnlock) {
-                                stringResource(R.string.menu_goal_ready).uppercase()
-                            } else {
-                                "${NumberFormat.getIntegerInstance().format(animCoins)} / ${NumberFormat.getIntegerInstance().format(goal.price)}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (goal.readyToUnlock) colors.orbA else colors.muted,
-                            maxLines = 1
-                        )
-                    }
-                    SlimGoalProgressBar(
-                        progress = animProgress,
-                        rawProgress = goal.progress
-                    )
-                }
-
-                NextGoalState.AllUnlocked -> {
-                    Text(
-                        text = stringResource(R.string.menu_goal_all_unlocked).uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-        }
-
-        val streak = state.streak
-        val tipIndex = state.dailyTipIndex
         if (streak != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,6 +46,10 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,27 +63,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.twin.di.AppContainer
-import com.example.twin.domain.model.CosmeticCatalog
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
 import com.example.twin.domain.social.RivalPromptInfo
+import com.example.twin.domain.social.SocialConfig
+import com.example.twin.domain.social.SocialErrorReason
+import com.example.twin.domain.social.SocialException
 import com.example.twin.platform.billing.AdFreeSource
 import com.example.twin.platform.games.GamesIds
 import com.example.twin.platform.games.MyRank
-import com.example.twin.ui.screens.menu.NextGoalStrip
+import com.example.twin.ui.screens.menu.ChallengeCardState
+import com.example.twin.ui.screens.menu.ChallengeFriendCard
+import com.example.twin.ui.screens.menu.MenuStreakAndTipStrip
 import com.example.twin.ui.screens.menu.RankHero
+import com.example.twin.ui.screens.menu.buildChallengeCardState
 import com.example.twin.ui.screens.menu.buildMenuModules
 import com.example.twin.ui.screens.menu.toStreakSnapshot
 import com.example.twin.ui.theme.LocalTwinColors
@@ -103,6 +118,7 @@ fun MenuScreen(
     onOpenSettings: () -> Unit,
     onOpenPremium: () -> Unit,
     onOpenProfile: () -> Unit = {},
+    onOpenCompeteFriends: () -> Unit = onOpenRanking,
     onExitApp: () -> Unit
 ) {
     val colors = LocalTwinColors.current
@@ -115,13 +131,37 @@ fun MenuScreen(
     val rankOffline by container.playGamesManager.rankOffline.collectAsStateWithLifecycle()
     val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
     val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
-    val unlockedIds by container.twinRepository.observeUnlockedIds()
-        .collectAsStateWithLifecycle(initialValue = CosmeticCatalog.starterIds)
+    val pendingRequestCount by container.socialBackend.pendingRequestCount.collectAsStateWithLifecycle()
+    val pendingRequestPreviewName by container.socialBackend.pendingRequestPreviewName.collectAsStateWithLifecycle()
 
     var rivalPrompt by remember { mutableStateOf<RivalPromptInfo?>(null) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var showCreateProfileForChallenge by remember { mutableStateOf(false) }
+    var challengeSendInFlight by remember { mutableStateOf(false) }
+    var challengeOffline by remember { mutableStateOf(false) }
     var isStarted by remember { mutableStateOf(true) }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { isStarted = true }
+    var todayDate by remember { mutableStateOf(LocalDate.now()) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        isStarted = true
+        val nowDate = LocalDate.now()
+        if (nowDate != todayDate) {
+            todayDate = nowDate
+        }
+        if (socialProfile != null && container.socialBackend.isAvailable) {
+            scope.launch {
+                val res = container.socialBackend.loadFriendRequests(forceRefresh = false)
+                challengeOffline = res.isFailure
+            }
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val nowDate = LocalDate.now()
+        if (nowDate != todayDate) {
+            todayDate = nowDate
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isStarted = false }
 
     LaunchedEffect(Unit) {
@@ -133,14 +173,80 @@ fun MenuScreen(
     }
 
     LaunchedEffect(socialProfile?.uid, profile.bestScore) {
-        rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
+        if (socialProfile != null && container.socialBackend.isAvailable) {
+            val reqRes = container.socialBackend.loadFriendRequests(forceRefresh = false)
+            challengeOffline = reqRes.isFailure
+            rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
+        } else {
+            rivalPrompt = null
+            challengeOffline = false
+        }
     }
 
     BackHandler {
         showExitConfirm = true
     }
 
-    val todayDate = remember { LocalDate.now() }
+    val effectiveBest = maxOf(profile.bestScore, socialProfile?.best ?: 0)
+
+    fun launchChallengeSend(bestToUse: Int = effectiveBest) {
+        if (challengeSendInFlight) return
+        if (!container.socialBackend.isAvailable) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    message = context.getString(R.string.social_unavailable),
+                    duration = SnackbarDuration.Short
+                )
+            }
+            return
+        }
+        if (socialProfile == null) {
+            showCreateProfileForChallenge = true
+            return
+        }
+        if (bestToUse < SocialConfig.CHALLENGE_MIN_SCORE) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    message = context.getString(R.string.challenge_toast_need_score),
+                    duration = SnackbarDuration.Short
+                )
+            }
+            return
+        }
+        challengeSendInFlight = true
+        challengeOffline = false
+        scope.launch {
+            val res = try {
+                createOrReuseAndShareChallenge(
+                    context = context,
+                    socialBackend = container.socialBackend,
+                    score = bestToUse
+                )
+            } finally {
+                challengeSendInFlight = false
+            }
+            res.onFailure { err ->
+                val reason = (err as? SocialException)?.reason
+                if (reason == SocialErrorReason.RATE_LIMITED) {
+                    snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.challenge_toast_rate_limit),
+                        duration = SnackbarDuration.Short
+                    )
+                } else {
+                    challengeOffline = true
+                    val snack = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.menu_challenge_sub_offline),
+                        actionLabel = context.getString(R.string.lb_retry),
+                        duration = SnackbarDuration.Long
+                    )
+                    if (snack == SnackbarResult.ActionPerformed) {
+                        launchChallengeSend(bestToUse)
+                    }
+                }
+            }
+        }
+    }
+
     val todayEpochDay = todayDate.toEpochDay()
     val dayOfYear = todayDate.dayOfYear
     val cachedRank = remember(
@@ -159,8 +265,8 @@ fun MenuScreen(
         }
     }
     val modules = remember(
+        todayDate,
         profile,
-        unlockedIds,
         myRank,
         signedIn,
         settings,
@@ -176,8 +282,6 @@ fun MenuScreen(
         }
         buildMenuModules(
             profile = profile,
-            unlockedIds = unlockedIds,
-            skins = CosmeticCatalog.orbs,
             myRank = myRank,
             signedIn = signedIn,
             streak = settings.toStreakSnapshot(todayEpochDay),
@@ -188,6 +292,23 @@ fun MenuScreen(
             rankUpdating = rankUpdating,
             rival = rivalPrompt,
             dayOfYear = dayOfYear
+        )
+    }
+
+    val challengeCardState = remember(
+        socialProfile,
+        challengeOffline,
+        effectiveBest,
+        pendingRequestCount,
+        pendingRequestPreviewName
+    ) {
+        buildChallengeCardState(
+            hasProfile = socialProfile != null,
+            isBackendAvailable = container.socialBackend.isAvailable,
+            isOffline = challengeOffline,
+            bestScore = effectiveBest,
+            pendingRequestCount = pendingRequestCount,
+            pendingRequestPreviewName = pendingRequestPreviewName
         )
     }
 
@@ -207,6 +328,56 @@ fun MenuScreen(
         scope.launch {
             container.playGamesManager.signInInteractive(activity)
             container.playGamesManager.syncLocalBestAndLoadRank(activity, profile.bestScore, forceRefresh = true)
+        }
+    }
+
+    val onChallengeCardBodyClick: () -> Unit = {
+        container.audioEngine.playUiTap()
+        when (challengeCardState) {
+            ChallengeCardState.NoProfile -> showCreateProfileForChallenge = true
+            is ChallengeCardState.Locked -> {
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.challenge_toast_need_score),
+                        duration = SnackbarDuration.Short
+                    )
+                }
+            }
+            is ChallengeCardState.RequestsWaiting -> onOpenCompeteFriends()
+            ChallengeCardState.Offline -> {
+                if (!container.socialBackend.isAvailable) {
+                    launchChallengeSend()
+                } else {
+                    challengeOffline = false
+                    scope.launch {
+                        val res = container.socialBackend.loadFriendRequests(forceRefresh = true)
+                        challengeOffline = res.isFailure
+                        if (res.isFailure) {
+                            snackbarHostState.showSnackbar(
+                                message = context.getString(R.string.menu_challenge_sub_offline),
+                                duration = SnackbarDuration.Short
+                            )
+                        }
+                    }
+                }
+            }
+            is ChallengeCardState.Ready -> launchChallengeSend()
+        }
+    }
+
+    val onChallengeSendButtonClick: () -> Unit = {
+        container.audioEngine.playUiTap()
+        when (challengeCardState) {
+            ChallengeCardState.NoProfile -> showCreateProfileForChallenge = true
+            is ChallengeCardState.Locked -> {
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.challenge_toast_need_score),
+                        duration = SnackbarDuration.Short
+                    )
+                }
+            }
+            else -> launchChallengeSend()
         }
     }
 
@@ -297,8 +468,14 @@ fun MenuScreen(
                 val estimatedTotalHeight = maxHeight + 64.dp
                 val gapAvailable = maxHeight - scaledCenterHeight
 
-                // Hide M2 first, then M1, never clip PLAY. Scroll only as last resort.
-                val showM2 = estimatedTotalHeight >= 590.dp && fontScale <= 1.31f && gapAvailable >= 190.dp
+                // Hide streak/tip strip first, collapse Challenge card if ultra-short, never clip PLAY.
+                val showChallengeCard = estimatedTotalHeight >= 460.dp && fontScale <= 1.35f && gapAvailable >= 80.dp
+                val compactChallengeCard = estimatedTotalHeight < 550.dp || gapAvailable < 120.dp
+                val showStreakOrTip = showChallengeCard &&
+                    modules.hasBottomModule &&
+                    estimatedTotalHeight >= 590.dp &&
+                    fontScale <= 1.31f &&
+                    gapAvailable >= 164.dp
                 val showM1 = estimatedTotalHeight >= 520.dp && fontScale <= 1.35f && gapAvailable >= 110.dp
                 val needsScrollFallback = maxHeight < scaledCenterHeight + 16.dp
 
@@ -409,6 +586,8 @@ fun MenuScreen(
                             MenuActionTile(
                                 label = stringResource(R.string.menu_compete),
                                 icon = Icons.Default.Leaderboard,
+                                badgeCount = pendingRequestCount,
+                                badgeTestTag = "menu_compete_badge",
                                 onClick = {
                                     container.audioEngine.playUiTap()
                                     onOpenRanking()
@@ -451,6 +630,14 @@ fun MenuScreen(
                         verticalArrangement = Arrangement.Center
                     ) {
                         centerBlock()
+                        Spacer(Modifier.height(10.dp))
+                        ChallengeFriendCard(
+                            state = challengeCardState,
+                            inFlight = challengeSendInFlight,
+                            compact = true,
+                            onCardClick = onChallengeCardBodyClick,
+                            onSendClick = onChallengeSendButtonClick
+                        )
                     }
                 } else {
                     Column(
@@ -465,7 +652,7 @@ fun MenuScreen(
                                 .weight(1f)
                                 .widthIn(max = TwinTokens.MaxContentWidth)
                                 .fillMaxWidth()
-                                .padding(bottom = 12.dp),
+                                .padding(bottom = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             if (showM1) {
@@ -484,30 +671,57 @@ fun MenuScreen(
                         // Region M: PLAY card + action tiles stay centered
                         centerBlock()
 
-                        // Region B: centered below tiles with equal weight to Region A
+                        // Region B: Challenge a Friend card + compact streak/tip strip centered below tiles
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .widthIn(max = TwinTokens.MaxContentWidth)
                                 .fillMaxWidth()
-                                .padding(top = 12.dp),
+                                .padding(top = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (showM2 && modules.hasBottomModule) {
-                                NextGoalStrip(
-                                    state = modules,
-                                    reducedMotion = settings.reducedMotion,
-                                    onOpenSkins = {
-                                        container.audioEngine.playUiTap()
-                                        onOpenSkins()
+                            if (showChallengeCard) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ChallengeFriendCard(
+                                        state = challengeCardState,
+                                        inFlight = challengeSendInFlight,
+                                        compact = compactChallengeCard,
+                                        onCardClick = onChallengeCardBodyClick,
+                                        onSendClick = onChallengeSendButtonClick
+                                    )
+                                    if (showStreakOrTip) {
+                                        MenuStreakAndTipStrip(state = modules)
                                     }
-                                )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+    }
+
+    if (showCreateProfileForChallenge) {
+        CreateProfileBottomSheet(
+            container = container,
+            onDismiss = { showCreateProfileForChallenge = false },
+            onCreated = {
+                showCreateProfileForChallenge = false
+                val updatedBest = maxOf(profile.bestScore, container.socialBackend.profile.value?.best ?: 0)
+                launchChallengeSend(updatedBest)
+            }
+        )
     }
 
     if (showExitConfirm) {
@@ -531,11 +745,13 @@ private fun MenuActionTile(
     icon: ImageVector,
     onClick: () -> Unit,
     testTag: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgeCount: Int = 0,
+    badgeTestTag: String? = null
 ) {
     val colors = LocalTwinColors.current
     val shape = RoundedCornerShape(16.dp)
-    Column(
+    Box(
         modifier = modifier
             .defaultMinSize(minHeight = 76.dp)
             .clip(shape)
@@ -543,17 +759,43 @@ private fun MenuActionTile(
             .border(2.5.dp, colors.ink, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 12.dp)
-            .testTag(testTag),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            .testTag(testTag)
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = colors.orbA, modifier = Modifier.size(24.dp))
-        Text(
-            text = label.uppercase(),
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-            color = colors.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+        ) {
+            Icon(imageVector = icon, contentDescription = label, tint = colors.orbA, modifier = Modifier.size(24.dp))
+            Text(
+                text = label.uppercase(),
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (badgeCount > 0) {
+            val badgeText = if (badgeCount > 9) "9+" else badgeCount.toString()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 2.dp, y = (-4).dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(colors.orbB)
+                    .border(1.5.dp, colors.ink, CircleShape)
+                    .semantics(mergeDescendants = true) {}
+                    .then(if (badgeTestTag != null) Modifier.testTag(badgeTestTag) else Modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.ExtraBold),
+                    color = Color.White,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }

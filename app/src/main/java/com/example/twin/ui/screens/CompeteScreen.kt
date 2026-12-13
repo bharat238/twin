@@ -24,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -66,12 +68,17 @@ import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.CodeUtils
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
+import com.example.twin.domain.social.FriendRequest
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
 import com.example.twin.domain.social.ReportReason
 import com.example.twin.domain.social.SocialConfig
+import com.example.twin.domain.social.SocialErrorReason
+import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.SquadSummary
 import com.example.twin.domain.social.WeekClock
 import com.example.twin.ui.theme.LocalTwinColors
@@ -206,6 +213,7 @@ fun CompeteScreen(
                     1 -> FriendsTabBody(
                         container = container,
                         hasProfile = socialProfile != null,
+                        myUid = socialProfile?.uid.orEmpty(),
                         myFriendCode = socialProfile?.friendCode,
                         initialFriendCode = initialFriendCode,
                         refreshNonce = refreshNonce,
@@ -251,6 +259,7 @@ fun CompeteScreen(
 private fun FriendsTabBody(
     container: AppContainer,
     hasProfile: Boolean,
+    myUid: String,
     myFriendCode: String?,
     initialFriendCode: String?,
     refreshNonce: Int,
@@ -261,6 +270,20 @@ private fun FriendsTabBody(
     val colors = LocalTwinColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    if (!container.socialBackend.isAvailable) {
+        TwinCard(
+            containerColor = colors.laneB,
+            modifier = Modifier.testTag("friends_unavailable_card")
+        ) {
+            Text(
+                text = stringResource(R.string.social_unavailable),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink
+            )
+        }
+        return
+    }
 
     if (!hasProfile) {
         TwinCard(
@@ -288,6 +311,8 @@ private fun FriendsTabBody(
         return
     }
 
+    val outgoingPendingUids by container.socialBackend.outgoingPendingUids.collectAsStateWithLifecycle()
+
     var metric by rememberSaveable { mutableStateOf(LeaderboardMetric.THIS_WEEK) }
     var codeInput by remember(initialFriendCode) { mutableStateOf(initialFriendCode.orEmpty()) }
     var lookupResult by remember { mutableStateOf<FriendLookupResult?>(null) }
@@ -295,17 +320,39 @@ private fun FriendsTabBody(
     var actionFeedback by remember { mutableStateOf<String?>(null) }
     var loadingFriends by remember { mutableStateOf(true) }
     var snapshot by remember { mutableStateOf<FriendsLeaderboardSnapshot?>(null) }
+    var requestsSnapshot by remember { mutableStateOf<FriendRequestsSnapshot?>(null) }
+    var requestsExpanded by rememberSaveable { mutableStateOf(true) }
+    var busyRequestId by remember { mutableStateOf<String?>(null) }
     var challenges by remember { mutableStateOf<List<ChallengeRecord>>(emptyList()) }
     var confirmRemoveEntry by remember { mutableStateOf<FriendEntry?>(null) }
     var confirmBlockEntry by remember { mutableStateOf<FriendEntry?>(null) }
     var reportTargetEntry by remember { mutableStateOf<FriendEntry?>(null) }
+    var reportTargetRequest by remember { mutableStateOf<FriendRequest?>(null) }
+
+    fun mapSocialError(err: Throwable): String {
+        return when ((err as? SocialException)?.reason) {
+            SocialErrorReason.ALREADY_ADDED -> context.getString(R.string.friends_already_friends)
+            SocialErrorReason.ALREADY_REQUESTED -> context.getString(R.string.friends_already_requested)
+            SocialErrorReason.RATE_LIMITED -> context.getString(R.string.friends_request_declined_wait)
+            SocialErrorReason.NOT_FOUND -> context.getString(R.string.friends_player_gone)
+            SocialErrorReason.CAP_REACHED -> context.getString(R.string.friend_list_full)
+            else -> err.message ?: context.getString(R.string.menu_challenge_sub_offline)
+        }
+    }
 
     LaunchedEffect(hasProfile, metric, refreshNonce) {
         loadingFriends = true
         val force = refreshNonce > 0
+        val reqRes = container.socialBackend.loadFriendRequests(forceRefresh = force)
+        reqRes.onSuccess { reqs ->
+            requestsSnapshot = reqs
+            if (reqs.capBlockedCount > 0 && actionError == null) {
+                actionError = context.getString(R.string.friend_list_full)
+            }
+        }
         val res = container.socialBackend.loadFriendsLeaderboard(metric, forceRefresh = force)
         res.onSuccess { snapshot = it }
-            .onFailure { if (snapshot == null) actionError = it.message }
+            .onFailure { if (snapshot == null) actionError = mapSocialError(it) }
         challenges = container.socialBackend.loadMyChallenges(forceRefresh = force).getOrDefault(emptyList())
         loadingFriends = false
     }
@@ -316,7 +363,84 @@ private fun FriendsTabBody(
             actionError = null
             container.socialBackend.findPlayerByCode(prefill)
                 .onSuccess { lookupResult = it }
-                .onFailure { actionError = it.message }
+                .onFailure { actionError = mapSocialError(it) }
+        }
+    }
+
+    val incomingRequests = requestsSnapshot?.incoming.orEmpty()
+    if (incomingRequests.isNotEmpty()) {
+        TwinCard(
+            containerColor = colors.laneB,
+            modifier = Modifier.testTag("friends_requests_section")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable { requestsExpanded = !requestsExpanded }
+                    .testTag("friends_requests_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.friend_requests_title, incomingRequests.size).uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink
+                )
+                Icon(
+                    imageVector = if (requestsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = stringResource(R.string.friend_requests_title, incomingRequests.size),
+                    tint = colors.ink
+                )
+            }
+            if (requestsExpanded) {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    incomingRequests.forEach { req ->
+                        FriendRequestRow(
+                            request = req,
+                            busy = busyRequestId == req.id,
+                            onAccept = {
+                                busyRequestId = req.id
+                                actionError = null
+                                actionFeedback = null
+                                scope.launch {
+                                    container.socialBackend.respondToFriendRequest(req.id, accept = true, block = false)
+                                        .onSuccess {
+                                            actionFeedback = "${req.fromName} added!"
+                                            onRefresh()
+                                        }
+                                        .onFailure { actionError = mapSocialError(it) }
+                                    busyRequestId = null
+                                }
+                            },
+                            onDecline = {
+                                busyRequestId = req.id
+                                actionError = null
+                                actionFeedback = null
+                                scope.launch {
+                                    container.socialBackend.respondToFriendRequest(req.id, accept = false, block = false)
+                                        .onSuccess { onRefresh() }
+                                        .onFailure { actionError = mapSocialError(it) }
+                                    busyRequestId = null
+                                }
+                            },
+                            onBlock = {
+                                busyRequestId = req.id
+                                actionError = null
+                                actionFeedback = null
+                                scope.launch {
+                                    container.socialBackend.respondToFriendRequest(req.id, accept = false, block = true)
+                                        .onSuccess { onRefresh() }
+                                        .onFailure { actionError = mapSocialError(it) }
+                                    busyRequestId = null
+                                }
+                            },
+                            onReport = { reportTargetRequest = req }
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -349,7 +473,7 @@ private fun FriendsTabBody(
                             .onSuccess { lookupResult = it }
                             .onFailure { err ->
                                 lookupResult = null
-                                actionError = err.message ?: "Could not find player"
+                                actionError = mapSocialError(err)
                             }
                     }
                 },
@@ -410,24 +534,32 @@ private fun FriendsTabBody(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                val alreadyPending = target.uid in outgoingPendingUids
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     TwinButton(
-                        text = stringResource(R.string.friends_add_btn),
+                        text = if (alreadyPending) {
+                            stringResource(R.string.friends_already_requested)
+                        } else {
+                            stringResource(R.string.friends_send_request_btn)
+                        },
                         onClick = {
+                            actionError = null
+                            actionFeedback = null
                             scope.launch {
-                                container.socialBackend.addFriend(target.uid)
+                                container.socialBackend.sendFriendRequest(target.uid, FriendRequestSource.CODE)
                                     .onSuccess {
                                         lookupResult = null
                                         codeInput = ""
-                                        actionFeedback = "${target.name} added!"
+                                        actionFeedback = context.getString(R.string.friend_request_sent, target.name)
                                         onRefresh()
                                     }
-                                    .onFailure { actionError = it.message }
+                                    .onFailure { actionError = mapSocialError(it) }
                             }
                         },
+                        enabled = !alreadyPending,
                         modifier = Modifier.weight(1f),
                         testTag = "friends_confirm_add_button"
                     )
@@ -550,7 +682,9 @@ private fun FriendsTabBody(
                 challenges.forEach { ch ->
                     ChallengeSummaryRow(
                         challenge = ch,
-                        onOpen = { onOpenChallenge(ch.code) }
+                        myUid = myUid,
+                        onOpen = { onOpenChallenge(ch.code) },
+                        onShare = { shareChallengeRecord(context, ch) }
                     )
                 }
             }
@@ -603,6 +737,132 @@ private fun FriendsTabBody(
             },
             onDismiss = { reportTargetEntry = null }
         )
+    }
+
+    reportTargetRequest?.let { req ->
+        ReportReasonDialog(
+            targetName = req.fromName,
+            onSelectReason = { reason ->
+                reportTargetRequest = null
+                scope.launch {
+                    container.socialBackend.reportUser(req.fromUid, reason)
+                    actionFeedback = context.getString(R.string.friends_report_sent)
+                }
+            },
+            onDismiss = { reportTargetRequest = null }
+        )
+    }
+}
+
+@Composable
+private fun FriendRequestRow(
+    request: FriendRequest,
+    busy: Boolean,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onBlock: () -> Unit,
+    onReport: () -> Unit
+) {
+    val colors = LocalTwinColors.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    val sourceLabel = when (request.source) {
+        FriendRequestSource.CODE -> stringResource(R.string.friend_request_source_code)
+        FriendRequestSource.CHALLENGE -> stringResource(R.string.friend_request_source_challenge)
+        FriendRequestSource.SQUAD -> stringResource(R.string.friend_request_source_squad)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.card)
+            .border(1.5.dp, colors.ink, RoundedCornerShape(12.dp))
+            .padding(10.dp)
+            .testTag("friend_request_row_${request.fromUid}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OrbAvatarCircle(
+                orbId = request.fromOrb,
+                label = request.fromName,
+                size = 38.dp,
+                desc = request.fromName
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = request.fromName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${stringResource(R.string.best_label, request.fromBest)} · $sourceLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    maxLines = 1
+                )
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("friend_request_menu_${request.fromUid}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = request.fromName,
+                        tint = colors.ink
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.friends_block)) },
+                        onClick = {
+                            menuExpanded = false
+                            onBlock()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.friends_report)) },
+                        onClick = {
+                            menuExpanded = false
+                            onReport()
+                        }
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TwinButton(
+                text = stringResource(R.string.friend_request_accept),
+                onClick = onAccept,
+                enabled = !busy,
+                minHeight = 48.dp,
+                modifier = Modifier.weight(1f),
+                testTag = "friend_request_accept_${request.fromUid}"
+            )
+            TwinButton(
+                text = stringResource(R.string.friend_request_decline),
+                onClick = onDecline,
+                enabled = !busy,
+                style = TwinButtonStyle.GHOST,
+                minHeight = 48.dp,
+                modifier = Modifier.weight(1f),
+                testTag = "friend_request_decline_${request.fromUid}"
+            )
+        }
     }
 }
 
@@ -720,11 +980,14 @@ private fun FriendStandingRow(
 @Composable
 private fun ChallengeSummaryRow(
     challenge: ChallengeRecord,
-    onOpen: () -> Unit
+    myUid: String,
+    onOpen: () -> Unit,
+    onShare: () -> Unit
 ) {
     val colors = LocalTwinColors.current
     val now = System.currentTimeMillis()
     val expired = challenge.isExpiredAt(now)
+    val canReopenShare = myUid.isNotEmpty() && challenge.fromUid == myUid && challenge.toUid == null && !expired
     val subtitle = if (expired) {
         stringResource(R.string.challenge_expired)
     } else {
@@ -763,10 +1026,27 @@ private fun ChallengeSummaryRow(
                 color = colors.muted
             )
         }
-        TwinChip(
-            text = stringResource(R.string.btn_play),
-            containerColor = colors.laneA
-        )
+        if (canReopenShare) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onShare)
+                    .padding(horizontal = 4.dp)
+                    .testTag("challenge_share_${challenge.code}"),
+                contentAlignment = Alignment.Center
+            ) {
+                TwinChip(
+                    text = stringResource(R.string.btn_share),
+                    containerColor = colors.laneB
+                )
+            }
+        } else {
+            TwinChip(
+                text = stringResource(R.string.btn_play),
+                containerColor = colors.laneA
+            )
+        }
     }
 }
 
@@ -833,6 +1113,20 @@ private fun SquadsTabBody(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val blockedWords = remember(context) { NicknameValidator.loadBlockedWords(context) }
+
+    if (!container.socialBackend.isAvailable) {
+        TwinCard(
+            containerColor = colors.laneB,
+            modifier = Modifier.testTag("squads_unavailable_card")
+        ) {
+            Text(
+                text = stringResource(R.string.social_unavailable),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink
+            )
+        }
+        return
+    }
 
     if (!hasProfile) {
         TwinCard(

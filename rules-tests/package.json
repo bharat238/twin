@@ -1,0 +1,13 @@
+{
+  "name": "twin-firestore-rules-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Emulator unit tests for Twin Firestore security rules (P1 + P2)",
+  "scripts": {
+    "test": "firebase emulators:exec --only firestore \"node --test rules.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.3",
+    "firebase": "^10.14.0"
+  }
+}

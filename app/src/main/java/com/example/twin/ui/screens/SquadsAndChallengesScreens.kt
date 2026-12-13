@@ -517,20 +517,34 @@ fun ChallengeScreen(
     val scope = rememberCoroutineScope()
 
     val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
+    val playerProfile by container.twinRepository.observeProfile()
+        .collectAsStateWithLifecycle(initialValue = com.example.twin.domain.model.PlayerProfile())
     val localState by container.socialBackend.localState.collectAsStateWithLifecycle(initialValue = com.example.twin.data.prefs.SocialLocalState())
+    val outgoingPendingUids by container.socialBackend.outgoingPendingUids.collectAsStateWithLifecycle()
 
     var challenge by remember { mutableStateOf<ChallengeRecord?>(null) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var actionNote by remember { mutableStateOf<String?>(null) }
     var alsoAddFriend by remember { mutableStateOf(true) }
     var showCreateProfileSheet by remember { mutableStateOf(false) }
+    var createProfileForOwnChallenge by remember { mutableStateOf(false) }
 
     LaunchedEffect(challengeCode) {
         loading = true
         errorMsg = null
+        actionNote = null
         container.socialBackend.getChallengeByCode(challengeCode)
             .onSuccess { challenge = it }
-            .onFailure { errorMsg = it.message ?: "Challenge not found" }
+            .onFailure { err ->
+                errorMsg = if ((err as? com.example.twin.domain.social.SocialException)?.reason ==
+                    com.example.twin.domain.social.SocialErrorReason.NOT_FOUND
+                ) {
+                    context.getString(R.string.friends_player_gone)
+                } else {
+                    err.message ?: "Challenge not found"
+                }
+            }
         loading = false
     }
 
@@ -544,13 +558,45 @@ fun ChallengeScreen(
                         return@launch
                     }
             } else {
-                if (alsoAddFriend && !isSelf && record.fromUid !in localState.friendUids) {
-                    runCatching { container.socialBackend.addFriend(record.fromUid) }
+                if (alsoAddFriend && !isSelf &&
+                    record.fromUid !in localState.friendUids &&
+                    record.fromUid !in outgoingPendingUids
+                ) {
+                    runCatching {
+                        container.socialBackend.sendFriendRequest(
+                            record.fromUid,
+                            com.example.twin.domain.social.FriendRequestSource.CHALLENGE
+                        )
+                    }
                 }
                 record
             }
             container.socialBackend.startChallengeRun(accepted)
             onStartGame()
+        }
+    }
+
+    fun makeOwnChallengeFromBest() {
+        if (socialProfile == null) {
+            createProfileForOwnChallenge = true
+            showCreateProfileSheet = true
+            return
+        }
+        val best = maxOf(playerProfile.bestScore, socialProfile?.best ?: 0)
+        if (best < SocialConfig.CHALLENGE_MIN_SCORE) {
+            actionNote = context.getString(R.string.challenge_toast_need_score)
+            return
+        }
+        scope.launch {
+            createOrReuseAndShareChallenge(context, container.socialBackend, best)
+                .onFailure { err ->
+                    val reason = (err as? com.example.twin.domain.social.SocialException)?.reason
+                    errorMsg = if (reason == com.example.twin.domain.social.SocialErrorReason.RATE_LIMITED) {
+                        context.getString(R.string.challenge_toast_rate_limit)
+                    } else {
+                        err.message
+                    }
+                }
         }
     }
 
@@ -592,6 +638,15 @@ fun ChallengeScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     TwinButton(
+                        text = stringResource(R.string.menu_play),
+                        onClick = {
+                            container.socialBackend.clearActiveChallenge()
+                            onStartGame()
+                        },
+                        testTag = "challenge_play_regular_button"
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TwinButton(
                         text = stringResource(R.string.btn_back),
                         onClick = onBack,
                         style = TwinButtonStyle.SECONDARY
@@ -605,6 +660,7 @@ fun ChallengeScreen(
                 val expired = rec.isExpiredAt(now)
                 val myUid = socialProfile?.uid.orEmpty()
                 val isSelf = myUid.isNotEmpty() && myUid == rec.fromUid
+                val claimedByOther = rec.toUid != null && (myUid.isEmpty() || rec.toUid != myUid) && !isSelf
                 val attemptsLeft = if (myUid.isNotEmpty()) rec.attemptsRemainingFor(myUid) else SocialConfig.CHALLENGE_MAX_ATTEMPTS
                 val beaten = myUid.isNotEmpty() && rec.hasBeatenTarget(myUid)
 
@@ -639,7 +695,14 @@ fun ChallengeScreen(
                             },
                             containerColor = colors.card
                         )
-                        if (!isSelf && !expired) {
+                        if (isSelf) {
+                            Text(
+                                text = stringResource(R.string.challenge_self_notice),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.muted,
+                                modifier = Modifier.testTag("challenge_self_notice")
+                            )
+                        } else if (!expired && !claimedByOther) {
                             Text(
                                 text = stringResource(R.string.challenge_attempts_left, attemptsLeft),
                                 style = MaterialTheme.typography.bodyMedium,
@@ -650,7 +713,31 @@ fun ChallengeScreen(
                     }
                 }
 
-                if (!isSelf && !expired && rec.fromUid !in localState.friendUids && rec.fromUid !in localState.blockedUids) {
+                if (claimedByOther) {
+                    TwinCard(containerColor = colors.laneB) {
+                        Text(
+                            text = stringResource(R.string.challenge_claimed_other),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.ink,
+                            modifier = Modifier.testTag("challenge_claimed_other_text")
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        TwinButton(
+                            text = stringResource(R.string.challenge_make_own_btn),
+                            onClick = {
+                                container.audioEngine.playUiTap()
+                                makeOwnChallengeFromBest()
+                            },
+                            testTag = "challenge_make_own_button"
+                        )
+                    }
+                }
+
+                if (!isSelf && !expired && !claimedByOther &&
+                    rec.fromUid !in localState.friendUids &&
+                    rec.fromUid !in localState.blockedUids &&
+                    rec.fromUid !in outgoingPendingUids
+                ) {
                     TwinCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -673,13 +760,17 @@ fun ChallengeScreen(
                 errorMsg?.let { err ->
                     Text(text = err, style = MaterialTheme.typography.bodyMedium, color = colors.orbA)
                 }
+                actionNote?.let { note ->
+                    Text(text = note, style = MaterialTheme.typography.bodyMedium, color = colors.orbB)
+                }
 
-                if (!expired && !isSelf && !beaten && attemptsLeft > 0) {
+                if (!expired && !isSelf && !claimedByOther && !beaten && attemptsLeft > 0) {
                     TwinButton(
                         text = stringResource(R.string.btn_play),
                         onClick = {
                             container.audioEngine.playUiTap()
                             if (socialProfile == null) {
+                                createProfileForOwnChallenge = false
                                 showCreateProfileSheet = true
                             } else {
                                 launchAcceptedChallenge(rec)
@@ -689,59 +780,37 @@ fun ChallengeScreen(
                     )
                 }
 
+                if (expired && !isSelf) {
+                    TwinButton(
+                        text = stringResource(R.string.menu_play),
+                        onClick = {
+                            container.audioEngine.playUiTap()
+                            container.socialBackend.clearActiveChallenge()
+                            onStartGame()
+                        },
+                        testTag = "challenge_play_regular_button"
+                    )
+                }
+
                 if (isSelf) {
                     TwinButton(
                         text = stringResource(R.string.profile_share_invite),
-                        onClick = {
-                            val link = CodeUtils.buildChallengeShareLink(BuildConfig.APPLICATION_ID, rec.code)
-                            val msg = context.getString(
-                                R.string.challenge_share_message,
-                                rec.targetScore,
-                                rec.code,
-                                link
-                            )
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, msg)
-                            }
-                            runCatching {
-                                context.startActivity(
-                                    Intent.createChooser(intent, context.getString(R.string.challenge_screen_title))
-                                )
-                            }
-                        },
+                        onClick = { shareChallengeRecord(context, rec) },
                         testTag = "challenge_share_button"
                     )
-                } else if (beaten || attemptsLeft == 0 || expired) {
+                } else if (!claimedByOther && (beaten || attemptsLeft == 0 || expired)) {
                     TwinButton(
                         text = stringResource(R.string.challenge_rematch),
                         onClick = {
                             container.audioEngine.playUiTap()
                             if (socialProfile == null) {
+                                createProfileForOwnChallenge = false
                                 showCreateProfileSheet = true
                             } else {
                                 scope.launch {
                                     container.socialBackend.createRematch(rec)
                                         .onSuccess { rematch ->
-                                            val link = CodeUtils.buildChallengeShareLink(
-                                                BuildConfig.APPLICATION_ID,
-                                                rematch.code
-                                            )
-                                            val msg = context.getString(
-                                                R.string.challenge_share_message,
-                                                rematch.targetScore,
-                                                rematch.code,
-                                                link
-                                            )
-                                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, msg)
-                                            }
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent.createChooser(intent, context.getString(R.string.challenge_screen_title))
-                                                )
-                                            }
+                                            shareChallengeRecord(context, rematch)
                                         }
                                         .onFailure { errorMsg = it.message }
                                 }
@@ -761,7 +830,11 @@ fun ChallengeScreen(
             onDismiss = { showCreateProfileSheet = false },
             onCreated = {
                 showCreateProfileSheet = false
-                challenge?.let { launchAcceptedChallenge(it) }
+                if (createProfileForOwnChallenge) {
+                    makeOwnChallengeFromBest()
+                } else {
+                    challenge?.let { launchAcceptedChallenge(it) }
+                }
             }
         )
     }

@@ -351,6 +351,13 @@ fun GameOverOverlay(
     onRematchChallenge: (String) -> Unit = {},
     onOpenPremium: () -> Unit = {},
     onDismissMilestoneUpsell: () -> Unit = {},
+    hasPendingInvite: Boolean = false,
+    challengeCreateInFlight: Boolean = false,
+    challengeActionError: String? = null,
+    showAddChallengerPrompt: Boolean = false,
+    challengerPromptName: String? = null,
+    challengerPromptSent: Boolean = false,
+    onAddChallengerFriend: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
@@ -432,6 +439,18 @@ fun GameOverOverlay(
                         )
                     }
                 }
+            }
+
+            if (hasPendingInvite) {
+                Spacer(Modifier.height(8.dp))
+                TwinChip(
+                    text = stringResource(R.string.invite_waiting_chip),
+                    containerColor = colors.laneB,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clickable(enabled = unlocked, onClick = onMenu)
+                        .testTag("gameover_invite_waiting_chip")
+                )
             }
 
             val rankAfter = uiState.worldRankAfterRun
@@ -523,6 +542,29 @@ fun GameOverOverlay(
                         textColor = Color.White,
                         modifier = Modifier.testTag("gameover_rival_slayer_unlocked")
                     )
+                }
+                if (showAddChallengerPrompt && challengerPromptName != null) {
+                    Spacer(Modifier.height(6.dp))
+                    if (challengerPromptSent) {
+                        Text(
+                            text = stringResource(R.string.friend_request_sent, challengerPromptName),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.orbB,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gameover_add_challenger_sent")
+                        )
+                    } else {
+                        TwinButton(
+                            text = stringResource(R.string.challenge_add_challenger_prompt, challengerPromptName),
+                            onClick = onAddChallengerFriend,
+                            style = TwinButtonStyle.GHOST,
+                            enabled = unlocked,
+                            minHeight = 48.dp,
+                            testTag = "gameover_add_challenger_button"
+                        )
+                    }
                 }
             }
 
@@ -627,8 +669,19 @@ fun GameOverOverlay(
                     text = stringResource(R.string.challenge_btn_friend),
                     onClick = { onChallengeFriend(uiState.score) },
                     style = TwinButtonStyle.SECONDARY,
-                    enabled = unlocked,
+                    enabled = unlocked && !challengeCreateInFlight,
                     testTag = "gameover_challenge_friend_button"
+                )
+            }
+
+            if (challengeActionError != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = challengeActionError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.orbA,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().testTag("gameover_challenge_error")
                 )
             }
 

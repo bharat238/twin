@@ -164,6 +164,7 @@ dependencies {
 
 val checkReleaseIds by tasks.registering {
   val allowTestIds = project.findProperty("allowTestIds")?.toString()?.toBoolean() == true
+  val hasGoogleServicesJson = file("google-services.json").exists()
   val appId = providers.gradleProperty("TWIN_APPLICATION_ID")
     .orElse("com.aistudio.twin.rkvmtq")
     .get()
@@ -181,6 +182,11 @@ val checkReleaseIds by tasks.registering {
   doLast {
     if (!allowTestIds) {
       val errors = mutableListOf<String>()
+      if (!hasGoogleServicesJson) {
+        errors.add(
+          "  - app/google-services.json is missing (download it from Firebase Console -> Project settings -> Your Android app and save it at app/google-services.json)"
+        )
+      }
       val lowerAppId = appId.lowercase()
       if (appId.isBlank() || lowerAppId.contains("aistudio") || lowerAppId.contains("example")) {
         errors.add("  - TWIN_APPLICATION_ID = $appId (must not contain 'aistudio' or 'example')")
@@ -199,8 +205,8 @@ val checkReleaseIds by tasks.registering {
       if (errors.isNotEmpty()) {
         val details = errors.joinToString("\n")
         throw GradleException(
-          "Release build blocked: sample or placeholder configuration detected in gradle.properties:\n$details\n" +
-            "Set final production values in gradle.properties, or pass -PallowTestIds=true for local release testing."
+          "Release build blocked: missing Firebase config or sample/placeholder values detected:\n$details\n" +
+            "Place app/google-services.json and set final production values in gradle.properties, or pass -PallowTestIds=true for local release testing."
         )
       }
     }

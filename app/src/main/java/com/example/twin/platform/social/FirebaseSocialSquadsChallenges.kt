@@ -7,6 +7,7 @@ import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
@@ -19,7 +20,6 @@ import com.example.twin.domain.social.SquadSummary
 import com.example.twin.domain.social.WeekClock
 import com.example.twin.platform.analytics.CrashReporter
 import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
@@ -34,6 +34,7 @@ internal class FirebaseSocialSquadsChallenges(
     private val dbProvider: () -> FirebaseFirestore,
     private val ensureReady: () -> Boolean,
     private val ensureAuthUid: suspend () -> Result<String>,
+    private val sendFriendRequestHook: suspend (String, FriendRequestSource) -> Result<Unit>,
     private val activeChallengeState: MutableStateFlow<ActiveChallengeRun?>,
     private val lastChallengeOutcomeState: MutableStateFlow<ChallengeAttemptOutcome?>,
     private val lastPassedRivalState: MutableStateFlow<PassedRivalInfo?>,
@@ -59,72 +60,72 @@ internal class FirebaseSocialSquadsChallenges(
         }
         val uid = ensureAuthUid().getOrElse { return@withContext Result.failure(it) }
         val firestore = dbProvider()
-
-        var code: String? = null
-        val squadId = "sq_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        for (attempt in 0 until SocialConfig.CODE_COLLISION_RETRIES) {
-            val candidate = CodeUtils.generateSquadCode()
-            val codeRef = firestore.collection("squadCodes").document(candidate)
-            val ok = runCatching {
-                firestore.runTransaction { tx ->
-                    if (tx.get(codeRef).exists()) false
-                    else {
-                        tx.set(codeRef, mapOf("squadId" to squadId, "createdAt" to System.currentTimeMillis()))
-                        true
-                    }
-                }.await()
-            }.getOrDefault(false)
-            if (ok) {
-                code = candidate
-                break
-            }
-        }
-        val finalCode = code ?: return@withContext Result.failure(
-            SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate squad code")
-        )
         val now = System.currentTimeMillis()
         val week = WeekClock.weekId(now)
         val weekBest = if (cur.weekId == week) cur.weekBest else 0
+        val squadId = "sq_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val squadRef = firestore.collection("squads").document(squadId)
+        val memberRef = squadRef.collection("members").document(uid)
 
-        return@withContext runCatching {
-            val squadRef = firestore.collection("squads").document(squadId)
-            val memberRef = squadRef.collection("members").document(uid)
-            val batch = firestore.batch()
-            batch.set(
-                squadRef,
-                mapOf(
-                    "name" to cleanName,
-                    "code" to finalCode,
-                    "ownerUid" to uid,
-                    "memberCount" to 1L,
-                    "createdAtMs" to now
-                )
-            )
-            batch.set(memberRef, memberPayload(cur, uid, week, weekBest))
-            batch.commit().await()
-
-            val summary = SquadSummary(
-                squadId = squadId,
-                name = cleanName,
-                code = finalCode,
-                ownerUid = uid,
-                memberCount = 1,
-                myRank = 1,
-                myScore = weekBest,
-                topPlayerName = cur.nickname,
-                topPlayerScore = weekBest,
-                weekId = week,
-                cachedAtMs = now
-            )
-            store.update {
-                it.copy(
-                    squadIds = (it.squadIds + squadId).distinct(),
-                    squadsCache = it.squadsCache.filterNot { s -> s.squadId == squadId } + summary,
-                    hasCompletedSocialAction = true
-                )
+        var allocatedCode: String? = null
+        var lastError: Throwable? = null
+        for (attempt in 0 until SocialConfig.CODE_COLLISION_RETRIES) {
+            val candidate = CodeUtils.generateSquadCode()
+            val codeRef = firestore.collection("squadCodes").document(candidate)
+            val txRes = runCatching {
+                firestore.runTransaction { tx ->
+                    if (tx.get(codeRef).exists()) {
+                        false
+                    } else {
+                        // Atomic transaction satisfies firestore.rules getAfter(squads/{id}).data.ownerUid == auth.uid
+                        tx.set(
+                            squadRef,
+                            mapOf(
+                                "name" to cleanName,
+                                "code" to candidate,
+                                "ownerUid" to uid,
+                                "memberCount" to 1L,
+                                "createdAtMs" to now
+                            )
+                        )
+                        tx.set(memberRef, memberPayload(cur, uid, week, weekBest))
+                        tx.set(codeRef, mapOf("squadId" to squadId, "createdAt" to now))
+                        true
+                    }
+                }.await()
             }
-            summary
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+            if (txRes.getOrNull() == true) {
+                allocatedCode = candidate
+                break
+            }
+            lastError = txRes.exceptionOrNull()
+        }
+
+        val finalCode = allocatedCode ?: return@withContext Result.failure(
+            lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate squad code")
+        )
+
+        val summary = SquadSummary(
+            squadId = squadId,
+            name = cleanName,
+            code = finalCode,
+            ownerUid = uid,
+            memberCount = 1,
+            myRank = 1,
+            myScore = weekBest,
+            topPlayerName = cur.nickname,
+            topPlayerScore = weekBest,
+            weekId = week,
+            cachedAtMs = now
+        )
+        store.update {
+            it.copy(
+                squadIds = (it.squadIds + squadId).distinct(),
+                squadsCache = it.squadsCache.filterNot { s -> s.squadId == squadId } + summary,
+                hasCompletedSocialAction = true
+            )
+        }
+        Result.success(summary)
     }
 
     suspend fun joinSquad(rawCode: String): Result<SquadSummary> = withContext(Dispatchers.IO) {
@@ -255,6 +256,7 @@ internal class FirebaseSocialSquadsChallenges(
     ): Result<SquadDetail> {
         val firestore = dbProvider()
         return runCatching {
+            val cur = store.current()
             val squadSnap = firestore.collection("squads").document(squadId).get().await()
             if (!squadSnap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Squad not found")
             val memberDocs = firestore.collection("squads").document(squadId)
@@ -267,7 +269,9 @@ internal class FirebaseSocialSquadsChallenges(
                 .get()
                 .await()
                 .documents
-            val rawMembers = memberDocs.map { it.toRawSocialPlayer() }.toMutableList()
+            val rawMembers = memberDocs.map { it.toRawSocialPlayer() }
+                .filter { it.uid !in cur.blockedUids }
+                .toMutableList()
             if (rawMembers.none { it.uid == uid }) {
                 val myDoc = firestore.collection("squads").document(squadId)
                     .collection("members").document(uid).get().await()
@@ -299,7 +303,7 @@ internal class FirebaseSocialSquadsChallenges(
             val memberRef = squadRef.collection("members").document(uid)
             firestore.runTransaction { tx ->
                 val sqSnap = tx.get(squadRef)
-                if (tx.get(memberRef).exists()) {
+                if (sqSnap.exists() && tx.get(memberRef).exists()) {
                     tx.delete(memberRef)
                     val curCount = (sqSnap.getLong("memberCount") ?: 1L).coerceAtLeast(1L)
                     tx.update(squadRef, "memberCount", curCount - 1L)
@@ -341,7 +345,7 @@ internal class FirebaseSocialSquadsChallenges(
             val memberRef = squadRef.collection("members").document(memberUid)
             firestore.runTransaction { tx ->
                 val sqSnap = tx.get(squadRef)
-                if (tx.get(memberRef).exists()) {
+                if (sqSnap.exists() && tx.get(memberRef).exists()) {
                     tx.delete(memberRef)
                     val curCount = (sqSnap.getLong("memberCount") ?: 1L).coerceAtLeast(1L)
                     tx.update(squadRef, "memberCount", curCount - 1L)
@@ -352,7 +356,50 @@ internal class FirebaseSocialSquadsChallenges(
         }.onFailure { crashReporter?.recordNonFatal(it) }
     }
 
-    // --- P4: Challenges ---
+    // --- P4 / v7 Challenges ---
+
+    suspend fun createOrReuseChallenge(score: Int): Result<ChallengeRecord> = withContext(Dispatchers.IO) {
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+        if (clamped < SocialConfig.CHALLENGE_MIN_SCORE) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.INVALID_CODE, "Score must be at least 10"))
+        }
+        val now = System.currentTimeMillis()
+        val cachedMatch = cur.challengesCache.firstOrNull { ch ->
+            ch.fromUid == cur.uid &&
+                ch.toUid == null &&
+                ch.status == ChallengeStatus.OPEN &&
+                ch.targetScore == clamped &&
+                !ch.isExpiredAt(now)
+        }
+        if (cachedMatch != null) {
+            // Confirm on server if reachable that it is still unclaimed & unexpired
+            val uid = ensureAuthUid().getOrNull()
+            if (uid != null) {
+                val remote = runCatching {
+                    dbProvider().collection("challenges").document(cachedMatch.id).get().await()
+                }.getOrNull()
+                if (remote != null && remote.exists()) {
+                    val rec = remote.toChallengeRecordWithAttempts(emptyList(), now)
+                    if (rec.toUid == null && rec.status == ChallengeStatus.OPEN && !rec.isExpiredAt(now)) {
+                        return@withContext Result.success(rec)
+                    }
+                }
+            }
+        }
+
+        // Enforce client-side 5 new challenges per hour rate limit
+        val recentCreates = cur.challengeCreateTimestampsMs.filter { now - it < SocialConfig.CHALLENGE_RATE_LIMIT_WINDOW_MS }
+        if (recentCreates.size >= SocialConfig.CHALLENGE_CREATE_RATE_LIMIT_PER_HOUR) {
+            return@withContext Result.failure(
+                SocialException(SocialErrorReason.RATE_LIMITED, "Too many challenges. Try again later")
+            )
+        }
+        createChallenge(clamped, null)
+    }
 
     suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> = withContext(Dispatchers.IO) {
         val cur = store.current()
@@ -365,64 +412,72 @@ internal class FirebaseSocialSquadsChallenges(
         }
         val uid = ensureAuthUid().getOrElse { return@withContext Result.failure(it) }
         val firestore = dbProvider()
+        val now = System.currentTimeMillis()
+        val expiresAt = now + SocialConfig.CHALLENGE_TTL_MS
         val chId = "ch_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        var code: String? = null
+        val chRef = firestore.collection("challenges").document(chId)
+
+        var allocatedCode: String? = null
+        var lastError: Throwable? = null
         for (attempt in 0 until SocialConfig.CODE_COLLISION_RETRIES) {
             val candidate = CodeUtils.generateChallengeCode()
             val codeRef = firestore.collection("challengeCodes").document(candidate)
-            val claimed = runCatching {
+            val payload = hashMapOf<String, Any?>(
+                "code" to candidate,
+                "fromUid" to uid,
+                "fromName" to cur.nickname,
+                "fromOrb" to cur.avatarOrb,
+                "targetScore" to clamped,
+                "toUid" to null,
+                "status" to ChallengeStatus.OPEN.name,
+                "createdAtMs" to now,
+                "expiresAtMs" to expiresAt
+            )
+            val txRes = runCatching {
                 firestore.runTransaction { tx ->
-                    if (tx.get(codeRef).exists()) false
-                    else {
-                        tx.set(codeRef, mapOf("challengeId" to chId, "createdAt" to System.currentTimeMillis()))
+                    if (tx.get(codeRef).exists()) {
+                        false
+                    } else {
+                        // Atomic transaction satisfies getAfter(challenges/{id}).data.fromUid == auth.uid
+                        tx.set(chRef, payload)
+                        tx.set(codeRef, mapOf("challengeId" to chId, "createdAt" to now))
                         true
                     }
                 }.await()
-            }.getOrDefault(false)
-            if (claimed) {
-                code = candidate
+            }
+            if (txRes.getOrNull() == true) {
+                allocatedCode = candidate
                 break
             }
+            lastError = txRes.exceptionOrNull()
         }
-        val finalCode = code ?: return@withContext Result.failure(
-            SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate challenge code")
+
+        val finalCode = allocatedCode ?: return@withContext Result.failure(
+            lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate challenge code")
         )
-        val now = System.currentTimeMillis()
-        val expiresAt = now + SocialConfig.CHALLENGE_TTL_MS
-        val payload = hashMapOf<String, Any?>(
-            "code" to finalCode,
-            "fromUid" to uid,
-            "fromName" to cur.nickname,
-            "fromOrb" to cur.avatarOrb,
-            "targetScore" to clamped,
-            "toUid" to toUid,
-            "status" to ChallengeStatus.OPEN.name,
-            "createdAtMs" to now,
-            "expiresAtMs" to expiresAt,
-            "attempts" to emptyMap<String, List<Int>>()
+
+        val rec = ChallengeRecord(
+            id = chId,
+            code = finalCode,
+            fromUid = uid,
+            fromName = cur.nickname,
+            fromOrb = cur.avatarOrb,
+            targetScore = clamped,
+            toUid = null,
+            status = ChallengeStatus.OPEN,
+            createdAtMs = now,
+            expiresAtMs = expiresAt
         )
-        return@withContext runCatching {
-            firestore.collection("challenges").document(chId).set(payload).await()
-            val rec = ChallengeRecord(
-                id = chId,
-                code = finalCode,
-                fromUid = uid,
-                fromName = cur.nickname,
-                fromOrb = cur.avatarOrb,
-                targetScore = clamped,
-                toUid = toUid,
-                status = ChallengeStatus.OPEN,
-                createdAtMs = now,
-                expiresAtMs = expiresAt
+        store.update {
+            val prunedTimestamps = it.challengeCreateTimestampsMs
+                .filter { ts -> now - ts < SocialConfig.CHALLENGE_RATE_LIMIT_WINDOW_MS } + now
+            it.copy(
+                challengesCache = listOf(rec) + it.challengesCache.filterNot { c -> c.id == chId },
+                challengeCreateTimestampsMs = prunedTimestamps,
+                hasCompletedSocialAction = true
             )
-            store.update {
-                it.copy(
-                    challengesCache = listOf(rec) + it.challengesCache.filterNot { c -> c.id == chId },
-                    hasCompletedSocialAction = true
-                )
-            }
-            rec
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }
+        Result.success(rec)
     }
 
     suspend fun getChallengeByCode(rawCode: String): Result<ChallengeRecord> = withContext(Dispatchers.IO) {
@@ -430,13 +485,16 @@ internal class FirebaseSocialSquadsChallenges(
             ?: return@withContext Result.failure(SocialException(SocialErrorReason.INVALID_CODE, "Invalid challenge code"))
         ensureAuthUid().getOrElse { return@withContext Result.failure(it) }
         val firestore = dbProvider()
+        val now = System.currentTimeMillis()
         return@withContext runCatching {
             val codeSnap = firestore.collection("challengeCodes").document(code).get().await()
             val chId = codeSnap.getString("challengeId")
                 ?: throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
-            val chSnap = firestore.collection("challenges").document(chId).get().await()
+            val chRef = firestore.collection("challenges").document(chId)
+            val chSnap = chRef.get().await()
             if (!chSnap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
-            chSnap.toChallengeRecord()
+            val attemptDocs = chRef.collection("attempts").limit(10).get().await().documents
+            chSnap.toChallengeRecordWithAttempts(attemptDocs, now)
         }.onFailure { crashReporter?.recordNonFatal(it) }
     }
 
@@ -453,22 +511,23 @@ internal class FirebaseSocialSquadsChallenges(
             val updated = firestore.runTransaction { tx ->
                 val snap = tx.get(chRef)
                 if (!snap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
-                val rec = snap.toChallengeRecord()
+                val rec = snap.toChallengeRecordWithAttempts(emptyList(), now)
                 if (rec.isExpiredAt(now)) throw SocialException(SocialErrorReason.EXPIRED, "Challenge expired")
                 if (rec.fromUid == uid) throw SocialException(SocialErrorReason.SELF_ACTION, "Cannot accept your own challenge")
                 if (rec.toUid != null && rec.toUid != uid) {
                     throw SocialException(SocialErrorReason.ALREADY_ADDED, "Challenge already claimed")
                 }
-                tx.set(
-                    chRef,
-                    mapOf(
-                        "toUid" to uid,
-                        "toName" to cur.nickname,
-                        "toOrb" to cur.avatarOrb,
-                        "status" to ChallengeStatus.ACCEPTED.name
-                    ),
-                    SetOptions.merge()
-                )
+                if (rec.toUid == null) {
+                    tx.update(
+                        chRef,
+                        mapOf(
+                            "toUid" to uid,
+                            "toName" to cur.nickname,
+                            "toOrb" to cur.avatarOrb,
+                            "status" to ChallengeStatus.ACCEPTED.name
+                        )
+                    )
+                }
                 rec.copy(
                     toUid = uid,
                     toName = cur.nickname,
@@ -477,36 +536,39 @@ internal class FirebaseSocialSquadsChallenges(
                 )
             }.await()
 
-            if (alsoAddFriend && updated.fromUid !in cur.blockedUids) {
-                val batch = firestore.batch()
-                val f1 = firestore.collection("users").document(uid).collection("friends").document(updated.fromUid)
-                val f2 = firestore.collection("users").document(updated.fromUid).collection("friends").document(uid)
-                batch.set(f1, mapOf("addedAtMs" to now, "uid" to updated.fromUid))
-                batch.set(f2, mapOf("addedAtMs" to now, "uid" to uid))
-                runCatching { batch.commit().await() }
+            val attemptDocs = runCatching { chRef.collection("attempts").limit(10).get().await().documents }
+                .getOrDefault(emptyList())
+            val withAttempts = updated.copy(attemptsByUid = parseAttemptDocs(attemptDocs))
+
+            // Consent flow: send friend request AFTER claim succeeds (never write friend edge directly)
+            if (alsoAddFriend && updated.fromUid !in cur.blockedUids && updated.fromUid !in cur.friendUids) {
+                runCatching { sendFriendRequestHook(updated.fromUid, FriendRequestSource.CHALLENGE) }
             }
+
             store.update {
                 it.copy(
-                    friendUids = if (alsoAddFriend && updated.fromUid !in it.blockedUids) it.friendUids + updated.fromUid else it.friendUids,
-                    challengesCache = listOf(updated) + it.challengesCache.filterNot { c -> c.id == challengeId },
+                    challengesCache = listOf(withAttempts) + it.challengesCache.filterNot { c -> c.id == challengeId },
                     hasCompletedSocialAction = true
                 )
             }
-            updated
+            withAttempts
         }.onFailure { crashReporter?.recordNonFatal(it) }
     }
 
     suspend fun startChallengeRun(challenge: ChallengeRecord) {
         val cur = store.current()
-        val opponentName = if (cur.uid == challenge.fromUid) challenge.toName ?: "Rival" else challenge.fromName
-        val opponentOrb = if (cur.uid == challenge.fromUid) challenge.toOrb ?: "orb_classic" else challenge.fromOrb
+        val isCreator = cur.uid == challenge.fromUid
+        val opponentUid = if (isCreator) challenge.toUid else challenge.fromUid
+        val opponentName = if (isCreator) challenge.toName ?: "Rival" else challenge.fromName
+        val opponentOrb = if (isCreator) challenge.toOrb ?: "orb_classic" else challenge.fromOrb
         activeChallengeState.value = ActiveChallengeRun(
             challengeId = challenge.id,
             code = challenge.code,
             targetScore = challenge.targetScore,
             opponentName = opponentName,
             opponentOrb = opponentOrb,
-            attemptsUsedBefore = challenge.attemptsFor(cur.uid).size
+            attemptsUsedBefore = challenge.attemptsFor(cur.uid).size,
+            opponentUid = opponentUid
         )
     }
 
@@ -521,37 +583,36 @@ internal class FirebaseSocialSquadsChallenges(
 
         val result = runCatching {
             val chRef = firestore.collection("challenges").document(active.challengeId)
-            val outcome = firestore.runTransaction { tx ->
-                val snap = tx.get(chRef)
-                if (!snap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
-                val rec = snap.toChallengeRecord()
-                if (rec.isExpiredAt(now)) throw SocialException(SocialErrorReason.EXPIRED, "Challenge expired")
-                val prev = rec.attemptsFor(uid)
-                if (prev.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
-                    throw SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left")
-                }
-                val nextAttempts = prev + clamped
-                val bestAttempt = nextAttempts.maxOrNull() ?: clamped
-                val won = clamped > rec.targetScore || bestAttempt > rec.targetScore
-                val left = (SocialConfig.CHALLENGE_MAX_ATTEMPTS - nextAttempts.size).coerceAtLeast(0)
-                val nextStatus = if (won || left == 0) ChallengeStatus.DONE else ChallengeStatus.ACCEPTED
-                tx.update(
-                    chRef,
-                    mapOf(
-                        "attempts.$uid" to nextAttempts,
-                        "status" to nextStatus.name
-                    )
-                )
-                val updatedRec = rec.copy(
-                    status = nextStatus,
-                    attemptsByUid = rec.attemptsByUid + (uid to nextAttempts)
-                )
-                val firstWin = won && (prev.maxOrNull() ?: -1) <= rec.targetScore
-                updatedRec to Triple(won, left, firstWin)
-            }.await()
+            val snap = chRef.get().await()
+            if (!snap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
+            val attemptDocs = chRef.collection("attempts").limit(10).get().await().documents
+            val rec = snap.toChallengeRecordWithAttempts(attemptDocs, now)
+            if (rec.isExpiredAt(now)) throw SocialException(SocialErrorReason.EXPIRED, "Challenge expired")
+            val prev = rec.attemptsFor(uid)
+            if (prev.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
+                throw SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left")
+            }
 
-            val (updatedRec, meta) = outcome
-            val (won, left, firstWin) = meta
+            val nextIndex = prev.size + 1
+            val attemptDocId = "${uid}_$nextIndex"
+            chRef.collection("attempts").document(attemptDocId).set(
+                mapOf(
+                    "uid" to uid,
+                    "score" to clamped,
+                    "atMs" to now
+                )
+            ).await()
+
+            val nextAttempts = prev + clamped
+            val bestAttempt = nextAttempts.maxOrNull() ?: clamped
+            val won = clamped > rec.targetScore || bestAttempt > rec.targetScore
+            val left = (SocialConfig.CHALLENGE_MAX_ATTEMPTS - nextAttempts.size).coerceAtLeast(0)
+            val nextStatus = if (won || left == 0) ChallengeStatus.DONE else ChallengeStatus.ACCEPTED
+            val updatedRec = rec.copy(
+                status = nextStatus,
+                attemptsByUid = rec.attemptsByUid + (uid to nextAttempts)
+            )
+            val firstWin = won && (prev.maxOrNull() ?: -1) <= rec.targetScore
             val nextWins = if (firstWin) cur.challengeWinsCount + 1 else cur.challengeWinsCount
             store.update {
                 it.copy(
@@ -574,7 +635,8 @@ internal class FirebaseSocialSquadsChallenges(
                 attemptsLeft = left,
                 expired = false,
                 rivalSlayerJustUnlocked = newlyUnlocked,
-                totalChallengeWins = nextWins
+                totalChallengeWins = nextWins,
+                opponentUid = active.opponentUid ?: if (uid == rec.fromUid) rec.toUid else rec.fromUid
             )
             lastChallengeOutcomeState.value = finalOutcome
             finalOutcome
@@ -604,10 +666,10 @@ internal class FirebaseSocialSquadsChallenges(
             val merged = (fromDocs + toDocs)
                 .distinctBy { it.id }
                 .map { doc ->
-                    val rec = doc.toChallengeRecord()
-                    if (rec.isExpiredAt(now) && rec.status != ChallengeStatus.DONE) {
-                        rec.copy(status = ChallengeStatus.EXPIRED)
-                    } else rec
+                    val attemptDocs = runCatching {
+                        doc.reference.collection("attempts").limit(10).get().await().documents
+                    }.getOrDefault(emptyList())
+                    doc.toChallengeRecordWithAttempts(attemptDocs, now)
                 }
                 .sortedByDescending { it.createdAtMs }
             store.update { it.copy(challengesCache = merged) }
@@ -656,27 +718,52 @@ internal class FirebaseSocialSquadsChallenges(
     )
 }
 
-private fun DocumentSnapshot.toChallengeRecord(): ChallengeRecord {
-    @Suppress("UNCHECKED_CAST")
-    val rawAttempts = get("attempts") as? Map<String, List<Any?>> ?: emptyMap()
-    val parsedAttempts = rawAttempts.mapValues { (_, list) ->
-        list.mapNotNull { (it as? Number)?.toInt() }
+private fun parseAttemptDocs(attemptDocs: List<DocumentSnapshot>): Map<String, List<Int>> {
+    val byUid = LinkedHashMap<String, MutableList<Pair<Long, Int>>>()
+    attemptDocs.forEach { doc ->
+        val uid = doc.getString("uid") ?: return@forEach
+        val score = (doc.getLong("score") ?: return@forEach).toInt()
+        val atMs = doc.getLong("atMs") ?: 0L
+        byUid.getOrPut(uid) { mutableListOf() }.add(atMs to score)
     }
+    return byUid.mapValues { (_, list) -> list.sortedBy { it.first }.map { it.second } }
+}
+
+private fun DocumentSnapshot.toChallengeRecordWithAttempts(
+    attemptDocs: List<DocumentSnapshot>,
+    nowMs: Long
+): ChallengeRecord {
+    val parsedAttempts = parseAttemptDocs(attemptDocs)
+    val toUid = getString("toUid")
+    val targetScore = (getLong("targetScore") ?: 10L).toInt()
+    val expiresAtMs = getLong("expiresAtMs") ?: 0L
+    val storedStatus = runCatching {
+        ChallengeStatus.valueOf(getString("status") ?: "OPEN")
+    }.getOrDefault(ChallengeStatus.OPEN)
+
+    val receiverAttempts = if (toUid != null) parsedAttempts[toUid].orEmpty() else emptyList()
+    val receiverDone = receiverAttempts.any { it > targetScore } ||
+        receiverAttempts.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS
+    val effectiveStatus = when {
+        storedStatus == ChallengeStatus.DONE || receiverDone -> ChallengeStatus.DONE
+        nowMs >= expiresAtMs || storedStatus == ChallengeStatus.EXPIRED -> ChallengeStatus.EXPIRED
+        toUid != null -> ChallengeStatus.ACCEPTED
+        else -> storedStatus
+    }
+
     return ChallengeRecord(
         id = id,
         code = getString("code") ?: "",
         fromUid = getString("fromUid") ?: "",
         fromName = getString("fromName") ?: "Player",
         fromOrb = getString("fromOrb") ?: "orb_classic",
-        targetScore = (getLong("targetScore") ?: 10L).toInt(),
-        toUid = getString("toUid"),
+        targetScore = targetScore,
+        toUid = toUid,
         toName = getString("toName"),
         toOrb = getString("toOrb"),
-        status = runCatching {
-            ChallengeStatus.valueOf(getString("status") ?: "OPEN")
-        }.getOrDefault(ChallengeStatus.OPEN),
+        status = effectiveStatus,
         createdAtMs = getLong("createdAtMs") ?: 0L,
-        expiresAtMs = getLong("expiresAtMs") ?: 0L,
+        expiresAtMs = expiresAtMs,
         attemptsByUid = parsedAttempts
     )
 }

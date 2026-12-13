@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -20,12 +21,16 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.WeekClock
 import com.example.twin.platform.games.FakePlayGamesManager
 import com.example.twin.platform.games.MyRank
+import com.example.twin.platform.social.FakeSocialBackend
+import com.example.twin.platform.social.RawSocialPlayer
 import com.example.twin.ui.screens.MenuScreen
 import com.example.twin.ui.theme.TwinTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -51,6 +56,7 @@ class MenuModulesUiTest {
         fakeGames?.setTestSignedIn(false, null)
         fakeGames?.fakeMyRank = null
         fakeGames?.simulateRankOffline = false
+        runBlocking { app.container.socialBackend.deleteProfile() }
     }
 
     private fun pump(steps: Int = 10, stepMs: Long = 16L) {
@@ -63,7 +69,7 @@ class MenuModulesUiTest {
 
     @Test
     @Config(qualifiers = "w360dp-h640dp")
-    fun `compact 360x640 at 1_3x font scale keeps PLAY centered within 8 percent and displays M1 and M2`() {
+    fun `compact 360x640 at 1_3x font scale keeps PLAY centered within 8 percent and shows RankHero and ChallengeFriendCard`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         val fakeGames = app.container.playGamesManager as FakePlayGamesManager
         fakeGames.setTestSignedIn(true, "Player")
@@ -100,12 +106,14 @@ class MenuModulesUiTest {
 
         composeRule.onNodeWithTag("menu_rank_hero").assertIsDisplayed()
         composeRule.onNodeWithText("#1,200").assertIsDisplayed()
-        composeRule.onNodeWithTag("menu_goal_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_challenge_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_challenge_send").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_streak_chip").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_play_button").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_ranking_button").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_skins_button").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_settings_button").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("menu_goal_strip").fetchSemanticsNodes().isEmpty())
 
         val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
         val playBounds = composeRule.onNodeWithTag("menu_play_button").getUnclippedBoundsInRoot()
@@ -125,7 +133,7 @@ class MenuModulesUiTest {
 
     @Test
     @Config(qualifiers = "w360dp-h560dp")
-    fun `short 360x560 hides M2 first while keeping M1 and PLAY visible`() {
+    fun `short 360x560 hides streak strip first while keeping RankHero, ChallengeFriendCard, and PLAY visible`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         val today = LocalDate.now().toEpochDay()
 
@@ -154,15 +162,16 @@ class MenuModulesUiTest {
         }
         pump(12)
 
-        assertTrue(composeRule.onAllNodesWithTag("menu_goal_strip").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("menu_streak_chip").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("menu_rank_hero").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_challenge_card").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_play_button").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_ranking_button").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w320dp-h480dp")
-    fun `very short 320x480 hides both M2 and M1 while keeping PLAY visible`() {
+    fun `very short 320x480 hides streak and RankHero while keeping PLAY visible`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         val today = LocalDate.now().toEpochDay()
 
@@ -191,16 +200,16 @@ class MenuModulesUiTest {
         }
         pump(12)
 
-        assertTrue(composeRule.onAllNodesWithTag("menu_goal_strip").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("menu_streak_chip").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("menu_rank_hero").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("menu_play_button").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `new player sees First Run and Daily Tip without streak chip, and ready goal opens Skins`() {
+    fun `new player sees First Run, Daily Tip, and locked ChallengeFriendCard without streak chip, PLAY centered within 8 percent`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
-        var openedSkins = 0
+        runBlocking { app.container.socialBackend.createProfile("Starter", "orb_classic", 0, 0) }
 
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
@@ -211,7 +220,7 @@ class MenuModulesUiTest {
                     settings = GameSettings(reducedMotion = true, hasSeenHowTo = true),
                     onPlay = {},
                     onOpenRanking = {},
-                    onOpenSkins = { openedSkins++ },
+                    onOpenSkins = {},
                     onOpenSettings = {},
                     onOpenPremium = {},
                     onExitApp = {}
@@ -222,21 +231,39 @@ class MenuModulesUiTest {
 
         composeRule.onNodeWithTag("menu_rank_hero").assertIsDisplayed()
         composeRule.onNodeWithText("Score 10 to enter the ranking").assertIsDisplayed()
-        composeRule.onNodeWithTag("menu_goal_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_challenge_card").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_daily_tip").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("menu_streak_chip").fetchSemanticsNodes().isEmpty())
 
-        // Clicking goal strip when coins < price does not navigate
-        composeRule.onNodeWithTag("menu_goal_strip").performClick()
-        assertEquals(0, openedSkins)
+        // Verify PLAY remains within 8% of vertical center on 411x891
+        val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val playBounds = composeRule.onNodeWithTag("menu_play_button").getUnclippedBoundsInRoot()
+        val rootHeight = (rootBounds.bottom - rootBounds.top).value
+        val driftFraction = abs(((playBounds.top + playBounds.bottom) / 2f).value - ((rootBounds.top + rootBounds.bottom) / 2f).value) / rootHeight
+        assertTrue("PLAY drift $driftFraction exceeded 8%", driftFraction <= 0.08f)
+
+        // Clicking locked Challenge card triggers explanation snackbar
+        composeRule.onNodeWithTag("menu_challenge_card").performClick()
+        pump(8)
+        composeRule.onNodeWithText("Reach a score of 10 first").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `signed out record holder sees sign-in hint and affordable goal strip opens Skins`() {
+    fun `signed out record holder sees sign-in hint, ChallengeFriendCard, and compete badge caps at 9+`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         val today = LocalDate.now().toEpochDay()
-        var openedSkins = 0
+        val week = WeekClock.weekId(System.currentTimeMillis())
+        val fake = app.container.socialBackend as FakeSocialBackend
+        runBlocking {
+            fake.createProfile("PlayerMe", "orb_classic", 81, 5).getOrThrow()
+            for (i in 1..10) {
+                val uid = "req_$i"
+                fake.seedTestPlayer(RawSocialPlayer(uid, "Player$i", "orb_teal", "TW-REQ23%d%d".format(i / 10 + 2, (i % 8) + 2), 50, week, 50, 100L + i))
+                fake.seedIncomingFriendRequest(uid, FriendRequestSource.CODE, createdAtMs = 1000L + i)
+            }
+            fake.loadFriendRequests(forceRefresh = true).getOrThrow()
+        }
 
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
@@ -254,7 +281,7 @@ class MenuModulesUiTest {
                     ),
                     onPlay = {},
                     onOpenRanking = {},
-                    onOpenSkins = { openedSkins++ },
+                    onOpenSkins = {},
                     onOpenSettings = {},
                     onOpenPremium = {},
                     onExitApp = {}
@@ -268,9 +295,8 @@ class MenuModulesUiTest {
         composeRule.onNode(
             hasText("BEST 81") and hasAnyAncestor(hasTestTag("menu_rank_hero"))
         ).assertIsDisplayed()
-        composeRule.onNodeWithText("READY TO UNLOCK", ignoreCase = true).assertIsDisplayed()
         composeRule.onNodeWithTag("menu_streak_chip").assertIsDisplayed()
-        composeRule.onNodeWithTag("menu_goal_strip").performClick()
-        assertEquals(1, openedSkins)
+        composeRule.onNodeWithTag("menu_compete_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_compete_badge").assertTextEquals("9+")
     }
 }

@@ -32,6 +32,7 @@ import com.example.twin.platform.notifications.TwinReminderPolicy
 import com.example.twin.platform.social.FakeSocialBackend
 import com.example.twin.platform.social.FirebaseSocialBackend
 import com.example.twin.platform.social.SocialBackend
+import com.example.twin.platform.social.UnavailableSocialBackend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,14 +51,16 @@ class AppContainer(
     val useRealAds: Boolean = BuildConfig.ENABLE_REAL_ADS,
     val useRealBilling: Boolean = BuildConfig.ENABLE_REAL_BILLING,
     val useRealPlayGames: Boolean = BuildConfig.ENABLE_REAL_PLAY_GAMES,
-    val useRealSocial: Boolean = BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL
+    val useRealSocial: Boolean = BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL,
+    val isReleaseBuild: Boolean = !BuildConfig.DEBUG
 ) {
     constructor(context: Context, useRealSdks: Boolean) : this(
         context = context,
         useRealAds = useRealSdks && BuildConfig.ENABLE_REAL_ADS,
         useRealBilling = useRealSdks && BuildConfig.ENABLE_REAL_BILLING,
         useRealPlayGames = useRealSdks && BuildConfig.ENABLE_REAL_PLAY_GAMES,
-        useRealSocial = useRealSdks && BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL
+        useRealSocial = useRealSdks && BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL,
+        isReleaseBuild = !BuildConfig.DEBUG
     )
 
     private val appContext = context.applicationContext
@@ -88,15 +91,15 @@ class AppContainer(
         val milestoneHook: suspend (Int) -> Boolean = { wins ->
             twinRepository.syncChallengeWinMilestone(wins)
         }
-        if (useRealSocial) {
-            FirebaseSocialBackend(
+        when {
+            useRealSocial -> FirebaseSocialBackend(
                 context = appContext,
                 store = socialStore,
                 crashReporter = crashReporter,
                 onChallengeWinMilestone = milestoneHook
             )
-        } else {
-            FakeSocialBackend(
+            isReleaseBuild -> UnavailableSocialBackend(store = socialStore)
+            else -> FakeSocialBackend(
                 store = socialStore,
                 onChallengeWinMilestone = milestoneHook
             )
@@ -158,7 +161,7 @@ class AppContainer(
 
     suspend fun recordAppOpenedToday() {
         val now = System.currentTimeMillis()
-        val today = TwinReminderPolicy.istDayKey(now)
+        val today = TwinReminderPolicy.localDayKey(now)
         socialStore.update { cur ->
             cur.copy(
                 lastAppOpenedDayIst = today,

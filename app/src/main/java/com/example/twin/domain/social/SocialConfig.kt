@@ -27,6 +27,9 @@ object SocialConfig {
     const val CHALLENGE_MIN_SCORE = 10
     const val CHALLENGE_MAX_ATTEMPTS = 3
     const val CHALLENGE_TTL_MS = 48L * 60L * 60L * 1000L
+    const val CHALLENGE_CREATE_RATE_LIMIT_PER_HOUR = 5
+    const val CHALLENGE_RATE_LIMIT_WINDOW_MS = 60L * 60L * 1000L
+    const val FRIEND_REQUEST_DECLINE_COOLDOWN_MS = 24L * 60L * 60L * 1000L
 
     const val MAX_PLAUSIBLE_SCORE = 400
     const val WRITE_COOLDOWN_MS = 5_000L

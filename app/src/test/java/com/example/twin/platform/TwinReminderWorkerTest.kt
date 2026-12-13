@@ -25,6 +25,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.Instant
+import java.time.ZoneId
 import java.time.ZonedDateTime
 
 @RunWith(RobolectricTestRunner::class)
@@ -70,10 +72,10 @@ class TwinReminderWorkerTest {
     }
 
     @Test
-    fun `priority selector picks expiring challenge over friend over squad reset over world over idle`() {
+    fun `priority selector picks expiring challenge over friend over squad reset over world over pending requests over idle`() {
         val sundayNight = ZonedDateTime.of(2026, 12, 13, 20, 0, 0, 0, WeekClock.IST_ZONE)
             .toInstant().toEpochMilli()
-        val full = baseState(sundayNight)
+        val full = baseState(sundayNight).copy(pendingRequestCount = 2)
 
         val p1 = TwinReminderPolicy.evaluate(full, localHour24 = 18, nowMs = sundayNight, cachedWorldRank = 420L)
         assertEquals(ReminderKind.CHALLENGE_EXPIRING, p1.candidate?.kind)
@@ -108,7 +110,21 @@ class TwinReminderWorkerTest {
             nowMs = sundayNight,
             cachedWorldRank = 0L
         )
-        assertEquals(ReminderKind.COMEBACK_IDLE, p5.candidate?.kind)
+        assertEquals(ReminderKind.FRIEND_REQUESTS_WAITING, p5.candidate?.kind)
+        assertEquals("2 friend requests waiting", p5.candidate?.title)
+
+        val p6 = TwinReminderPolicy.evaluate(
+            full.copy(
+                challengesCache = emptyList(),
+                friendsCache = emptyList(),
+                squadsCache = emptyList(),
+                pendingRequestCount = 0
+            ),
+            localHour24 = 18,
+            nowMs = sundayNight,
+            cachedWorldRank = 0L
+        )
+        assertEquals(ReminderKind.COMEBACK_IDLE, p6.candidate?.kind)
     }
 
     @Test
@@ -125,7 +141,7 @@ class TwinReminderWorkerTest {
         assertEquals("quiet_hours", quiet.suppressReason)
 
         val dailyCap = TwinReminderPolicy.evaluate(
-            full.copy(lastNotificationSentDayIst = TwinReminderPolicy.istDayKey(now)),
+            full.copy(lastNotificationSentDayIst = TwinReminderPolicy.localDayKey(now)),
             localHour24 = 12,
             nowMs = now,
             cachedWorldRank = 100L
@@ -133,7 +149,7 @@ class TwinReminderWorkerTest {
         assertEquals("daily_cap", dailyCap.suppressReason)
 
         val playedToday = TwinReminderPolicy.evaluate(
-            full.copy(lastAppOpenedDayIst = TwinReminderPolicy.istDayKey(now)),
+            full.copy(lastAppOpenedDayIst = TwinReminderPolicy.localDayKey(now)),
             localHour24 = 12,
             nowMs = now,
             cachedWorldRank = 100L
@@ -168,6 +184,35 @@ class TwinReminderWorkerTest {
     }
 
     @Test
+    fun `localDayKey respects device timezone for Asia_Kolkata and America_Los_Angeles`() {
+        val instantMs = Instant.parse("2026-12-13T03:00:00Z").toEpochMilli()
+        val ist = ZoneId.of("Asia/Kolkata") // 2026-12-13 08:30 IST
+        val la = ZoneId.of("America/Los_Angeles") // 2026-12-12 19:30 PST
+
+        assertEquals("2026-12-13", TwinReminderPolicy.localDayKey(instantMs, ist))
+        assertEquals("2026-12-12", TwinReminderPolicy.localDayKey(instantMs, la))
+
+        val stateOpenedOn12th = baseState(instantMs).copy(lastAppOpenedDayIst = "2026-12-12")
+        val laEval = TwinReminderPolicy.evaluate(
+            stateOpenedOn12th,
+            localHour24 = 19,
+            nowMs = instantMs,
+            cachedWorldRank = 100L,
+            zoneId = la
+        )
+        assertEquals("played_today", laEval.suppressReason)
+
+        val istEval = TwinReminderPolicy.evaluate(
+            stateOpenedOn12th,
+            localHour24 = 9,
+            nowMs = instantMs,
+            cachedWorldRank = 100L,
+            zoneId = ist
+        )
+        assertEquals(ReminderKind.CHALLENGE_EXPIRING, istEval.candidate?.kind)
+    }
+
+    @Test
     fun `reminder worker executes cleanly with WorkManager test builder and records send day`() = runTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val now = 1_797_000_000_000L
@@ -187,6 +232,7 @@ class TwinReminderWorkerTest {
                     socialBackendOverride = null,
                     localHourOverride = 15,
                     nowMsOverride = now,
+                    zoneIdOverride = ZoneId.of("America/Los_Angeles"),
                     postNotificationOverride = { candidate ->
                         delivered.add(candidate.kind)
                         true
@@ -198,7 +244,10 @@ class TwinReminderWorkerTest {
         val result = worker.doWork()
         assertEquals(ListenableWorker.Result.success(), result)
         assertEquals(listOf(ReminderKind.CHALLENGE_EXPIRING), delivered)
-        assertNotNull(store.current().lastNotificationSentDayIst.takeIf { it.isNotBlank() })
+        assertEquals(
+            TwinReminderPolicy.localDayKey(now, ZoneId.of("America/Los_Angeles")),
+            store.current().lastNotificationSentDayIst
+        )
         assertFalse(store.current().lastNotificationOpenedConfirmed)
     }
 }

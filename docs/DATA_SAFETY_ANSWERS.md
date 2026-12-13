@@ -9,8 +9,8 @@
 |---|---|---|
 | Does your app collect or share any of the required user data types? | **Yes** | Firebase Auth/Firestore (optional social profile & scores), Google AdMob/UMP, Play Games Services v2, and Google Play Billing. |
 | Is all of the user data collected by your app encrypted in transit? | **Yes** | Firebase Auth/Firestore, Play Services, AdMob, UMP, and Play Billing communicate over HTTPS/TLS. |
-| Do you allow users to create an account in your app? | **Yes** *(anonymous social profile)* | Creating a **Player Profile** signs into Firebase Anonymous Auth and stores nickname, orb skin, friend/squad/challenge links, and scores. Twin also works completely without creating a profile. |
-| Account / Data deletion URL & in-app path | **In-app:** **Menu -> Profile Avatar -> Delete My Profile** (2-step confirm removes Firestore `users/{uid}`, friend links, and squad memberships). **Web URL:** Host an informational page at your site (see `docs/RELEASE_CHECKLIST.md`) explaining the in-app path and `[CONTACT EMAIL]` assistance. | Local Room/DataStore data can also be wiped in **Settings -> Reset Local Progress** or by uninstalling; Play Games scores are managed via Google Account. |
+| Do you allow users to create an account in your app? | **Yes** *(anonymous social profile)* | Creating a **Player Profile** signs into Firebase Anonymous Auth and stores nickname, orb skin, consent-based friend requests & connections, block list, squad/challenge links, and scores. Twin also works completely without creating a profile. |
+| Account / Data deletion URL & in-app path | **In-app:** **Menu -> Profile Avatar -> Delete My Profile** (2-step confirm removes Firestore `users/{uid}`, `friendCodes`, owned friend/block subcollections, outgoing friend requests, and squad memberships). **Web URL:** Host an informational page at your site (see `docs/RELEASE_CHECKLIST.md`) explaining the in-app path and `[CONTACT EMAIL]` assistance. | Local Room/DataStore data can also be wiped in **Settings -> Reset Local Progress** or by uninstalling; Play Games scores are managed via Google Account. |
 
 ---
 
@@ -18,8 +18,8 @@
 
 | Category -> Data Type | Collected | Shared | Ephemeral? | Required or Optional? | Purposes | Source in Twin |
 |---|---|---|---|---|---|---|
-| **Personal info -> User IDs / In-game Nickname** | **Yes** | **No** *(displayed to friends/squadmates inside the app by mutual code/link)* | No | Optional (user chooses whether to create a social profile) | App functionality (Friends, Squads, Challenges) | `firebase-auth`, `firebase-firestore` |
-| **App activity -> Game scores & challenge attempts** | **Yes** | **No** | No | Optional (only when social profile or Play Games is used) | App functionality (Friends, Squads, Challenges, World Ranking) | `firebase-firestore`, `play-services-games-v2` |
+| **Personal info -> User IDs / In-game Nickname** | **Yes** | **Yes (within app)** *(nickname, orb avatar, and best score are visible to signed-in players on lookups, squads, challenges, and friends lists)* | No | Optional (user chooses whether to create a social profile) | App functionality (Consent-based Friends, Squads, Challenges) | `firebase-auth`, `firebase-firestore` |
+| **App activity -> Game scores, friend requests & challenge attempts** | **Yes** | **Yes (within app)** *(scores and friend request metadata shared with request counterparties / squad members)* | No | Optional (only when social profile or Play Games is used) | App functionality (Friends, Squads, Challenges, World Ranking) | `firebase-firestore`, `play-services-games-v2` |
 | **Device or other IDs -> Advertising ID (`AD_ID`) / App set ID** | **Yes** | **Yes** (with Google AdMob) | No | Optional (user can opt out / go Ad-Free / UMP consent) | Advertising or marketing; Analytics; Fraud prevention, security, and compliance | `play-services-ads` + UMP |
 | **App activity -> App interactions (ad impressions/clicks)** | **Yes** | **Yes** (with Google AdMob) | No | Optional / automatic when ads are shown | Advertising or marketing; Analytics | `play-services-ads` |
 | **Financial info -> Purchase history (`ad_free_monthly`, `ad_free_lifetime`)** | **Yes** | **No** | No | Optional (only if user purchases Ad-Free) | App functionality (grant & restore Ad-Free entitlement) | `billing-ktx` |

@@ -29,12 +29,12 @@ Fill out:
 - **Store listing assets**: Phone screenshots (`1080x1920`, at least 4), feature graphic (`1024x500`), app icon (`512x512`). See `docs/STORE_LISTING.md`.
 
 ## C. Firebase Social Backend (Friends, Squads, Challenges)
-Twin ships offline-safe with `FakeSocialBackend` whenever `app/google-services.json` is absent or `TWIN_ENABLE_REAL_SOCIAL=false`. To enable the real Spark-plan (free tier) backend:
+Debug and automated test builds use `FakeSocialBackend` whenever `app/google-services.json` is absent or `TWIN_ENABLE_REAL_SOCIAL=false`. **Release builds enforce `app/google-services.json` via `:app:checkReleaseIds`** (failing unless `-PallowTestIds=true` is passed) and never instantiate `FakeSocialBackend` (`UnavailableSocialBackend` is shown if social is disabled). To enable the real Spark-plan (free tier) backend:
 1. Create a Firebase project and add an Android app matching your exact final `TWIN_APPLICATION_ID`.
 2. Add **BOTH** your debug SHA-1/SHA-256 and your **Play App Signing** SHA-1/SHA-256 fingerprints in Firebase Project Settings.
 3. Enable **Authentication -> Sign-in method -> Anonymous**.
-4. Create **Cloud Firestore** in Production mode and deploy the root `firestore.rules` file (`firebase deploy --only firestore:rules`).
-5. Enable **App Check -> Play Integrity** for your Android app in Firebase Console (keeps unauthorized scripts out).
+4. Create **Cloud Firestore** in Production mode and deploy the root `firestore.rules` file (`firebase deploy --only firestore:rules`), and verify `rules-tests/` pass against the Firebase Emulator Suite (`cd rules-tests && npm install && npm test`).
+5. Enable and **enforce App Check -> Play Integrity** for Cloud Firestore in Firebase Console (keeps unauthorized scripts out).
 6. Download `google-services.json` into `app/google-services.json` (restrict its API key in Google Cloud Console to your Android package + SHA-1; do NOT commit unrestricted keys to public git).
 7. Set `TWIN_ENABLE_REAL_SOCIAL=true` in `~/.gradle/gradle.properties` or CI flags (and optionally `TWIN_LINK_HOST=your-domain.com` if hosting `assetlinks.json` for HTTPS App Links).
 8. Set a Firebase / Google Cloud budget alert and monitor Spark free quotas (~50k reads/day, ~20k writes/day).

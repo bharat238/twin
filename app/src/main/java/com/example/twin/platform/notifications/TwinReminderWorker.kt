@@ -8,11 +8,13 @@ import com.example.twin.data.prefs.SocialStore
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.platform.social.SocialBackend
 import kotlinx.coroutines.flow.first
-import java.util.Calendar
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 /**
  * Local WorkManager worker that checks cached / single-bounded social state and sends at most
- * one reminder per IST day outside 22:00-08:00 local quiet hours.
+ * one reminder per local day outside 22:00-08:00 local quiet hours.
  */
 class TwinReminderWorker(
     appContext: Context,
@@ -21,7 +23,8 @@ class TwinReminderWorker(
     private val socialBackendOverride: SocialBackend? = null,
     private val localHourOverride: Int? = null,
     private val nowMsOverride: Long? = null,
-    private val postNotificationOverride: ((ReminderCandidate) -> Boolean)? = null
+    private val postNotificationOverride: ((ReminderCandidate) -> Boolean)? = null,
+    private val zoneIdOverride: ZoneId? = null
 ) : CoroutineWorker(appContext, params) {
 
     constructor(appContext: Context, params: WorkerParameters) : this(
@@ -31,7 +34,8 @@ class TwinReminderWorker(
         socialBackendOverride = null,
         localHourOverride = null,
         nowMsOverride = null,
-        postNotificationOverride = null
+        postNotificationOverride = null,
+        zoneIdOverride = null
     )
 
     override suspend fun doWork(): Result {
@@ -46,6 +50,7 @@ class TwinReminderWorker(
         // Refresh one bounded fetch if profile exists & not quiet hours (best-effort)
         if (state.hasProfile() && backend != null) {
             runCatching {
+                backend.loadFriendRequests(forceRefresh = true)
                 backend.loadMyChallenges(forceRefresh = true)
                 backend.loadFriendsLeaderboard(LeaderboardMetric.THIS_WEEK, forceRefresh = true)
             }
@@ -53,14 +58,17 @@ class TwinReminderWorker(
 
         val refreshedState = store.current()
         val nowMs = nowMsOverride ?: System.currentTimeMillis()
-        val localHour = localHourOverride ?: Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val zone = zoneIdOverride ?: ZoneId.systemDefault()
+        val localHour = localHourOverride ?: ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone).hour
         val cachedWorldRank = settingsRepo?.settings?.first()?.cachedWorldRank ?: 0L
 
         val decision = TwinReminderPolicy.evaluate(
             state = refreshedState,
             localHour24 = localHour,
             nowMs = nowMs,
-            cachedWorldRank = cachedWorldRank
+            cachedWorldRank = cachedWorldRank,
+            zoneId = zone,
+            pendingRequestCount = backend?.pendingRequestCount?.value ?: refreshedState.pendingRequestCount
         )
 
         if (decision.autoDisabledByStreak) {
@@ -78,10 +86,10 @@ class TwinReminderWorker(
             ?: TwinNotificationHelper.postReminder(applicationContext, candidate)
 
         if (posted) {
-            val todayIst = TwinReminderPolicy.istDayKey(nowMs)
+            val todayLocal = TwinReminderPolicy.localDayKey(nowMs, zone)
             store.update {
                 it.copy(
-                    lastNotificationSentDayIst = todayIst,
+                    lastNotificationSentDayIst = todayLocal,
                     ignoredNotificationsStreak = decision.updatedIgnoredStreak,
                     lastNotificationOpenedConfirmed = false
                 )

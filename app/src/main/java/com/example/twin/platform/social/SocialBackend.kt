@@ -5,6 +5,8 @@ import com.example.twin.domain.social.ActiveChallengeRun
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.FriendLookupResult
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.PassedRivalInfo
@@ -19,13 +21,18 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Abstraction for Twin's social layer (Profile, Friends, Squads, Challenges).
- * Backed by [FirebaseSocialBackend] when Firebase is configured, or [FakeSocialBackend] offline / in tests.
+ * Backed by [FirebaseSocialBackend] when Firebase is configured, [UnavailableSocialBackend] in
+ * unconfigured release builds, or [FakeSocialBackend] offline / in debug & tests.
  */
 interface SocialBackend {
     val isRealBackend: Boolean
+    val isAvailable: Boolean get() = true
     val profile: StateFlow<SocialProfile?>
     val localState: Flow<SocialLocalState>
     val pendingInvite: StateFlow<PendingInvite?>
+    val pendingRequestCount: StateFlow<Int>
+    val pendingRequestPreviewName: StateFlow<String?>
+    val outgoingPendingUids: StateFlow<Set<String>>
     val activeChallenge: StateFlow<ActiveChallengeRun?>
     val lastChallengeOutcome: StateFlow<ChallengeAttemptOutcome?>
     val lastPassedRival: StateFlow<PassedRivalInfo?>
@@ -49,9 +56,18 @@ interface SocialBackend {
     suspend fun queuePendingInvite(raw: String)
     suspend fun clearPendingInvite()
 
-    // P2: Friends
+    // P2: Friends (consent-based request flow)
     suspend fun findPlayerByCode(rawCode: String): Result<FriendLookupResult>
-    suspend fun addFriend(targetUid: String): Result<Unit>
+    suspend fun sendFriendRequest(
+        targetUid: String,
+        source: FriendRequestSource = FriendRequestSource.CODE
+    ): Result<Unit>
+    suspend fun loadFriendRequests(forceRefresh: Boolean = false): Result<FriendRequestsSnapshot>
+    suspend fun respondToFriendRequest(
+        requestId: String,
+        accept: Boolean,
+        block: Boolean = false
+    ): Result<Unit>
     suspend fun loadFriendsLeaderboard(
         metric: LeaderboardMetric,
         forceRefresh: Boolean = false
@@ -75,6 +91,7 @@ interface SocialBackend {
 
     // P4: Challenges
     suspend fun createChallenge(score: Int, toUid: String? = null): Result<ChallengeRecord>
+    suspend fun createOrReuseChallenge(score: Int): Result<ChallengeRecord>
     suspend fun getChallengeByCode(rawCode: String): Result<ChallengeRecord>
     suspend fun acceptChallenge(challengeId: String, alsoAddFriend: Boolean = false): Result<ChallengeRecord>
     suspend fun startChallengeRun(challenge: ChallengeRecord)

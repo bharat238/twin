@@ -38,9 +38,6 @@
     <string name="menu_rank_signin_hint">Sign in to see your world rank</string>
     <string name="menu_rank_top_pct_best">Top %1$d%% · Best %2$d</string>
     <string name="menu_rank_updated_ago">updated %1$s</string>
-    <string name="menu_goal_next">Next orb · %1$s</string>
-    <string name="menu_goal_ready">Ready to unlock</string>
-    <string name="menu_goal_all_unlocked">All orbs unlocked</string>
     <string name="menu_streak_hint">Play today to keep it</string>
     <string name="menu_streak_dots_desc">Played %1$d of the last 7 days</string>
     <string name="menu_tip_1">Tap or slide to steer. The blue orb always mirrors you.</string>
@@ -214,6 +211,20 @@
     <string name="friends_find_btn">Find</string>
     <string name="friends_confirm_add">Add %1$s (Best %2$d)?</string>
     <string name="friends_add_btn">Add Friend</string>
+    <string name="friends_send_request_btn">Send friend request</string>
+    <string name="friends_already_friends">You are already friends</string>
+    <string name="friends_already_requested">Request pending</string>
+    <string name="friends_request_declined_wait">Please wait 24 hours before requesting again</string>
+    <string name="friends_player_gone">That player is gone</string>
+    <string name="friend_request_sent">Request sent. You will be friends when %1$s accepts.</string>
+    <string name="friend_request_pending">Request pending sync</string>
+    <string name="friend_requests_title">Requests (%1$d)</string>
+    <string name="friend_request_accept">Accept</string>
+    <string name="friend_request_decline">Decline</string>
+    <string name="friend_list_full">Friend list full</string>
+    <string name="friend_request_source_code">via code</string>
+    <string name="friend_request_source_challenge">via challenge</string>
+    <string name="friend_request_source_squad">via squad</string>
     <string name="friends_empty">Invite friends with your code to see how your runs stack up.</string>
     <string name="friends_updated_ago">Updated %1$dm ago</string>
     <string name="friends_updated_now">Updated just now</string>
@@ -231,6 +242,7 @@
     <string name="friends_report_sent">Report submitted</string>
     <string name="menu_rival_prompt">%1$s %2$d · need %3$d more</string>
     <string name="friend_share_message">Add me on Twin! My friend code is %1$s: %2$s</string>
+    <string name="social_unavailable">Online features unavailable</string>
 
     <!-- Squads (P3) -->
     <string name="squad_create_btn">Create Squad</string>
@@ -241,7 +253,7 @@
     <string name="squad_rank_count">#%1$d of %2$d</string>
     <string name="squad_top_player">Top: %1$s (%2$d)</string>
     <string name="squad_cap_reached">Maximum 5 squads reached. Leave one to join another.</string>
-    <string name="squad_resets_in">Resets in %1$s</string>
+    <string name="squad_resets_in">Resets in %1$s (IST)</string>
     <string name="squad_last_week_winner">Last week winner: %1$s (%2$d)</string>
     <string name="squad_points_to_pass">+%1$d to reach #%2$d</string>
     <string name="squad_leave">Leave Squad</string>
@@ -249,13 +261,32 @@
     <string name="squad_remove_member">Remove Member</string>
     <string name="squad_share_message">Join my Twin squad "%1$s" with code %2$s: %3$s</string>
 
-    <!-- Challenges & Rival Slayer (P4) -->
+    <!-- Challenges & Home Card (P3/P4) -->
+    <string name="menu_challenge_title">CHALLENGE A FRIEND</string>
+    <string name="menu_challenge_sub_ready">Send your best %1$d · 3 tries · 48 h</string>
+    <string name="menu_challenge_sub_profile">Make a profile to start</string>
+    <string name="menu_challenge_sub_locked">Score 10 to unlock</string>
+    <string name="menu_challenge_sub_request_single">%1$s wants to be friends</string>
+    <plurals name="menu_challenge_sub_requests">
+        <item quantity="one">%1$d friend request</item>
+        <item quantity="other">%1$d friend requests</item>
+    </plurals>
+    <string name="menu_challenge_sub_offline">Offline. Try again</string>
+    <string name="menu_challenge_send">SEND</string>
+    <string name="challenge_toast_need_score">Reach a score of 10 first</string>
+    <string name="challenge_toast_rate_limit">Too many challenges. Try again later</string>
+    <string name="challenge_accept_also_friend">Also send %1$s a friend request</string>
+    <string name="invite_waiting_chip">Invite waiting</string>
+    <string name="challenge_claimed_other">Someone already took this challenge. Make your own?</string>
+    <string name="challenge_make_own_btn">Make My Own Challenge</string>
+    <string name="challenge_self_notice">This is your own challenge</string>
+    <string name="challenge_add_challenger_prompt">Add %1$s as a friend?</string>
     <string name="challenge_screen_title">Challenge</string>
     <string name="challenge_beat_target">Beat %1$d</string>
     <string name="challenge_from_label">From %1$s</string>
     <string name="challenge_attempts_left">%1$d of 3 attempts left</string>
     <string name="challenge_expired">Expired</string>
-    <string name="challenge_also_add_friend">Also add %1$s as a friend</string>
+    <string name="challenge_also_add_friend">Also send %1$s a friend request</string>
     <string name="challenge_hud_target">BEAT %1$s %2$d</string>
     <string name="challenge_milestone_beaten">BEATEN!</string>
     <string name="challenge_result_win">You %1$d vs %2$s %3$d — YOU WIN</string>

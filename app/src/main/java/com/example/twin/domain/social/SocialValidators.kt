@@ -132,6 +132,9 @@ object CodeUtils {
 
     fun parseInviteFromInput(raw: String?): PendingInvite? {
         val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val isLinkOrReferrer = text.contains("://") ||
+            text.contains("referrer=", ignoreCase = true) ||
+            text.uppercase().startsWith("TWIN_")
         val candidate = extractCandidateToken(text) ?: text
         val upper = candidate.trim().uppercase()
 
@@ -148,10 +151,17 @@ object CodeUtils {
                     ?: normalizeFriendCode(tail)?.let { PendingInvite.Friend(it) }
                     ?: normalizeSquadCode(tail)?.let { PendingInvite.Squad(it) }
             }
-            else -> {
+            upper.startsWith("TW-CH-") || upper.startsWith("CH-") -> {
                 normalizeChallengeCode(upper)?.let { PendingInvite.Challenge(it) }
-                    ?: normalizeFriendCode(upper)?.let { PendingInvite.Friend(it) }
+            }
+            isLinkOrReferrer -> {
+                normalizeFriendCode(upper)?.let { PendingInvite.Friend(it) }
+                    ?: normalizeChallengeCode(upper)?.let { PendingInvite.Challenge(it) }
                     ?: normalizeSquadCode(upper)?.let { PendingInvite.Squad(it) }
+            }
+            else -> {
+                // Only unambiguous 6-char friend codes (or explicit TW-CH- above) parse generically without a link/prefix.
+                normalizeFriendCode(upper)?.let { PendingInvite.Friend(it) }
             }
         }
     }

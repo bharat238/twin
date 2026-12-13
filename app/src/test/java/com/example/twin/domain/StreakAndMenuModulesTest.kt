@@ -5,19 +5,19 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.twin.data.db.TwinDatabase
 import com.example.twin.data.repo.TwinRepositoryImpl
-import com.example.twin.domain.model.CosmeticCatalog
 import com.example.twin.domain.model.GameSettings
-import com.example.twin.domain.model.OrbSkin
 import com.example.twin.domain.model.PlayerProfile
 import com.example.twin.domain.model.RunSummary
 import com.example.twin.domain.repo.SettingsRepository
 import com.example.twin.domain.social.RivalPromptInfo
+import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.usecase.StreakTracker
 import com.example.twin.engine.InputMode
 import com.example.twin.platform.games.MyRank
-import com.example.twin.ui.screens.menu.NextGoalState
+import com.example.twin.ui.screens.menu.ChallengeCardState
 import com.example.twin.ui.screens.menu.RankHeroState
 import com.example.twin.ui.screens.menu.StreakSnapshot
+import com.example.twin.ui.screens.menu.buildChallengeCardState
 import com.example.twin.ui.screens.menu.buildMenuModules
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -41,15 +41,13 @@ import java.time.ZonedDateTime
 class StreakAndMenuModulesTest {
 
     @Test
-    fun `buildMenuModules handles new player, record, ranked, and stale cached rank states`() {
+    fun `buildMenuModules handles new player, record, ranked, stale cached rank, and midnight date transitions`() {
         val now = 1_797_000_000_000L
         val today = 20_800L
 
-        // S3: New player (bestScore == 0) -> FirstRun hero, no streak strip, daily tip enabled
+        // New player (bestScore == 0) -> FirstRun hero, no streak strip, daily tip enabled
         val newPlayerState = buildMenuModules(
             profile = PlayerProfile(coins = 0, bestScore = 0),
-            unlockedIds = CosmeticCatalog.starterIds,
-            skins = CosmeticCatalog.orbs,
             myRank = null,
             signedIn = false,
             streak = StreakSnapshot(streakCount = 0, lastPlayDayEpoch = -1L, playedDaysMask = 0, todayEpochDay = today),
@@ -60,11 +58,20 @@ class StreakAndMenuModulesTest {
         assertNull(newPlayerState.streak)
         assertEquals(14 % 6, newPlayerState.dailyTipIndex)
 
-        // S2: Best 81, null rank, signed out -> Record hero with sign-in hint
+        // BF8: Recomputing after midnight shifts dayOfYear and updates dailyTipIndex / streak snapshot
+        val nextDayNewPlayer = buildMenuModules(
+            profile = PlayerProfile(coins = 0, bestScore = 0),
+            myRank = null,
+            signedIn = false,
+            streak = StreakSnapshot(streakCount = 0, lastPlayDayEpoch = -1L, playedDaysMask = 0, todayEpochDay = today + 1),
+            now = now + 86_400_000L,
+            dayOfYear = 15
+        )
+        assertNotEquals(newPlayerState.dailyTipIndex, nextDayNewPlayer.dailyTipIndex)
+
+        // Best 81, null rank, signed out -> Record hero with sign-in hint
         val recordState = buildMenuModules(
             profile = PlayerProfile(coins = 120, bestScore = 81),
-            unlockedIds = CosmeticCatalog.starterIds,
-            skins = CosmeticCatalog.orbs,
             myRank = null,
             signedIn = false,
             streak = StreakSnapshot(streakCount = 2, lastPlayDayEpoch = today, playedDaysMask = 0b11, todayEpochDay = today),
@@ -76,12 +83,10 @@ class StreakAndMenuModulesTest {
         assertNull(recordState.dailyTipIndex)
         assertEquals(2, recordState.streak?.streakDays)
 
-        // S1: Signed in + fresh rank
+        // Signed in + fresh rank
         val rival = RivalPromptInfo("Rahul", 87, 6, "Friends")
         val rankedState = buildMenuModules(
             profile = PlayerProfile(coins = 120, bestScore = 81),
-            unlockedIds = CosmeticCatalog.starterIds,
-            skins = CosmeticCatalog.orbs,
             myRank = MyRank(rank = 1200L, score = 81L, totalPlayers = 10_000L),
             signedIn = true,
             streak = StreakSnapshot(streakCount = 3, lastPlayDayEpoch = today, playedDaysMask = 0b111, todayEpochDay = today),
@@ -94,12 +99,10 @@ class StreakAndMenuModulesTest {
         assertNull(rankedHero.updatedAgoText)
         assertEquals(rival, rankedHero.rival)
 
-        // S1 stale cached rank (> 10 minutes old) adds updated-ago label
+        // Stale cached rank (> 10 minutes old) adds updated-ago label
         val threeHoursMs = 3L * 60L * 60L * 1000L
         val staleState = buildMenuModules(
             profile = PlayerProfile(coins = 120, bestScore = 81),
-            unlockedIds = CosmeticCatalog.starterIds,
-            skins = CosmeticCatalog.orbs,
             myRank = null,
             signedIn = true,
             streak = StreakSnapshot(streakCount = 3, lastPlayDayEpoch = today, playedDaysMask = 0b111, todayEpochDay = today),
@@ -113,57 +116,84 @@ class StreakAndMenuModulesTest {
     }
 
     @Test
-    fun `goal skin chooses cheapest locked with catalog tie-break, marks ready, clamps bar, and handles all unlocked`() {
-        val now = 1_797_000_000_000L
-        val today = 20_800L
-        val streak = StreakSnapshot(todayEpochDay = today)
-
-        val customSkins = listOf(
-            OrbSkin("orb_a", "Expensive", 500, true, 0xFF111111, 0xFF222222),
-            OrbSkin("orb_b", "Tie First", 200, true, 0xFF111111, 0xFF222222),
-            OrbSkin("orb_c", "Tie Second", 200, true, 0xFF111111, 0xFF222222)
+    fun `buildChallengeCardState evaluates S0 to S4 in priority order`() {
+        // S4 unavailable backend beats everything
+        assertEquals(
+            ChallengeCardState.Offline,
+            buildChallengeCardState(
+                hasProfile = false,
+                isBackendAvailable = false,
+                isOffline = false,
+                bestScore = 81,
+                pendingRequestCount = 2,
+                pendingRequestPreviewName = "Rahul"
+            )
         )
 
-        // Tie chooses first in catalog order
-        val lockedState = buildMenuModules(
-            profile = PlayerProfile(coins = 100, bestScore = 20),
-            unlockedIds = emptySet(),
-            skins = customSkins,
-            myRank = null,
-            signedIn = false,
-            streak = streak,
-            now = now
+        // S0 no profile
+        assertEquals(
+            ChallengeCardState.NoProfile,
+            buildChallengeCardState(
+                hasProfile = false,
+                isBackendAvailable = true,
+                isOffline = false,
+                bestScore = 81,
+                pendingRequestCount = 1,
+                pendingRequestPreviewName = "Rahul"
+            )
         )
-        val goal = lockedState.nextGoal as NextGoalState.LockedOrb
-        assertEquals("Tie First", goal.skinName)
-        assertEquals(0.5f, goal.progress, 0.001f)
-        assertFalse(goal.readyToUnlock)
 
-        // Coins above price clamps progress to 1f and marks readyToUnlock
-        val readyState = buildMenuModules(
-            profile = PlayerProfile(coins = 999, bestScore = 20),
-            unlockedIds = emptySet(),
-            skins = customSkins,
-            myRank = null,
-            signedIn = false,
-            streak = streak,
-            now = now
+        // S1 best score below threshold
+        assertEquals(
+            ChallengeCardState.Locked(bestScore = 9, minScore = SocialConfig.CHALLENGE_MIN_SCORE),
+            buildChallengeCardState(
+                hasProfile = true,
+                isBackendAvailable = true,
+                isOffline = false,
+                bestScore = 9,
+                pendingRequestCount = 3,
+                pendingRequestPreviewName = "Rahul"
+            )
         )
-        val readyGoal = readyState.nextGoal as NextGoalState.LockedOrb
-        assertEquals(1f, readyGoal.progress, 0.001f)
-        assertTrue(readyGoal.readyToUnlock)
 
-        // All unlocked
-        val allUnlockedState = buildMenuModules(
-            profile = PlayerProfile(coins = 999, bestScore = 20),
-            unlockedIds = customSkins.map { it.id }.toSet(),
-            skins = customSkins,
-            myRank = null,
-            signedIn = false,
-            streak = streak,
-            now = now
+        // S4 offline when backend call failed
+        assertEquals(
+            ChallengeCardState.Offline,
+            buildChallengeCardState(
+                hasProfile = true,
+                isBackendAvailable = true,
+                isOffline = true,
+                bestScore = 81,
+                pendingRequestCount = 3,
+                pendingRequestPreviewName = "Rahul"
+            )
         )
-        assertTrue(allUnlockedState.nextGoal is NextGoalState.AllUnlocked)
+
+        // S3 requests waiting
+        assertEquals(
+            ChallengeCardState.RequestsWaiting(pendingCount = 3, previewName = "Rahul", bestScore = 81),
+            buildChallengeCardState(
+                hasProfile = true,
+                isBackendAvailable = true,
+                isOffline = false,
+                bestScore = 81,
+                pendingRequestCount = 3,
+                pendingRequestPreviewName = "Rahul"
+            )
+        )
+
+        // S2 ready
+        assertEquals(
+            ChallengeCardState.Ready(bestScore = 81),
+            buildChallengeCardState(
+                hasProfile = true,
+                isBackendAvailable = true,
+                isOffline = false,
+                bestScore = 81,
+                pendingRequestCount = 0,
+                pendingRequestPreviewName = null
+            )
+        )
     }
 
     @Test

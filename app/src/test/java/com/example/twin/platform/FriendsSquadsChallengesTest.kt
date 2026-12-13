@@ -7,6 +7,10 @@ import com.example.twin.data.db.TwinDatabase
 import com.example.twin.data.prefs.InMemorySocialStore
 import com.example.twin.data.repo.TwinRepositoryImpl
 import com.example.twin.domain.model.CosmeticCatalog
+import com.example.twin.domain.social.ChallengeRecord
+import com.example.twin.domain.social.ChallengeStatus
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.FriendRequestStatus
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.ReportReason
 import com.example.twin.domain.social.SocialConfig
@@ -19,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,7 +40,7 @@ class FriendsSquadsChallengesTest {
         val now = 1_797_000_000_000L
         val currentWeek = WeekClock.weekId(now)
         val backend = FakeSocialBackend(InMemorySocialStore(), nowMs = { now })
-        backend.createProfile("PlayerOne", "orb_classic", 50, 3).getOrThrow()
+        val me = backend.createProfile("PlayerOne", "orb_classic", 50, 3).getOrThrow()
 
         val alpha = SocialConfig.CODE_ALPHABET
         fun validCode(idx: Int) = "TW-FRD${alpha[idx / alpha.length]}${alpha[idx % alpha.length]}K"
@@ -52,10 +57,8 @@ class FriendsSquadsChallengesTest {
                     bestAtMs = 1_000L + i
                 )
             )
-            backend.addFriend("f_$i").getOrThrow()
+            backend.seedMutualFriendship(me.uid, "f_$i")
         }
-        // Idempotent repeat add
-        backend.addFriend("f_1").getOrThrow()
 
         val weekly = backend.loadFriendsLeaderboard(LeaderboardMetric.THIS_WEEK, forceRefresh = true).getOrThrow()
         assertEquals(26, weekly.entries.size)
@@ -78,6 +81,154 @@ class FriendsSquadsChallengesTest {
     }
 
     @Test
+    fun `consent flow sends request, accepts on receiver, finalises on sender, and never writes cross-user edges`() = runTest {
+        val now = 1_797_000_000_000L
+        val week = WeekClock.weekId(now)
+        val backend = FakeSocialBackend(InMemorySocialStore(), nowMs = { now })
+        val me = backend.createProfile("PlayerOne", "orb_classic", 50, 3).getOrThrow()
+
+        // Step 1: A sends request to B -> B sees no friend edge from A yet
+        backend.seedTestPlayer(
+            RawSocialPlayer("u_b", "Rahul", "orb_teal", "TW-RAHUL1", 65, week, 65, 100L)
+        )
+        backend.sendFriendRequest("u_b", FriendRequestSource.CODE).getOrThrow()
+        assertEquals(setOf("u_b"), backend.outgoingPendingUids.value)
+        assertTrue(backend.getFriendEdgesFor("u_b").isEmpty())
+        assertTrue(backend.getFriendEdgesFor(me.uid).isEmpty())
+
+        // Duplicate send is idempotent (keeps single request doc) and reports ALREADY_REQUESTED
+        val dup = backend.sendFriendRequest("u_b", FriendRequestSource.CODE)
+        assertEquals(SocialErrorReason.ALREADY_REQUESTED, (dup.exceptionOrNull() as SocialException).reason)
+        assertEquals(1, backend.getAllFriendRequests().count { it.fromUid == me.uid && it.toUid == "u_b" })
+
+        // Step 2: B accepts remotely, A calls loadFriendRequests to finalize own edge
+        backend.seedRemoteAcceptRequest("u_b")
+        val finalizedSnap = backend.loadFriendRequests(forceRefresh = true).getOrThrow()
+        assertEquals(1, finalizedSnap.finalizedCount)
+        assertTrue("u_b" in backend.getFriendEdgesFor(me.uid))
+        assertTrue(me.uid in backend.getFriendEdgesFor("u_b"))
+
+        val lb = backend.loadFriendsLeaderboard(LeaderboardMetric.ALL_TIME, forceRefresh = true).getOrThrow()
+        assertTrue(lb.entries.any { it.uid == "u_b" })
+
+        // Receiver side accept writes only own edge + marks incoming request ACCEPTED
+        backend.seedTestPlayer(
+            RawSocialPlayer("u_c", "Kiran", "orb_ember", "TW-KIRAN1", 40, week, 40, 200L)
+        )
+        backend.seedIncomingFriendRequest("u_c", FriendRequestSource.CHALLENGE)
+        val incomingSnap = backend.loadFriendRequests(forceRefresh = true).getOrThrow()
+        assertEquals(1, incomingSnap.incoming.size)
+        assertEquals(1, backend.pendingRequestCount.value)
+        assertEquals("Kiran", backend.pendingRequestPreviewName.value)
+
+        backend.respondToFriendRequest("u_c_${me.uid}", accept = true, block = false).getOrThrow()
+        assertEquals(0, backend.pendingRequestCount.value)
+        assertTrue("u_c" in backend.getFriendEdgesFor(me.uid))
+
+        // BF1 Regression invariant: NEVER mutated any friend edge whose owner != actor
+        assertTrue(
+            "All friend edge writes must be owner-only",
+            backend.recordedFriendEdgeMutations.all { (actor, owner) -> actor == owner }
+        )
+    }
+
+    @Test
+    fun `crossing requests auto-accept, decline enforces 24h cooldown, block ignores, and offline accept preserves pending`() = runTest {
+        var now = 1_797_000_000_000L
+        val week = WeekClock.weekId(now)
+        val store = InMemorySocialStore()
+        val backend = FakeSocialBackend(store, nowMs = { now })
+        val me = backend.createProfile("PlayerOne", "orb_classic", 50, 3).getOrThrow()
+
+        // Crossing requests: u_cross already sent PENDING to me -> my sendFriendRequest auto-accepts
+        backend.seedTestPlayer(
+            RawSocialPlayer("u_cross", "Ananya", "orb_teal", "TW-CRSS12", 70, week, 70, 100L)
+        )
+        backend.seedIncomingFriendRequest("u_cross", FriendRequestSource.CODE, createdAtMs = now)
+        backend.sendFriendRequest("u_cross", FriendRequestSource.CODE).getOrThrow()
+        assertTrue("u_cross" in backend.getFriendEdgesFor(me.uid))
+        assertEquals(0, backend.pendingRequestCount.value)
+
+        // Decline then 24h cooldown
+        backend.seedTestPlayer(
+            RawSocialPlayer("u_dec", "Vikram", "orb_ember", "TW-DECL12", 45, week, 45, 200L)
+        )
+        backend.sendFriendRequest("u_dec", FriendRequestSource.CODE).getOrThrow()
+        backend.seedRemoteDeclineRequest("u_dec")
+        val immediateRetry = backend.sendFriendRequest("u_dec", FriendRequestSource.CODE)
+        assertEquals(SocialErrorReason.RATE_LIMITED, (immediateRetry.exceptionOrNull() as SocialException).reason)
+
+        now += SocialConfig.FRIEND_REQUEST_DECLINE_COOLDOWN_MS + 1_000L
+        backend.sendFriendRequest("u_dec", FriendRequestSource.CODE).getOrThrow()
+        assertTrue("u_dec" in backend.outgoingPendingUids.value)
+
+        // Blocked user's incoming request is ignored and cannot be sent a request
+        backend.seedTestPlayer(
+            RawSocialPlayer("u_blk", "Spammer", "orb_classic", "TW-SPAM12", 20, week, 20, 300L)
+        )
+        backend.blockUser("u_blk").getOrThrow()
+        backend.seedIncomingFriendRequest("u_blk", FriendRequestSource.CODE, createdAtMs = now)
+        val afterBlockedSeed = backend.loadFriendRequests(forceRefresh = true).getOrThrow()
+        assertTrue(afterBlockedSeed.incoming.none { it.fromUid == "u_blk" })
+        val sendToBlocked = backend.sendFriendRequest("u_blk", FriendRequestSource.CODE)
+        assertEquals(SocialErrorReason.BLOCKED_USER, (sendToBlocked.exceptionOrNull() as SocialException).reason)
+
+        // Offline accept failure keeps request pending until online
+        backend.seedTestPlayer(
+            RawSocialPlayer("u_off", "Riya", "orb_teal", "TW-RIYA12", 55, week, 55, 400L)
+        )
+        backend.seedIncomingFriendRequest("u_off", FriendRequestSource.CODE, createdAtMs = now)
+        backend.simulateNetworkError = true
+        val offlineAccept = backend.respondToFriendRequest("u_off_${me.uid}", accept = true, block = false)
+        assertEquals(SocialErrorReason.NETWORK_ERROR, (offlineAccept.exceptionOrNull() as SocialException).reason)
+        backend.simulateNetworkError = false
+        backend.respondToFriendRequest("u_off_${me.uid}", accept = true, block = false).getOrThrow()
+        assertTrue("u_off" in backend.getFriendEdgesFor(me.uid))
+    }
+
+    @Test
+    fun `friend cap of 300 blocks both receiver accept and sender finalize, plus rule parity checks`() = runTest {
+        val now = 1_797_000_000_000L
+        val week = WeekClock.weekId(now)
+        val backend = FakeSocialBackend(InMemorySocialStore(), nowMs = { now })
+        val me = backend.createProfile("CapPlayer", "orb_classic", 50, 3).getOrThrow()
+
+        // Seed FRIENDS_MAX mutual friends
+        for (i in 1..SocialConfig.FRIENDS_MAX) {
+            backend.seedMutualFriendship(me.uid, "cap_$i")
+        }
+
+        // Sender finalize detects cap when outgoing request is ACCEPTED
+        backend.seedTestPlayer(RawSocialPlayer("u_extra1", "Extra1", "orb_teal", "TW-EXT112", 30, week, 30, 100L))
+        // Temporarily drop 1 friend so send can queue, then fill cap before finalize
+        backend.removeFriend("cap_1").getOrThrow()
+        backend.sendFriendRequest("u_extra1", FriendRequestSource.CODE).getOrThrow()
+        backend.seedRemoteAcceptRequest("u_extra1")
+        backend.seedMutualFriendship(me.uid, "cap_1")
+        val snapCap = backend.loadFriendRequests(forceRefresh = true).getOrThrow()
+        assertEquals(1, snapCap.capBlockedCount)
+        assertFalse("u_extra1" in backend.getFriendEdgesFor(me.uid))
+
+        // Receiver accept rejects when at FRIENDS_MAX
+        backend.seedTestPlayer(RawSocialPlayer("u_extra2", "Extra2", "orb_ember", "TW-EXT212", 30, week, 30, 200L))
+        backend.seedIncomingFriendRequest("u_extra2", FriendRequestSource.CODE)
+        val receiverCapRes = backend.respondToFriendRequest("u_extra2_${me.uid}", accept = true, block = false)
+        assertEquals(SocialErrorReason.CAP_REACHED, (receiverCapRes.exceptionOrNull() as SocialException).reason)
+
+        // Direct firestore.rules parity helpers
+        val crossEdge = backend.testRuleWriteFriendEdge(actorUid = me.uid, edgeOwnerUid = "other_uid", friendUid = me.uid)
+        assertEquals(SocialErrorReason.PERMISSION_DENIED, (crossEdge.exceptionOrNull() as SocialException).reason)
+
+        val sq = backend.createSquad("Parity Squad").getOrThrow()
+        val badCountJump = backend.testRuleMutateSquadMemberCount(sq.squadId, newCount = 6)
+        assertEquals(SocialErrorReason.PERMISSION_DENIED, (badCountJump.exceptionOrNull() as SocialException).reason)
+
+        val ch = backend.createChallenge(20).getOrThrow()
+        val tamper = backend.testRuleMutateChallengeField(actorUid = "other", challengeId = ch.id, newTargetScore = 5)
+        assertEquals(SocialErrorReason.PERMISSION_DENIED, (tamper.exceptionOrNull() as SocialException).reason)
+    }
+
+    @Test
     fun `squads enforce 5-squad and 500-member caps, tie-break by earlier timestamp, and pin ranks over 50`() = runTest {
         val now = 1_797_000_000_000L
         val week = WeekClock.weekId(now)
@@ -87,7 +238,6 @@ class FriendsSquadsChallengesTest {
         val sq = backend.createSquad("Class 10B").getOrThrow()
         backend.seedSquadMemberCount(sq.squadId, SocialConfig.SQUAD_MAX, prefix = "Student")
 
-        // Seeding two tied scores with different bestAtMs in another squad to test tie break
         val sqTie = backend.createSquad("Tie Club").getOrThrow()
         backend.seedTestPlayer(
             RawSocialPlayer("u_early", "Early", "orb_teal", "TW-EARL12", 75, week, 75, 100L)
@@ -95,7 +245,7 @@ class FriendsSquadsChallengesTest {
         backend.seedTestPlayer(
             RawSocialPlayer("u_late", "Late", "orb_ember", "TW-LATE12", 75, week, 75, 200L)
         )
-        // Manually check pin > 50 on large squad:
+
         val detailLarge = backend.loadSquadDetail(sq.squadId, LeaderboardMetric.ALL_TIME, forceRefresh = true).getOrThrow()
         assertEquals(SocialConfig.SQUAD_TOP_LIMIT, detailLarge.members.size)
         assertNotNull(detailLarge.myRow)
@@ -118,45 +268,107 @@ class FriendsSquadsChallengesTest {
     }
 
     @Test
-    fun `challenges enforce expiry, 3-attempt cap, open link claim, rematch, and Rival Slayer at 5 wins`() = runTest {
+    fun `challenges enforce reuse, 5-per-hour limit, expiry, 3-attempt cap, claim-then-request, and Rival Slayer at 5 wins`() = runTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(ctx, TwinDatabase::class.java).allowMainThreadQueries().build()
         try {
             val repo = TwinRepositoryImpl(db)
             var now = 1_797_000_000_000L
-            val senderStore = InMemorySocialStore()
-            val receiverStore = InMemorySocialStore()
-            // Shared in-memory directory tested on single FakeSocialBackend switching profile is simulated,
-            // so test receiver side and open expiry directly, plus direct Room milestone integration:
+            val week = WeekClock.weekId(now)
             val backend = FakeSocialBackend(
-                store = senderStore,
+                store = InMemorySocialStore(),
                 nowMs = { now },
                 onChallengeWinMilestone = { wins -> repo.syncChallengeWinMilestone(wins) }
             )
-            val sender = backend.createProfile("Rahul", "orb_classic", 50, 2).getOrThrow()
-            val openChallenge = backend.createChallenge(20).getOrThrow()
+            backend.createProfile("Rahul", "orb_classic", 50, 2).getOrThrow()
 
-            // Sender cannot accept own challenge
-            val selfAccept = backend.acceptChallenge(openChallenge.id)
+            // P3 Reuse: same best returns identical challenge without hitting limit
+            val c1 = backend.createOrReuseChallenge(20).getOrThrow()
+            now += 25_000L
+            val c2 = backend.createOrReuseChallenge(20).getOrThrow()
+            assertEquals(c1.id, c2.id)
+            assertEquals(c1.code, c2.code)
+
+            // Higher best creates a new challenge; 5 new creations allowed per hour, 6th blocked
+            val c3 = backend.createOrReuseChallenge(21).getOrThrow()
+            assertNotEquals(c1.id, c3.id)
+            backend.createOrReuseChallenge(22).getOrThrow()
+            backend.createOrReuseChallenge(23).getOrThrow()
+            backend.createOrReuseChallenge(24).getOrThrow() // 5th new challenge in 1h
+            val sixth = backend.createOrReuseChallenge(25)
+            assertEquals(SocialErrorReason.RATE_LIMITED, (sixth.exceptionOrNull() as SocialException).reason)
+
+            // Self accept fails and sends zero friend requests
+            val reqBeforeSelf = backend.getAllFriendRequests().size
+            val selfAccept = backend.acceptChallenge(c1.id, alsoAddFriend = true)
             assertEquals(SocialErrorReason.SELF_ACTION, (selfAccept.exceptionOrNull() as SocialException).reason)
+            assertEquals(reqBeforeSelf, backend.getAllFriendRequests().size)
 
-            // Expiry after 48h
+            // Receiver flow: claim succeeds first -> sends friend request; claim failure -> zero requests
+            backend.seedTestPlayer(
+                RawSocialPlayer("u_sender", "Sender", "orb_teal", "TW-SEND12", 42, week, 42, 100L)
+            )
+            val openFromOther = ChallengeRecord(
+                id = "ch_other_open",
+                code = "TW-CH-9F2K",
+                fromUid = "u_sender",
+                fromName = "Sender",
+                fromOrb = "orb_teal",
+                targetScore = 25,
+                status = ChallengeStatus.OPEN,
+                createdAtMs = now,
+                expiresAtMs = now + SocialConfig.CHALLENGE_TTL_MS
+            )
+            backend.seedChallenge(openFromOther)
+
+            val claimed = backend.acceptChallenge(openFromOther.id, alsoAddFriend = true).getOrThrow()
+            assertNotNull(claimed.toUid)
+            assertTrue("u_sender" in backend.outgoingPendingUids.value)
+
+            // Already-claimed by someone else sends zero requests
+            val takenByOther = ChallengeRecord(
+                id = "ch_taken",
+                code = "TW-CH-TAKN",
+                fromUid = "u_sender",
+                fromName = "Sender",
+                fromOrb = "orb_teal",
+                targetScore = 25,
+                toUid = "u_someone_else",
+                toName = "Someone",
+                status = ChallengeStatus.ACCEPTED,
+                createdAtMs = now,
+                expiresAtMs = now + SocialConfig.CHALLENGE_TTL_MS
+            )
+            backend.seedChallenge(takenByOther)
+            val reqCountBeforeTaken = backend.getAllFriendRequests().size
+            val takenRes = backend.acceptChallenge(takenByOther.id, alsoAddFriend = true)
+            assertEquals(SocialErrorReason.ALREADY_ADDED, (takenRes.exceptionOrNull() as SocialException).reason)
+            assertEquals(reqCountBeforeTaken, backend.getAllFriendRequests().size)
+
+            // 3-attempt cap check on claimed challenge
+            repeat(SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
+                backend.startChallengeRun(claimed)
+                backend.recordChallengeAttempt(15).getOrThrow()
+            }
+            backend.startChallengeRun(claimed)
+            val fourthAttempt = backend.recordChallengeAttempt(30)
+            assertEquals(SocialErrorReason.NO_ATTEMPTS_LEFT, (fourthAttempt.exceptionOrNull() as SocialException).reason)
+
+            // Expiry after 48h rejects attempts and acceptChallenge
             now += SocialConfig.CHALLENGE_TTL_MS + 1_000L
-            val expiredCheck = backend.getChallengeByCode(openChallenge.code).getOrThrow()
+            val expiredCheck = backend.getChallengeByCode(c1.code).getOrThrow()
             assertTrue(expiredCheck.isExpiredAt(now))
 
-            // Now test full 5-win unlock directly against Room milestone path (no coins awarded!)
+            // Full 5-win unlock directly against Room milestone path (no coins awarded)
             val coinsBefore = repo.observeProfile().first().coins
             for (w in 1..4) {
                 assertFalse(repo.syncChallengeWinMilestone(w))
             }
             assertTrue(repo.syncChallengeWinMilestone(5))
-            assertFalse(repo.syncChallengeWinMilestone(5)) // One-time unlock
+            assertFalse(repo.syncChallengeWinMilestone(5))
             assertEquals(coinsBefore, repo.observeProfile().first().coins)
             assertTrue(CosmeticCatalog.rivalSlayerReward.id in repo.observeUnlockedIds().first())
             assertEquals(5, repo.observeChallengeWins().first())
-            assertNotNull(receiverStore)
-            assertNotNull(sender)
         } finally {
             db.close()
         }

@@ -1,7 +1,6 @@
 package com.example.twin.ui.game
 
 import android.app.Activity
-import android.content.Intent
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -28,13 +27,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.BuildConfig
 import com.example.R
+import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.HapticIntensity
-import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.SocialErrorReason
+import com.example.twin.domain.social.SocialException
 import com.example.twin.engine.Phase
 import com.example.twin.ui.screens.CreateProfileBottomSheet
+import com.example.twin.ui.screens.createOrReuseAndShareChallenge
+import com.example.twin.ui.screens.shareChallengeRecord
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinConfirmDialog
 import kotlinx.coroutines.launch
@@ -51,6 +54,9 @@ fun GameScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
+    val pendingInvite by container.socialBackend.pendingInvite.collectAsStateWithLifecycle()
+    val localState by container.socialBackend.localState.collectAsStateWithLifecycle(initialValue = SocialLocalState())
+    val outgoingPendingUids by container.socialBackend.outgoingPendingUids.collectAsStateWithLifecycle()
     val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
     val isAdFree = adFreeState.isAdFree
     val colors = LocalTwinColors.current
@@ -63,27 +69,32 @@ fun GameScreen(
     var exitingToMenu by remember { mutableStateOf(false) }
     var exitActionInFlight by remember(uiState.phase) { mutableStateOf(false) }
     var pendingChallengeScore by remember { mutableStateOf<Int?>(null) }
-
-    fun shareChallengeCode(score: Int, code: String) {
-        val link = CodeUtils.buildChallengeShareLink(BuildConfig.APPLICATION_ID, code)
-        val msg = context.getString(R.string.challenge_share_message, score, code, link)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, msg)
-        }
-        runCatching {
-            context.startActivity(
-                Intent.createChooser(intent, context.getString(R.string.challenge_screen_title))
-            )
-        }
-    }
+    var challengeCreateInFlight by remember { mutableStateOf(false) }
+    var challengeActionError by remember { mutableStateOf<String?>(null) }
+    var challengerPromptSentForId by remember(uiState.challengeOutcome?.challengeId) { mutableStateOf(false) }
 
     fun createAndShareChallenge(score: Int) {
+        if (challengeCreateInFlight) return
+        challengeCreateInFlight = true
+        challengeActionError = null
         scope.launch {
-            container.socialBackend.createChallenge(score)
-                .onSuccess { record ->
-                    shareChallengeCode(record.targetScore, record.code)
+            val res = try {
+                createOrReuseAndShareChallenge(
+                    context = context,
+                    socialBackend = container.socialBackend,
+                    score = score
+                )
+            } finally {
+                challengeCreateInFlight = false
+            }
+            res.onFailure { err ->
+                val reason = (err as? SocialException)?.reason
+                challengeActionError = if (reason == SocialErrorReason.RATE_LIMITED) {
+                    context.getString(R.string.challenge_toast_rate_limit)
+                } else {
+                    err.message ?: context.getString(R.string.menu_challenge_sub_offline)
                 }
+            }
         }
     }
 
@@ -260,6 +271,14 @@ fun GameScreen(
             }
 
             if (!exitingToMenu && uiState.phase == Phase.DEAD && uiState.showGameOverCard) {
+                val chOut = uiState.challengeOutcome
+                val oppUid = chOut?.opponentUid
+                val showAddPrompt = oppUid != null &&
+                    oppUid != socialProfile?.uid &&
+                    oppUid !in localState.friendUids &&
+                    oppUid !in localState.blockedUids &&
+                    oppUid !in outgoingPendingUids
+
                 GameOverOverlay(
                     uiState = uiState,
                     reducedMotion = settings.reducedMotion,
@@ -315,7 +334,10 @@ fun GameScreen(
                             if (rec != null) {
                                 container.socialBackend.createRematch(rec)
                                     .onSuccess { rematch ->
-                                        shareChallengeCode(rematch.targetScore, rematch.code)
+                                        shareChallengeRecord(context, rematch)
+                                    }
+                                    .onFailure { err ->
+                                        challengeActionError = err.message
                                     }
                             }
                         }
@@ -325,7 +347,21 @@ fun GameScreen(
                         viewModel.dismissMilestoneUpsell()
                         onOpenPremium()
                     },
-                    onDismissMilestoneUpsell = { viewModel.dismissMilestoneUpsell() }
+                    onDismissMilestoneUpsell = { viewModel.dismissMilestoneUpsell() },
+                    hasPendingInvite = pendingInvite != null,
+                    challengeCreateInFlight = challengeCreateInFlight,
+                    challengeActionError = challengeActionError,
+                    showAddChallengerPrompt = showAddPrompt || challengerPromptSentForId,
+                    challengerPromptName = chOut?.opponentName,
+                    challengerPromptSent = challengerPromptSentForId,
+                    onAddChallengerFriend = {
+                        val target = oppUid ?: return@GameOverOverlay
+                        scope.launch {
+                            container.socialBackend.sendFriendRequest(target, FriendRequestSource.CHALLENGE)
+                                .onSuccess { challengerPromptSentForId = true }
+                                .onFailure { err -> challengeActionError = err.message }
+                        }
+                    }
                 )
             }
         }

@@ -1,7 +1,6 @@
 package com.example.twin.platform.social
 
 import android.content.Context
-import android.util.Log
 import com.example.BuildConfig
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
@@ -11,6 +10,10 @@ import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.CodeUtils
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
+import com.example.twin.domain.social.FriendRequest
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.FriendRequestStatus
+import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
@@ -49,6 +52,7 @@ import kotlinx.coroutines.withContext
 /**
  * Production Firebase Auth (anonymous) + Firestore + App Check implementation of [SocialBackend].
  * Note: Only performs anonymous sign-in when the player explicitly creates a profile or joins a social feature.
+ * Never writes into another user's `users/{otherUid}/friends` subcollection.
  */
 class FirebaseSocialBackend(
     private val context: Context,
@@ -58,11 +62,13 @@ class FirebaseSocialBackend(
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = true
+    override val isAvailable: Boolean = true
 
     private val mutex = Mutex()
     private var appCheckInstalled = false
     private var lastWriteAtMs = 0L
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
+    private var memoryRequestsCache: FriendRequestsSnapshot? = null
 
     private val _profile = MutableStateFlow<SocialProfile?>(null)
     override val profile: StateFlow<SocialProfile?> = _profile.asStateFlow()
@@ -71,6 +77,15 @@ class FirebaseSocialBackend(
 
     private val _pendingInvite = MutableStateFlow<PendingInvite?>(null)
     override val pendingInvite: StateFlow<PendingInvite?> = _pendingInvite.asStateFlow()
+
+    private val _pendingRequestCount = MutableStateFlow(0)
+    override val pendingRequestCount: StateFlow<Int> = _pendingRequestCount.asStateFlow()
+
+    private val _pendingRequestPreviewName = MutableStateFlow<String?>(null)
+    override val pendingRequestPreviewName: StateFlow<String?> = _pendingRequestPreviewName.asStateFlow()
+
+    private val _outgoingPendingUids = MutableStateFlow<Set<String>>(emptySet())
+    override val outgoingPendingUids: StateFlow<Set<String>> = _outgoingPendingUids.asStateFlow()
 
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
@@ -110,6 +125,7 @@ class FirebaseSocialBackend(
             dbProvider = { db() },
             ensureReady = { ensureFirebaseReady() },
             ensureAuthUid = { ensureSignedInInternal() },
+            sendFriendRequestHook = { targetUid, source -> sendFriendRequest(targetUid, source) },
             activeChallengeState = _activeChallenge,
             lastChallengeOutcomeState = _lastChallengeOutcome,
             lastPassedRivalState = _lastPassedRival,
@@ -124,15 +140,40 @@ class FirebaseSocialBackend(
             if (ensureFirebaseReady()) {
                 val authUser = runCatching { auth().currentUser }.getOrNull()
                 if (cur.uid.isNotBlank() && authUser != null && authUser.uid != cur.uid) {
-                    // Backup or stale uid mismatch (B3 safety): clear local social identity cleanly.
                     store.clearIdentityAndCaches()
                     _profile.value = null
+                    _pendingRequestCount.value = 0
+                    _pendingRequestPreviewName.value = null
+                    _outgoingPendingUids.value = emptySet()
                     return@withContext
+                }
+                if (cur.hasProfile() && authUser != null) {
+                    runCatching { syncRemoteBlockedUids(authUser.uid) }
                 }
             }
             _profile.value = cur.toSocialProfile(isLocalOnly = false)
+            _pendingRequestCount.value = cur.pendingRequestCount
             if (cur.pendingInviteRaw.isNotBlank()) {
                 _pendingInvite.value = CodeUtils.parseInviteFromInput(cur.pendingInviteRaw)
+            }
+        }
+    }
+
+    private suspend fun syncRemoteBlockedUids(uid: String) {
+        val docs = db().collection("users").document(uid)
+            .collection("blocked")
+            .get()
+            .await()
+            .documents
+        if (docs.isNotEmpty()) {
+            val remoteBlocked = docs.map { it.id }.toSet()
+            store.update { cur ->
+                val mergedBlocked = cur.blockedUids + remoteBlocked
+                cur.copy(
+                    blockedUids = mergedBlocked,
+                    friendUids = cur.friendUids - remoteBlocked,
+                    friendsCache = cur.friendsCache.filterNot { it.uid in remoteBlocked }
+                )
             }
         }
     }
@@ -145,7 +186,7 @@ class FirebaseSocialBackend(
 
     private suspend fun ensureSignedInInternal(): Result<String> {
         if (!ensureFirebaseReady()) {
-            return Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Firebase not configured"))
+            return Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Online features unavailable"))
         }
         return runCatching {
             val current = auth().currentUser
@@ -175,80 +216,83 @@ class FirebaseSocialBackend(
             }
             val uid = ensureSignedInInternal().getOrElse { return@withLock Result.failure(it) }
             val firestore = db()
-
-            var allocatedCode: String? = null
-            for (attempt in 0 until SocialConfig.CODE_COLLISION_RETRIES) {
-                val candidate = CodeUtils.generateFriendCode()
-                val codeRef = firestore.collection("friendCodes").document(candidate)
-                val claimed = runCatching {
-                    firestore.runTransaction { tx ->
-                        val snap = tx.get(codeRef)
-                        if (snap.exists()) {
-                            false
-                        } else {
-                            tx.set(codeRef, mapOf("uid" to uid, "createdAt" to System.currentTimeMillis()))
-                            true
-                        }
-                    }.await()
-                }.getOrDefault(false)
-                if (claimed) {
-                    allocatedCode = candidate
-                    break
-                }
-            }
-            val code = allocatedCode ?: return@withLock Result.failure(
-                SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate friend code")
-            )
-
             val now = System.currentTimeMillis()
             val week = WeekClock.weekId(now)
             val clampedBest = localBestScore.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
-            val userPayload = mapOf(
-                "uid" to uid,
-                "name" to cleanName,
-                "avatarOrb" to avatarOrb,
-                "friendCode" to code,
-                "best" to clampedBest,
-                "weekId" to week,
-                "weekBest" to clampedBest,
-                "lifetimeRuns" to lifetimeRuns,
-                "createdAtMs" to now,
-                "bestAtMs" to now
+            val userRef = firestore.collection("users").document(uid)
+
+            var allocatedCode: String? = null
+            var lastError: Throwable? = null
+            for (attempt in 0 until SocialConfig.CODE_COLLISION_RETRIES) {
+                val candidate = CodeUtils.generateFriendCode()
+                val codeRef = firestore.collection("friendCodes").document(candidate)
+                val userPayload = mapOf(
+                    "uid" to uid,
+                    "name" to cleanName,
+                    "avatarOrb" to avatarOrb,
+                    "friendCode" to candidate,
+                    "best" to clampedBest,
+                    "weekId" to week,
+                    "weekBest" to clampedBest,
+                    "lifetimeRuns" to lifetimeRuns,
+                    "createdAtMs" to now,
+                    "bestAtMs" to now
+                )
+                val txResult = runCatching {
+                    firestore.runTransaction { tx ->
+                        val existingCode = tx.get(codeRef)
+                        if (existingCode.exists()) {
+                            false
+                        } else {
+                            // Atomic transaction satisfies firestore.rules getAfter(users/{uid}).data.friendCode == code
+                            tx.set(userRef, userPayload)
+                            tx.set(codeRef, mapOf("uid" to uid, "createdAt" to now))
+                            true
+                        }
+                    }.await()
+                }
+                if (txResult.getOrNull() == true) {
+                    allocatedCode = candidate
+                    break
+                }
+                lastError = txResult.exceptionOrNull()
+            }
+
+            val code = allocatedCode ?: return@withLock Result.failure(
+                lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate friend code")
             )
 
-            return@withLock runCatching {
-                firestore.collection("users").document(uid).set(userPayload, SetOptions.merge()).await()
-                val prof = SocialProfile(
+            val prof = SocialProfile(
+                uid = uid,
+                name = cleanName,
+                avatarOrb = avatarOrb,
+                friendCode = code,
+                best = clampedBest,
+                weekId = week,
+                weekBest = clampedBest,
+                lifetimeRuns = lifetimeRuns,
+                createdAtMs = now,
+                bestAtMs = now,
+                isLocalOnly = false
+            )
+            store.update {
+                it.copy(
                     uid = uid,
-                    name = cleanName,
-                    avatarOrb = avatarOrb,
                     friendCode = code,
+                    nickname = cleanName,
+                    avatarOrb = avatarOrb,
                     best = clampedBest,
                     weekId = week,
                     weekBest = clampedBest,
                     lifetimeRuns = lifetimeRuns,
                     createdAtMs = now,
                     bestAtMs = now,
-                    isLocalOnly = false
+                    pendingBestScore = 0
                 )
-                store.update {
-                    it.copy(
-                        uid = uid,
-                        friendCode = code,
-                        nickname = cleanName,
-                        avatarOrb = avatarOrb,
-                        best = clampedBest,
-                        weekId = week,
-                        weekBest = clampedBest,
-                        lifetimeRuns = lifetimeRuns,
-                        createdAtMs = now,
-                        bestAtMs = now,
-                        pendingBestScore = 0
-                    )
-                }
-                _profile.value = prof
-                prof
-            }.onFailure { crashReporter?.recordNonFatal(it) }
+            }
+            _profile.value = prof
+            memoryFriendsCache = null
+            Result.success(prof)
         }
     }
 
@@ -269,10 +313,9 @@ class FirebaseSocialBackend(
 
             return@withLock runCatching {
                 val batch = firestore.batch()
-                batch.set(
+                batch.update(
                     firestore.collection("users").document(uid),
-                    mapOf("name" to cleanName, "avatarOrb" to avatarOrb),
-                    SetOptions.merge()
+                    mapOf("name" to cleanName, "avatarOrb" to avatarOrb)
                 )
                 cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { squadId ->
                     val memberRef = firestore.collection("squads").document(squadId)
@@ -363,22 +406,38 @@ class FirebaseSocialBackend(
             if (!ensureFirebaseReady()) {
                 store.clearIdentityAndCaches()
                 _profile.value = null
+                _pendingRequestCount.value = 0
+                _pendingRequestPreviewName.value = null
+                _outgoingPendingUids.value = emptySet()
                 return@withLock Result.success(Unit)
             }
             val uid = auth().currentUser?.uid ?: cur.uid
             return@withLock runCatching {
                 val firestore = db()
                 if (uid.isNotBlank()) {
-                    val friendDocs = firestore.collection("users").document(uid)
-                        .collection("friends").get().await().documents
-                    val batch = firestore.batch()
-                    friendDocs.forEach { d ->
-                        batch.delete(d.reference)
-                        batch.delete(firestore.collection("users").document(d.id).collection("friends").document(uid))
-                    }
+                    // Leave squads cleanly via transaction (satisfies BF4 memberCount - 1 rule)
                     cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { squadId ->
-                        batch.delete(firestore.collection("squads").document(squadId).collection("members").document(uid))
+                        runCatching { squadsAndChallenges.leaveSquad(squadId) }
                     }
+
+                    val friendDocs = runCatching {
+                        firestore.collection("users").document(uid)
+                            .collection("friends").get().await().documents
+                    }.getOrDefault(emptyList())
+                    val blockedDocs = runCatching {
+                        firestore.collection("users").document(uid)
+                            .collection("blocked").get().await().documents
+                    }.getOrDefault(emptyList())
+                    val outgoingReqs = runCatching {
+                        firestore.collection("friendRequests")
+                            .whereEqualTo("fromUid", uid).limit(50).get().await().documents
+                    }.getOrDefault(emptyList())
+
+                    val batch = firestore.batch()
+                    // Owner-only deletes (never touch users/{other}/friends/*)
+                    friendDocs.forEach { d -> batch.delete(d.reference) }
+                    blockedDocs.forEach { d -> batch.delete(d.reference) }
+                    outgoingReqs.forEach { d -> batch.delete(d.reference) }
                     if (cur.friendCode.isNotBlank()) {
                         batch.delete(firestore.collection("friendCodes").document(cur.friendCode))
                     }
@@ -387,9 +446,13 @@ class FirebaseSocialBackend(
                     runCatching { auth().currentUser?.delete()?.await() }
                 }
                 memoryFriendsCache = null
+                memoryRequestsCache = null
                 _profile.value = null
                 _pendingInvite.value = null
                 _activeChallenge.value = null
+                _pendingRequestCount.value = 0
+                _pendingRequestPreviewName.value = null
+                _outgoingPendingUids.value = emptySet()
                 store.clearIdentityAndCaches()
             }.onFailure { crashReporter?.recordNonFatal(it) }
         }
@@ -410,7 +473,7 @@ class FirebaseSocialBackend(
         _pendingInvite.value = null
     }
 
-    // --- P2: Friends ---
+    // --- P2: Friends (Consent-Based) ---
 
     override suspend fun findPlayerByCode(rawCode: String): Result<FriendLookupResult> = withContext(Dispatchers.IO) {
         val code = CodeUtils.normalizeFriendCode(rawCode)
@@ -444,7 +507,10 @@ class FirebaseSocialBackend(
         }.onFailure { crashReporter?.recordNonFatal(it) }
     }
 
-    override suspend fun addFriend(targetUid: String): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun sendFriendRequest(
+        targetUid: String,
+        source: FriendRequestSource
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = store.current()
             if (!cur.hasProfile()) {
@@ -454,37 +520,304 @@ class FirebaseSocialBackend(
                 return@withLock Result.failure(SocialException(SocialErrorReason.SELF_ACTION, "Cannot add yourself"))
             }
             if (targetUid in cur.blockedUids) {
-                return@withLock Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "User is blocked"))
+                return@withLock Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "Player is blocked"))
             }
-            if (targetUid !in cur.friendUids && cur.friendUids.size >= SocialConfig.FRIENDS_MAX) {
-                return@withLock Result.failure(SocialException(SocialErrorReason.CAP_REACHED, "Friend limit reached"))
+            if (targetUid in cur.friendUids) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.ALREADY_ADDED, "You are already friends"))
+            }
+            if (cur.friendUids.size >= SocialConfig.FRIENDS_MAX) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.CAP_REACHED, "Friend list full"))
             }
             val uid = ensureSignedInInternal().getOrElse { return@withLock Result.failure(it) }
             val firestore = db()
+            val now = System.currentTimeMillis()
+
             return@withLock runCatching {
-                val myFriendRef = firestore.collection("users").document(uid).collection("friends").document(targetUid)
-                val theirFriendRef = firestore.collection("users").document(targetUid).collection("friends").document(uid)
-                val now = System.currentTimeMillis()
-                try {
+                val targetUserSnap = firestore.collection("users").document(targetUid).get().await()
+                if (!targetUserSnap.exists()) {
+                    throw SocialException(SocialErrorReason.NOT_FOUND, "That player is gone")
+                }
+
+                // Check crossing incoming request from targetUid -> uid
+                val reverseReqId = "${targetUid}_$uid"
+                val reverseRef = firestore.collection("friendRequests").document(reverseReqId)
+                val reverseSnap = runCatching { reverseRef.get().await() }.getOrNull()
+                if (reverseSnap != null && reverseSnap.exists() && reverseSnap.getString("status") == "PENDING") {
+                    val myEdgeRef = firestore.collection("users").document(uid)
+                        .collection("friends").document(targetUid)
                     val batch = firestore.batch()
-                    batch.set(myFriendRef, mapOf("addedAtMs" to now, "uid" to targetUid))
-                    batch.set(theirFriendRef, mapOf("addedAtMs" to now, "uid" to uid))
+                    batch.set(myEdgeRef, mapOf("addedAtMs" to now, "uid" to targetUid))
+                    batch.update(reverseRef, "status", FriendRequestStatus.ACCEPTED.name)
                     batch.commit().await()
-                } catch (t: Throwable) {
-                    Log.w("TwinSocial", "Mutual write fell back to local edge + invite doc", t)
-                    myFriendRef.set(mapOf("addedAtMs" to now, "uid" to targetUid)).await()
-                    runCatching {
-                        firestore.collection("invites").add(
-                            mapOf("fromUid" to uid, "toUid" to targetUid, "createdAtMs" to now, "type" to "friend")
-                        ).await()
+                    store.update {
+                        it.copy(
+                            friendUids = it.friendUids + targetUid,
+                            hasCompletedSocialAction = true
+                        )
+                    }
+                    memoryFriendsCache = null
+                    memoryRequestsCache = null
+                    refreshPendingRequestIndicatorsLocked(uid)
+                    return@runCatching
+                }
+
+                // Check deterministic outgoing request uid -> targetUid
+                val reqId = "${uid}_$targetUid"
+                val reqRef = firestore.collection("friendRequests").document(reqId)
+                val existingSnap = runCatching { reqRef.get().await() }.getOrNull()
+                if (existingSnap != null && existingSnap.exists()) {
+                    val statusStr = existingSnap.getString("status") ?: "PENDING"
+                    when (statusStr) {
+                        FriendRequestStatus.PENDING.name -> {
+                            _outgoingPendingUids.value = _outgoingPendingUids.value + targetUid
+                            throw SocialException(SocialErrorReason.ALREADY_REQUESTED, "Request pending")
+                        }
+                        FriendRequestStatus.ACCEPTED.name -> {
+                            // Finalize own edge & delete request
+                            val myEdgeRef = firestore.collection("users").document(uid)
+                                .collection("friends").document(targetUid)
+                            val batch = firestore.batch()
+                            batch.set(myEdgeRef, mapOf("addedAtMs" to now, "uid" to targetUid))
+                            batch.delete(reqRef)
+                            batch.commit().await()
+                            store.update {
+                                it.copy(
+                                    friendUids = it.friendUids + targetUid,
+                                    hasCompletedSocialAction = true
+                                )
+                            }
+                            memoryFriendsCache = null
+                            memoryRequestsCache = null
+                            return@runCatching
+                        }
+                        FriendRequestStatus.DECLINED.name -> {
+                            val declinedAt = existingSnap.getLong("createdAtMs") ?: 0L
+                            if (now - declinedAt < SocialConfig.FRIEND_REQUEST_DECLINE_COOLDOWN_MS) {
+                                throw SocialException(
+                                    SocialErrorReason.RATE_LIMITED,
+                                    "Please wait 24 hours before requesting again"
+                                )
+                            }
+                            reqRef.delete().await()
+                        }
                     }
                 }
-                store.update {
-                    it.copy(friendUids = it.friendUids + targetUid, hasCompletedSocialAction = true)
+
+                reqRef.set(
+                    mapOf(
+                        "fromUid" to uid,
+                        "toUid" to targetUid,
+                        "fromName" to cur.nickname,
+                        "fromOrb" to cur.avatarOrb,
+                        "fromBest" to cur.best.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+                        "source" to source.name,
+                        "createdAtMs" to now,
+                        "status" to FriendRequestStatus.PENDING.name
+                    )
+                ).await()
+
+                _outgoingPendingUids.value = _outgoingPendingUids.value + targetUid
+                store.update { it.copy(hasCompletedSocialAction = true) }
+                memoryRequestsCache = null
+            }.onFailure {
+                if (it !is SocialException) crashReporter?.recordNonFatal(it)
+            }
+        }
+    }
+
+    override suspend fun loadFriendRequests(forceRefresh: Boolean): Result<FriendRequestsSnapshot> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = store.current()
+            if (!cur.hasProfile()) {
+                val empty = FriendRequestsSnapshot(emptyList(), emptySet())
+                _pendingRequestCount.value = 0
+                _pendingRequestPreviewName.value = null
+                _outgoingPendingUids.value = emptySet()
+                return@withLock Result.success(empty)
+            }
+            if (!forceRefresh && memoryRequestsCache != null) {
+                return@withLock Result.success(memoryRequestsCache!!)
+            }
+            val uid = ensureSignedInInternal().getOrElse { return@withLock Result.failure(it) }
+            val firestore = db()
+
+            return@withLock runCatching {
+                runCatching { syncRemoteBlockedUids(uid) }
+                val latestCur = store.current()
+                val blocked = latestCur.blockedUids
+                var currentFriends = latestCur.friendUids
+                val now = System.currentTimeMillis()
+
+                // 1. Outgoing: collect PENDING and finalize any ACCEPTED
+                val outgoingDocs = firestore.collection("friendRequests")
+                    .whereEqualTo("fromUid", uid)
+                    .limit(50)
+                    .get()
+                    .await()
+                    .documents
+
+                val outgoingPending = LinkedHashSet<String>()
+                var finalizedCount = 0
+                var capBlockedCount = 0
+                outgoingDocs.forEach { doc ->
+                    val req = doc.toFriendRequest() ?: return@forEach
+                    when (req.status) {
+                        FriendRequestStatus.PENDING -> outgoingPending.add(req.toUid)
+                        FriendRequestStatus.ACCEPTED -> {
+                            if (req.toUid in blocked) {
+                                runCatching { doc.reference.delete().await() }
+                            } else if (req.toUid in currentFriends) {
+                                runCatching { doc.reference.delete().await() }
+                            } else if (currentFriends.size < SocialConfig.FRIENDS_MAX) {
+                                val myEdgeRef = firestore.collection("users").document(uid)
+                                    .collection("friends").document(req.toUid)
+                                val batch = firestore.batch()
+                                batch.set(myEdgeRef, mapOf("addedAtMs" to now, "uid" to req.toUid))
+                                batch.delete(doc.reference)
+                                batch.commit().await()
+                                currentFriends = currentFriends + req.toUid
+                                finalizedCount++
+                            } else {
+                                capBlockedCount++
+                            }
+                        }
+                        FriendRequestStatus.DECLINED -> Unit
+                    }
                 }
-                memoryFriendsCache = null
+
+                // 2. Incoming PENDING (filtered against blocked & existing friends)
+                val incomingDocs = firestore.collection("friendRequests")
+                    .whereEqualTo("toUid", uid)
+                    .limit(50)
+                    .get()
+                    .await()
+                    .documents
+
+                val incomingPending = incomingDocs.mapNotNull { it.toFriendRequest() }
+                    .filter { req ->
+                        req.status == FriendRequestStatus.PENDING &&
+                            req.fromUid !in blocked &&
+                            req.fromUid !in currentFriends
+                    }
+                    .sortedByDescending { it.createdAtMs }
+
+                val snap = FriendRequestsSnapshot(
+                    incoming = incomingPending,
+                    outgoingPendingUids = outgoingPending,
+                    finalizedCount = finalizedCount,
+                    capBlockedCount = capBlockedCount
+                )
+                memoryRequestsCache = snap
+                if (finalizedCount > 0) memoryFriendsCache = null
+                _pendingRequestCount.value = incomingPending.size
+                _pendingRequestPreviewName.value = incomingPending.firstOrNull()?.fromName
+                _outgoingPendingUids.value = outgoingPending
+                store.update {
+                    it.copy(
+                        friendUids = currentFriends,
+                        pendingRequestCount = incomingPending.size
+                    )
+                }
+                snap
             }.onFailure { crashReporter?.recordNonFatal(it) }
         }
+    }
+
+    override suspend fun respondToFriendRequest(
+        requestId: String,
+        accept: Boolean,
+        block: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = store.current()
+            if (!cur.hasProfile()) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+            }
+            val uid = ensureSignedInInternal().getOrElse { return@withLock Result.failure(it) }
+            val firestore = db()
+            val reqRef = firestore.collection("friendRequests").document(requestId)
+            val now = System.currentTimeMillis()
+
+            return@withLock runCatching {
+                val reqSnap = reqRef.get().await()
+                val req = reqSnap.toFriendRequest()
+                    ?: throw SocialException(SocialErrorReason.NOT_FOUND, "Request no longer exists")
+                if (req.toUid != uid) {
+                    throw SocialException(SocialErrorReason.PERMISSION_DENIED, "Not authorized")
+                }
+
+                when {
+                    block -> {
+                        val blockRef = firestore.collection("users").document(uid)
+                            .collection("blocked").document(req.fromUid)
+                        val myEdgeRef = firestore.collection("users").document(uid)
+                            .collection("friends").document(req.fromUid)
+                        val batch = firestore.batch()
+                        batch.set(blockRef, mapOf("blockedAtMs" to now))
+                        batch.delete(myEdgeRef)
+                        batch.delete(reqRef)
+                        batch.commit().await()
+                        store.update {
+                            it.copy(
+                                blockedUids = it.blockedUids + req.fromUid,
+                                friendUids = it.friendUids - req.fromUid,
+                                friendsCache = it.friendsCache.filterNot { f -> f.uid == req.fromUid }
+                            )
+                        }
+                        memoryFriendsCache = null
+                    }
+                    accept -> {
+                        if (req.fromUid !in cur.friendUids && cur.friendUids.size >= SocialConfig.FRIENDS_MAX) {
+                            throw SocialException(SocialErrorReason.CAP_REACHED, "Friend list full")
+                        }
+                        val senderSnap = firestore.collection("users").document(req.fromUid).get().await()
+                        if (!senderSnap.exists()) {
+                            runCatching { reqRef.delete().await() }
+                            throw SocialException(SocialErrorReason.NOT_FOUND, "That player is gone")
+                        }
+                        val myEdgeRef = firestore.collection("users").document(uid)
+                            .collection("friends").document(req.fromUid)
+                        val batch = firestore.batch()
+                        batch.set(myEdgeRef, mapOf("addedAtMs" to now, "uid" to req.fromUid))
+                        batch.update(reqRef, "status", FriendRequestStatus.ACCEPTED.name)
+                        batch.commit().await()
+                        store.update {
+                            it.copy(
+                                friendUids = it.friendUids + req.fromUid,
+                                hasCompletedSocialAction = true
+                            )
+                        }
+                        memoryFriendsCache = null
+                    }
+                    else -> {
+                        reqRef.update("status", FriendRequestStatus.DECLINED.name).await()
+                    }
+                }
+                memoryRequestsCache = null
+                refreshPendingRequestIndicatorsLocked(uid)
+            }.onFailure {
+                if (it !is SocialException) crashReporter?.recordNonFatal(it)
+            }
+        }
+    }
+
+    private suspend fun refreshPendingRequestIndicatorsLocked(uid: String) {
+        val firestore = db()
+        val cur = store.current()
+        val incomingDocs = runCatching {
+            firestore.collection("friendRequests")
+                .whereEqualTo("toUid", uid)
+                .limit(50)
+                .get()
+                .await()
+                .documents
+        }.getOrDefault(emptyList())
+        val pending = incomingDocs.mapNotNull { it.toFriendRequest() }
+            .filter { it.status == FriendRequestStatus.PENDING && it.fromUid !in cur.blockedUids && it.fromUid !in cur.friendUids }
+            .sortedByDescending { it.createdAtMs }
+        _pendingRequestCount.value = pending.size
+        _pendingRequestPreviewName.value = pending.firstOrNull()?.fromName
+        store.update { it.copy(pendingRequestCount = pending.size) }
     }
 
     override suspend fun loadFriendsLeaderboard(
@@ -509,19 +842,38 @@ class FirebaseSocialBackend(
         }
         val firestore = db()
         return@withContext runCatching {
+            runCatching { syncRemoteBlockedUids(uid) }
+            val latestCur = store.current()
             val edgeIds = firestore.collection("users").document(uid).collection("friends").get().await()
                 .documents.map { it.id }
-            val allFriendIds = (cur.friendUids + edgeIds).filter { it !in cur.blockedUids && it != uid }.distinct()
+            val allFriendIds = (latestCur.friendUids + edgeIds).filter { it !in latestCur.blockedUids && it != uid }.distinct()
             val uids = (listOf(uid) + allFriendIds).distinct()
             val rawPlayers = mutableListOf<RawSocialPlayer>()
+            val presentIds = HashSet<String>()
             SocialLeaderboardSorter.chunkUids(uids).forEach { chunk ->
                 val docs = firestore.collection("users")
                     .whereIn(FieldPath.documentId(), chunk)
+                    .limit(SocialConfig.FIRESTORE_IN_CHUNK_SIZE.toLong())
                     .get()
                     .await()
                     .documents
-                docs.forEach { d -> rawPlayers.add(d.toRawSocialPlayer()) }
+                docs.forEach { d ->
+                    presentIds.add(d.id)
+                    rawPlayers.add(d.toRawSocialPlayer())
+                }
             }
+
+            // Prune missing / deleted friend user profiles cleanly (own edges only)
+            val missingIds = allFriendIds.filter { it !in presentIds }.toSet()
+            if (missingIds.isNotEmpty()) {
+                val cleanupBatch = firestore.batch()
+                missingIds.forEach { missing ->
+                    cleanupBatch.delete(firestore.collection("users").document(uid).collection("friends").document(missing))
+                }
+                runCatching { cleanupBatch.commit().await() }
+            }
+            val liveFriendIds = allFriendIds.filterNot { it in missingIds }
+
             val entries = SocialLeaderboardSorter.buildFriendsEntries(
                 meUid = uid,
                 players = rawPlayers,
@@ -533,7 +885,7 @@ class FirebaseSocialBackend(
             memoryFriendsCache = snap
             store.update {
                 it.copy(
-                    friendUids = allFriendIds.toSet(),
+                    friendUids = liveFriendIds.toSet(),
                     friendsCache = entries,
                     friendsCacheMetric = metric,
                     friendsCacheUpdatedAtMs = now
@@ -551,14 +903,14 @@ class FirebaseSocialBackend(
     }
 
     override suspend fun removeFriend(targetUid: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val cur = store.current()
         val uid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
         val firestore = db()
         return@withContext runCatching {
-            val batch = firestore.batch()
-            batch.delete(firestore.collection("users").document(uid).collection("friends").document(targetUid))
-            batch.delete(firestore.collection("users").document(targetUid).collection("friends").document(uid))
-            batch.commit().await()
+            // Owner-only delete: never touch targetUid's friends subcollection
+            firestore.collection("users").document(uid)
+                .collection("friends").document(targetUid)
+                .delete()
+                .await()
             store.update {
                 it.copy(
                     friendUids = it.friendUids - targetUid,
@@ -570,6 +922,7 @@ class FirebaseSocialBackend(
     }
 
     override suspend fun blockUser(targetUid: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         store.update {
             it.copy(
                 blockedUids = it.blockedUids + targetUid,
@@ -578,7 +931,23 @@ class FirebaseSocialBackend(
             )
         }
         memoryFriendsCache = null
-        runCatching { removeFriend(targetUid) }
+        memoryRequestsCache = null
+        val uid = ensureSignedInInternal().getOrNull() ?: return@withContext Result.success(Unit)
+        val firestore = db()
+        runCatching {
+            val batch = firestore.batch()
+            batch.set(
+                firestore.collection("users").document(uid).collection("blocked").document(targetUid),
+                mapOf("blockedAtMs" to now)
+            )
+            batch.delete(
+                firestore.collection("users").document(uid).collection("friends").document(targetUid)
+            )
+            batch.commit().await()
+            runCatching { firestore.collection("friendRequests").document("${targetUid}_$uid").delete().await() }
+            runCatching { firestore.collection("friendRequests").document("${uid}_$targetUid").delete().await() }
+            mutex.withLock { refreshPendingRequestIndicatorsLocked(uid) }
+        }
         Result.success(Unit)
     }
 
@@ -620,6 +989,9 @@ class FirebaseSocialBackend(
     override suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> =
         squadsAndChallenges.createChallenge(score, toUid)
 
+    override suspend fun createOrReuseChallenge(score: Int): Result<ChallengeRecord> =
+        squadsAndChallenges.createOrReuseChallenge(score)
+
     override suspend fun getChallengeByCode(rawCode: String): Result<ChallengeRecord> =
         squadsAndChallenges.getChallengeByCode(rawCode)
 
@@ -655,6 +1027,26 @@ class FirebaseSocialBackend(
     override fun clearPassedRival() {
         _lastPassedRival.value = null
     }
+}
+
+private fun DocumentSnapshot.toFriendRequest(): FriendRequest? {
+    val fromUid = getString("fromUid") ?: return null
+    val toUid = getString("toUid") ?: return null
+    return FriendRequest(
+        id = id,
+        fromUid = fromUid,
+        toUid = toUid,
+        fromName = getString("fromName") ?: "Player",
+        fromOrb = getString("fromOrb") ?: "orb_classic",
+        fromBest = (getLong("fromBest") ?: 0L).toInt(),
+        source = runCatching {
+            FriendRequestSource.valueOf(getString("source") ?: "CODE")
+        }.getOrDefault(FriendRequestSource.CODE),
+        createdAtMs = getLong("createdAtMs") ?: 0L,
+        status = runCatching {
+            FriendRequestStatus.valueOf(getString("status") ?: "PENDING")
+        }.getOrDefault(FriendRequestStatus.PENDING)
+    )
 }
 
 internal fun DocumentSnapshot.toRawSocialPlayer(): RawSocialPlayer {

@@ -14,6 +14,7 @@ enum class ReminderKind {
     FRIEND_PASSED,
     SQUAD_SUNDAY_FINALE,
     WORLD_RANK,
+    FRIEND_REQUESTS_WAITING,
     COMEBACK_IDLE
 }
 
@@ -39,8 +40,8 @@ data class ReminderDecision(
 
 object TwinReminderPolicy {
 
-    fun istDayKey(nowMs: Long): String {
-        val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), ZoneId.of("Asia/Kolkata"))
+    fun localDayKey(nowMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zoneId)
         return "%04d-%02d-%02d".format(zdt.year, zdt.monthValue, zdt.dayOfMonth)
     }
 
@@ -55,7 +56,9 @@ object TwinReminderPolicy {
         nowMs: Long,
         cachedWorldRank: Long,
         bestFriendAheadName: String? = null,
-        bestFriendAheadScore: Int? = null
+        bestFriendAheadScore: Int? = null,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        pendingRequestCount: Int = state.pendingRequestCount
     ): ReminderDecision {
         // Update ignored streak if last notification was sent on an earlier day and never opened
         val effectiveStreak = if (
@@ -77,11 +80,11 @@ object TwinReminderPolicy {
             return ReminderDecision(null, effectiveStreak, false, "quiet_hours")
         }
 
-        val todayIst = istDayKey(nowMs)
-        if (state.lastNotificationSentDayIst == todayIst) {
+        val todayLocal = localDayKey(nowMs, zoneId)
+        if (state.lastNotificationSentDayIst == todayLocal) {
             return ReminderDecision(null, effectiveStreak, false, "daily_cap")
         }
-        if (state.lastAppOpenedDayIst == todayIst) {
+        if (state.lastAppOpenedDayIst == todayLocal) {
             return ReminderDecision(null, effectiveStreak, false, "played_today")
         }
 
@@ -90,7 +93,8 @@ object TwinReminderPolicy {
             nowMs = nowMs,
             cachedWorldRank = cachedWorldRank,
             bestFriendAheadName = bestFriendAheadName,
-            bestFriendAheadScore = bestFriendAheadScore
+            bestFriendAheadScore = bestFriendAheadScore,
+            pendingRequestCount = pendingRequestCount
         ) ?: return ReminderDecision(null, effectiveStreak, false, "no_eligible_content")
 
         return ReminderDecision(candidate, effectiveStreak, false, null)
@@ -101,7 +105,8 @@ object TwinReminderPolicy {
         nowMs: Long,
         cachedWorldRank: Long,
         bestFriendAheadName: String?,
-        bestFriendAheadScore: Int?
+        bestFriendAheadScore: Int?,
+        pendingRequestCount: Int
     ): ReminderCandidate? {
         // Priority 1: Challenge expiring or active
         if (state.notifyChallenges && state.hasProfile()) {
@@ -183,7 +188,19 @@ object TwinReminderPolicy {
             )
         }
 
-        // Priority 5: Comeback after 3+ days away
+        // Priority 5: Low-priority pending friend requests
+        if (state.notifyFriendsSquads && state.hasProfile() && pendingRequestCount > 0) {
+            val pluralLabel = if (pendingRequestCount == 1) "friend request" else "friend requests"
+            return ReminderCandidate(
+                kind = ReminderKind.FRIEND_REQUESTS_WAITING,
+                channel = ReminderChannel.REMINDERS,
+                title = "$pendingRequestCount $pluralLabel waiting",
+                body = "Accept or decline in Compete → Friends.",
+                deepLinkUri = "twin://compete?tab=friends"
+            )
+        }
+
+        // Priority 6: Comeback after 3+ days away
         if (state.lastAppOpenedMs > 0L &&
             nowMs - state.lastAppOpenedMs >= SocialConfig.REMINDER_COMEBACK_IDLE_MS
         ) {

@@ -10,6 +10,10 @@ import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.CodeUtils
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
+import com.example.twin.domain.social.FriendRequest
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.FriendRequestStatus
+import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
@@ -35,6 +39,9 @@ import java.util.UUID
 
 /**
  * Deterministic, offline-safe in-memory + [SocialStore] social backend for tests and local/default mode.
+ * Enforces the exact same security invariants as `firestore.rules` (owner-only friend edges & blocks,
+ * challenge immutability, bounded subcollection attempts, squad memberCount +-1, directory limits)
+ * so tests cannot pass where real Firebase would deny the operation.
  */
 class FakeSocialBackend(
     private val store: SocialStore = InMemorySocialStore(),
@@ -43,6 +50,7 @@ class FakeSocialBackend(
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = false
+    override val isAvailable: Boolean = true
 
     private val mutex = Mutex()
 
@@ -53,6 +61,15 @@ class FakeSocialBackend(
 
     private val _pendingInvite = MutableStateFlow<PendingInvite?>(null)
     override val pendingInvite: StateFlow<PendingInvite?> = _pendingInvite.asStateFlow()
+
+    private val _pendingRequestCount = MutableStateFlow(0)
+    override val pendingRequestCount: StateFlow<Int> = _pendingRequestCount.asStateFlow()
+
+    private val _pendingRequestPreviewName = MutableStateFlow<String?>(null)
+    override val pendingRequestPreviewName: StateFlow<String?> = _pendingRequestPreviewName.asStateFlow()
+
+    private val _outgoingPendingUids = MutableStateFlow<Set<String>>(emptySet())
+    override val outgoingPendingUids: StateFlow<Set<String>> = _outgoingPendingUids.asStateFlow()
 
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
@@ -67,21 +84,31 @@ class FakeSocialBackend(
     private val usersByUid = LinkedHashMap<String, RawSocialPlayer>()
     private val friendCodeToUid = LinkedHashMap<String, String>()
     private val friendEdges = LinkedHashMap<String, MutableSet<String>>()
+    private val blockedEdges = LinkedHashMap<String, MutableSet<String>>()
+    private val friendRequests = LinkedHashMap<String, FriendRequest>()
     private val squads = LinkedHashMap<String, FakeSquadData>()
     private val squadCodeToId = LinkedHashMap<String, String>()
     private val challenges = LinkedHashMap<String, ChallengeRecord>()
     private val challengeCodeToId = LinkedHashMap<String, String>()
+    private val challengeAttempts = LinkedHashMap<String, LinkedHashMap<String, ChallengeAttemptEntry>>()
     val submittedReports = mutableListOf<Triple<String, String, ReportReason>>()
 
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
     private var lastWriteAtMs: Long = 0L
 
-    // Test hooks
+    // Test hooks & rule-audit log
     var simulateNetworkError: Boolean = false
     var nextCodeOverrideQueue: ArrayDeque<String> = ArrayDeque()
     var forcedCodeCollisionsRemaining: Int = 0
     var enforceRateLimit: Boolean = false
     var friendQueryChunksRecorded: MutableList<List<String>> = mutableListOf()
+    val recordedFriendEdgeMutations: MutableList<Pair<String, String>> = mutableListOf() // (actorUid, edgeOwnerUid)
+
+    private data class ChallengeAttemptEntry(
+        val uid: String,
+        val score: Int,
+        val atMs: Long
+    )
 
     private data class FakeSquadData(
         val squadId: String,
@@ -89,27 +116,85 @@ class FakeSocialBackend(
         val code: String,
         val ownerUid: String,
         val createdAtMs: Long,
+        var memberCount: Int = 1,
         val members: LinkedHashMap<String, RawSocialPlayer> = LinkedHashMap()
     )
+
+    // Rule-parity helpers mirroring firestore.rules
+
+    private fun writeOwnFriendEdge(actorUid: String, edgeOwnerUid: String, friendUid: String) {
+        recordedFriendEdgeMutations.add(actorUid to edgeOwnerUid)
+        if (actorUid != edgeOwnerUid) {
+            throw SocialException(SocialErrorReason.PERMISSION_DENIED, "firestore.rules BF2: cannot write another user's friend edge")
+        }
+        friendEdges.getOrPut(edgeOwnerUid) { LinkedHashSet() }.add(friendUid)
+    }
+
+    private fun deleteOwnFriendEdge(actorUid: String, edgeOwnerUid: String, friendUid: String) {
+        recordedFriendEdgeMutations.add(actorUid to edgeOwnerUid)
+        if (actorUid != edgeOwnerUid) {
+            throw SocialException(SocialErrorReason.PERMISSION_DENIED, "firestore.rules BF2: cannot delete another user's friend edge")
+        }
+        friendEdges[edgeOwnerUid]?.remove(friendUid)
+    }
+
+    /** Exposed for unit tests verifying firestore.rules parity directly. */
+    fun testRuleWriteFriendEdge(actorUid: String, edgeOwnerUid: String, friendUid: String): Result<Unit> =
+        runCatching { writeOwnFriendEdge(actorUid, edgeOwnerUid, friendUid) }
+
+    fun testRuleMutateChallengeField(actorUid: String, challengeId: String, newTargetScore: Int): Result<Unit> = runCatching {
+        val ch = challenges[challengeId] ?: throw SocialException(SocialErrorReason.NOT_FOUND, "Missing challenge")
+        if (ch.targetScore != newTargetScore) {
+            throw SocialException(SocialErrorReason.PERMISSION_DENIED, "firestore.rules BF3: targetScore is immutable")
+        }
+        if (actorUid != ch.toUid) {
+            throw SocialException(SocialErrorReason.PERMISSION_DENIED, "firestore.rules BF3: unauthorized")
+        }
+    }
+
+    fun testRuleMutateSquadMemberCount(squadId: String, newCount: Int): Result<Unit> = runCatching {
+        val sq = squads[squadId] ?: throw SocialException(SocialErrorReason.NOT_FOUND, "Missing squad")
+        val delta = newCount - sq.memberCount
+        if (delta != 1 && delta != -1) {
+            throw SocialException(SocialErrorReason.PERMISSION_DENIED, "firestore.rules BF4: memberCount may only change by +-1")
+        }
+        if (newCount < 0 || newCount > SocialConfig.SQUAD_MAX) {
+            throw SocialException(SocialErrorReason.PERMISSION_DENIED, "firestore.rules BF4: memberCount out of bounds")
+        }
+    }
 
     override suspend fun restoreLocalSession() {
         mutex.withLock {
             val cur = store.current()
             val prof = cur.toSocialProfile(isLocalOnly = true)
             _profile.value = prof
-            if (prof != null && !usersByUid.containsKey(prof.uid)) {
-                usersByUid[prof.uid] = RawSocialPlayer(
-                    uid = prof.uid,
-                    name = prof.name,
-                    avatarOrb = prof.avatarOrb,
-                    friendCode = prof.friendCode,
-                    best = prof.best,
-                    weekId = prof.weekId,
-                    weekBest = prof.weekBest,
-                    bestAtMs = prof.bestAtMs
-                )
-                friendCodeToUid[prof.friendCode] = prof.uid
-                friendEdges.getOrPut(prof.uid) { LinkedHashSet() }.addAll(cur.friendUids)
+            _pendingRequestCount.value = cur.pendingRequestCount
+            if (prof != null) {
+                if (!usersByUid.containsKey(prof.uid)) {
+                    usersByUid[prof.uid] = RawSocialPlayer(
+                        uid = prof.uid,
+                        name = prof.name,
+                        avatarOrb = prof.avatarOrb,
+                        friendCode = prof.friendCode,
+                        best = prof.best,
+                        weekId = prof.weekId,
+                        weekBest = prof.weekBest,
+                        bestAtMs = prof.bestAtMs
+                    )
+                    friendCodeToUid[prof.friendCode] = prof.uid
+                    friendEdges.getOrPut(prof.uid) { LinkedHashSet() }.addAll(cur.friendUids)
+                }
+                val remoteBlocked = blockedEdges[prof.uid].orEmpty()
+                if (remoteBlocked.isNotEmpty()) {
+                    store.update {
+                        val merged = it.blockedUids + remoteBlocked
+                        it.copy(
+                            blockedUids = merged,
+                            friendUids = it.friendUids - remoteBlocked,
+                            friendsCache = it.friendsCache.filterNot { f -> f.uid in remoteBlocked }
+                        )
+                    }
+                }
             }
             if (cur.pendingInviteRaw.isNotBlank()) {
                 _pendingInvite.value = CodeUtils.parseInviteFromInput(cur.pendingInviteRaw)
@@ -303,14 +388,28 @@ class FakeSocialBackend(
         if (cur.uid.isNotBlank()) {
             usersByUid.remove(cur.uid)
             friendCodeToUid.remove(cur.friendCode)
+            // Owner-only deletes (BF1/BF2): never mutate other users' friendEdges here!
             friendEdges.remove(cur.uid)
-            friendEdges.values.forEach { it.remove(cur.uid) }
-            squads.values.forEach { it.members.remove(cur.uid) }
+            blockedEdges.remove(cur.uid)
+            val toDeleteReqs = friendRequests.entries
+                .filter { it.value.fromUid == cur.uid }
+                .map { it.key }
+            toDeleteReqs.forEach { friendRequests.remove(it) }
+            cur.squadIds.forEach { sqId ->
+                squads[sqId]?.let { sq ->
+                    if (sq.members.remove(cur.uid) != null) {
+                        sq.memberCount = (sq.memberCount - 1).coerceAtLeast(0)
+                    }
+                }
+            }
         }
         memoryFriendsCache = null
         _profile.value = null
         _pendingInvite.value = null
         _activeChallenge.value = null
+        _pendingRequestCount.value = 0
+        _pendingRequestPreviewName.value = null
+        _outgoingPendingUids.value = emptySet()
         store.clearIdentityAndCaches()
         Result.success(Unit)
     }
@@ -330,12 +429,66 @@ class FakeSocialBackend(
         _pendingInvite.value = null
     }
 
-    // --- P2: Friends ---
+    // --- P2: Friends (Consent Flow) ---
 
     fun seedTestPlayer(player: RawSocialPlayer) {
         usersByUid[player.uid] = player
         friendCodeToUid[player.friendCode] = player.uid
     }
+
+    /** Seeds a deleted/missing player cleanly for testing stale-user edge cleanup. */
+    fun removeTestPlayer(uid: String) {
+        val existing = usersByUid.remove(uid)
+        if (existing != null) friendCodeToUid.remove(existing.friendCode)
+    }
+
+    /** Simulates a remote player creating a profile, request, or accepting a request (another phone!). */
+    fun seedIncomingFriendRequest(
+        fromUid: String,
+        source: FriendRequestSource = FriendRequestSource.CODE,
+        createdAtMs: Long = nowMs()
+    ) {
+        val meUid = _profile.value?.uid ?: return
+        val from = usersByUid[fromUid] ?: return
+        val reqId = "${fromUid}_$meUid"
+        friendRequests[reqId] = FriendRequest(
+            id = reqId,
+            fromUid = fromUid,
+            toUid = meUid,
+            fromName = from.name,
+            fromOrb = from.avatarOrb,
+            fromBest = from.best,
+            source = source,
+            createdAtMs = createdAtMs,
+            status = FriendRequestStatus.PENDING
+        )
+        refreshPendingIndicatorsSync(meUid)
+    }
+
+    fun seedRemoteAcceptRequest(targetUid: String) {
+        val meUid = _profile.value?.uid ?: return
+        val reqId = "${meUid}_$targetUid"
+        val existing = friendRequests[reqId] ?: return
+        friendEdges.getOrPut(targetUid) { LinkedHashSet() }.add(meUid)
+        friendRequests[reqId] = existing.copy(status = FriendRequestStatus.ACCEPTED)
+    }
+
+    fun seedRemoteDeclineRequest(targetUid: String) {
+        val meUid = _profile.value?.uid ?: return
+        val reqId = "${meUid}_$targetUid"
+        val existing = friendRequests[reqId] ?: return
+        friendRequests[reqId] = existing.copy(status = FriendRequestStatus.DECLINED)
+    }
+
+    /** Directly seeds an existing mutual friendship on both sides (legacy setup helper in tests). */
+    fun seedMutualFriendship(uidA: String, uidB: String) {
+        friendEdges.getOrPut(uidA) { LinkedHashSet() }.add(uidB)
+        friendEdges.getOrPut(uidB) { LinkedHashSet() }.add(uidA)
+        refreshPendingIndicatorsSync(uidA)
+    }
+
+    fun getAllFriendRequests(): List<FriendRequest> = friendRequests.values.toList()
+    fun getFriendEdgesFor(uid: String): Set<String> = friendEdges[uid].orEmpty().toSet()
 
     fun seedSquadMemberCount(squadId: String, count: Int, prefix: String = "Bot") {
         val sq = squads[squadId] ?: return
@@ -354,7 +507,13 @@ class FakeSocialBackend(
                 weekBest = (i % 150) + 1,
                 bestAtMs = 1_000_000L + i
             )
+            sq.memberCount = sq.members.size
         }
+    }
+
+    fun seedChallenge(record: ChallengeRecord) {
+        challenges[record.id] = record
+        challengeCodeToId[record.code] = record.id
     }
 
     override suspend fun findPlayerByCode(rawCode: String): Result<FriendLookupResult> = mutex.withLock {
@@ -387,7 +546,10 @@ class FakeSocialBackend(
         )
     }
 
-    override suspend fun addFriend(targetUid: String): Result<Unit> = mutex.withLock {
+    override suspend fun sendFriendRequest(
+        targetUid: String,
+        source: FriendRequestSource
+    ): Result<Unit> = mutex.withLock {
         if (simulateNetworkError) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
@@ -401,23 +563,242 @@ class FakeSocialBackend(
         if (targetUid in cur.blockedUids) {
             return@withLock Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "User is blocked"))
         }
+        if (targetUid in cur.friendUids || targetUid in friendEdges[cur.uid].orEmpty()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.ALREADY_ADDED, "You are already friends"))
+        }
         if (!usersByUid.containsKey(targetUid)) {
-            return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Player not found"))
+            return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "That player is gone"))
         }
         val myFriends = friendEdges.getOrPut(cur.uid) { LinkedHashSet() }
-        if (targetUid !in myFriends && myFriends.size >= SocialConfig.FRIENDS_MAX) {
-            return@withLock Result.failure(SocialException(SocialErrorReason.CAP_REACHED, "Friend limit (${SocialConfig.FRIENDS_MAX}) reached"))
+        if (myFriends.size >= SocialConfig.FRIENDS_MAX || cur.friendUids.size >= SocialConfig.FRIENDS_MAX) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.CAP_REACHED, "Friend list full"))
         }
-        myFriends.add(targetUid)
-        friendEdges.getOrPut(targetUid) { LinkedHashSet() }.add(cur.uid)
+
+        val now = nowMs()
+        // Crossing incoming request auto-accept: targetUid_uid PENDING -> cur.uid accepts
+        val reverseReqId = "${targetUid}_${cur.uid}"
+        val reverseReq = friendRequests[reverseReqId]
+        if (reverseReq != null && reverseReq.status == FriendRequestStatus.PENDING) {
+            writeOwnFriendEdge(cur.uid, cur.uid, targetUid)
+            friendRequests[reverseReqId] = reverseReq.copy(status = FriendRequestStatus.ACCEPTED)
+            store.update {
+                it.copy(
+                    friendUids = it.friendUids + targetUid,
+                    hasCompletedSocialAction = true
+                )
+            }
+            memoryFriendsCache = null
+            refreshPendingIndicatorsSync(cur.uid)
+            return@withLock Result.success(Unit)
+        }
+
+        // Check deterministic outgoing request uid_targetUid
+        val reqId = "${cur.uid}_$targetUid"
+        val existing = friendRequests[reqId]
+        if (existing != null) {
+            when (existing.status) {
+                FriendRequestStatus.PENDING -> {
+                    _outgoingPendingUids.value = _outgoingPendingUids.value + targetUid
+                    return@withLock Result.failure(
+                        SocialException(SocialErrorReason.ALREADY_REQUESTED, "Request pending")
+                    )
+                }
+                FriendRequestStatus.ACCEPTED -> {
+                    writeOwnFriendEdge(cur.uid, cur.uid, targetUid)
+                    friendRequests.remove(reqId)
+                    store.update {
+                        it.copy(
+                            friendUids = it.friendUids + targetUid,
+                            hasCompletedSocialAction = true
+                        )
+                    }
+                    memoryFriendsCache = null
+                    return@withLock Result.success(Unit)
+                }
+                FriendRequestStatus.DECLINED -> {
+                    if (now - existing.createdAtMs < SocialConfig.FRIEND_REQUEST_DECLINE_COOLDOWN_MS) {
+                        return@withLock Result.failure(
+                            SocialException(
+                                SocialErrorReason.RATE_LIMITED,
+                                "Please wait 24 hours before requesting again"
+                            )
+                        )
+                    }
+                    friendRequests.remove(reqId)
+                }
+            }
+        }
+
+        friendRequests[reqId] = FriendRequest(
+            id = reqId,
+            fromUid = cur.uid,
+            toUid = targetUid,
+            fromName = cur.nickname,
+            fromOrb = cur.avatarOrb,
+            fromBest = cur.best.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+            source = source,
+            createdAtMs = now,
+            status = FriendRequestStatus.PENDING
+        )
+        _outgoingPendingUids.value = _outgoingPendingUids.value + targetUid
+        store.update { it.copy(hasCompletedSocialAction = true) }
+        Result.success(Unit)
+    }
+
+    override suspend fun loadFriendRequests(forceRefresh: Boolean): Result<FriendRequestsSnapshot> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            val empty = FriendRequestsSnapshot(emptyList(), emptySet())
+            _pendingRequestCount.value = 0
+            _pendingRequestPreviewName.value = null
+            _outgoingPendingUids.value = emptySet()
+            return@withLock Result.success(empty)
+        }
+
+        val uid = cur.uid
+        val remoteBlocked = blockedEdges[uid].orEmpty()
+        val blocked = cur.blockedUids + remoteBlocked
+        var currentFriends = (cur.friendUids + friendEdges[uid].orEmpty()) - blocked
+        var finalizedCount = 0
+        var capBlockedCount = 0
+        val outgoingPending = LinkedHashSet<String>()
+
+        val outgoing = friendRequests.values.filter { it.fromUid == uid }.toList()
+        outgoing.forEach { req ->
+            when (req.status) {
+                FriendRequestStatus.PENDING -> outgoingPending.add(req.toUid)
+                FriendRequestStatus.ACCEPTED -> {
+                    if (req.toUid in blocked || req.toUid in currentFriends) {
+                        friendRequests.remove(req.id)
+                    } else if (currentFriends.size < SocialConfig.FRIENDS_MAX) {
+                        writeOwnFriendEdge(uid, uid, req.toUid)
+                        friendRequests.remove(req.id)
+                        currentFriends = currentFriends + req.toUid
+                        finalizedCount++
+                    } else {
+                        capBlockedCount++
+                    }
+                }
+                FriendRequestStatus.DECLINED -> Unit
+            }
+        }
+
+        val incomingPending = friendRequests.values
+            .filter { req ->
+                req.toUid == uid &&
+                    req.status == FriendRequestStatus.PENDING &&
+                    req.fromUid !in blocked &&
+                    req.fromUid !in currentFriends
+            }
+            .sortedByDescending { it.createdAtMs }
+
+        if (finalizedCount > 0) memoryFriendsCache = null
+        _pendingRequestCount.value = incomingPending.size
+        _pendingRequestPreviewName.value = incomingPending.firstOrNull()?.fromName
+        _outgoingPendingUids.value = outgoingPending
         store.update {
             it.copy(
-                friendUids = it.friendUids + targetUid,
-                hasCompletedSocialAction = true
+                blockedUids = blocked,
+                friendUids = currentFriends,
+                pendingRequestCount = incomingPending.size
             )
         }
-        memoryFriendsCache = null
+
+        Result.success(
+            FriendRequestsSnapshot(
+                incoming = incomingPending,
+                outgoingPendingUids = outgoingPending,
+                finalizedCount = finalizedCount,
+                capBlockedCount = capBlockedCount
+            )
+        )
+    }
+
+    override suspend fun respondToFriendRequest(
+        requestId: String,
+        accept: Boolean,
+        block: Boolean
+    ): Result<Unit> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val req = friendRequests[requestId]
+            ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Request no longer exists"))
+        if (req.toUid != cur.uid) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Not authorized"))
+        }
+
+        when {
+            block -> {
+                blockedEdges.getOrPut(cur.uid) { LinkedHashSet() }.add(req.fromUid)
+                deleteOwnFriendEdge(cur.uid, cur.uid, req.fromUid)
+                friendRequests.remove(requestId)
+                store.update {
+                    it.copy(
+                        blockedUids = it.blockedUids + req.fromUid,
+                        friendUids = it.friendUids - req.fromUid,
+                        friendsCache = it.friendsCache.filterNot { f -> f.uid == req.fromUid }
+                    )
+                }
+                memoryFriendsCache = null
+            }
+            accept -> {
+                val curFriends = cur.friendUids + friendEdges[cur.uid].orEmpty()
+                if (req.fromUid !in curFriends && curFriends.size >= SocialConfig.FRIENDS_MAX) {
+                    return@withLock Result.failure(
+                        SocialException(SocialErrorReason.CAP_REACHED, "Friend list full")
+                    )
+                }
+                if (!usersByUid.containsKey(req.fromUid)) {
+                    friendRequests.remove(requestId)
+                    refreshPendingIndicatorsSync(cur.uid)
+                    return@withLock Result.failure(
+                        SocialException(SocialErrorReason.NOT_FOUND, "That player is gone")
+                    )
+                }
+                writeOwnFriendEdge(cur.uid, cur.uid, req.fromUid)
+                friendRequests[requestId] = req.copy(status = FriendRequestStatus.ACCEPTED)
+                store.update {
+                    it.copy(
+                        friendUids = it.friendUids + req.fromUid,
+                        hasCompletedSocialAction = true
+                    )
+                }
+                memoryFriendsCache = null
+            }
+            else -> {
+                friendRequests[requestId] = req.copy(status = FriendRequestStatus.DECLINED)
+            }
+        }
+        refreshPendingIndicatorsSync(cur.uid)
+        store.update { it.copy(pendingRequestCount = _pendingRequestCount.value) }
         Result.success(Unit)
+    }
+
+    private fun refreshPendingIndicatorsSync(uid: String) {
+        val blocked = blockedEdges[uid].orEmpty()
+        val myFriends = friendEdges[uid].orEmpty()
+        val incoming = friendRequests.values
+            .filter {
+                it.toUid == uid &&
+                    it.status == FriendRequestStatus.PENDING &&
+                    it.fromUid !in blocked &&
+                    it.fromUid !in myFriends
+            }
+            .sortedByDescending { it.createdAtMs }
+        _pendingRequestCount.value = incoming.size
+        _pendingRequestPreviewName.value = incoming.firstOrNull()?.fromName
+        _outgoingPendingUids.value = friendRequests.values
+            .filter { it.fromUid == uid && it.status == FriendRequestStatus.PENDING }
+            .map { it.toUid }
+            .toSet()
     }
 
     override suspend fun loadFriendsLeaderboard(
@@ -447,12 +828,21 @@ class FakeSocialBackend(
                 Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
             }
         }
+        val blocked = cur.blockedUids + blockedEdges[cur.uid].orEmpty()
         val allFriendIds = (cur.friendUids + friendEdges[cur.uid].orEmpty())
-            .filter { it !in cur.blockedUids && it != cur.uid }
+            .filter { it !in blocked && it != cur.uid }
+            .distinct()
         val uidsToFetch = (listOf(cur.uid) + allFriendIds).distinct()
         val chunks = SocialLeaderboardSorter.chunkUids(uidsToFetch)
         friendQueryChunksRecorded = chunks.toMutableList()
         val fetched = chunks.flatMap { chunk -> chunk.mapNotNull { usersByUid[it] } }
+        val presentUids = fetched.map { it.uid }.toSet()
+        val missingIds = allFriendIds.filter { it !in presentUids }.toSet()
+        missingIds.forEach { missing ->
+            deleteOwnFriendEdge(cur.uid, cur.uid, missing)
+        }
+        val liveFriends = allFriendIds.filterNot { it in missingIds }.toSet()
+
         val entries = SocialLeaderboardSorter.buildFriendsEntries(
             meUid = cur.uid,
             players = fetched,
@@ -464,6 +854,8 @@ class FakeSocialBackend(
         memoryFriendsCache = snap
         store.update {
             it.copy(
+                blockedUids = blocked,
+                friendUids = liveFriends,
                 friendsCache = entries,
                 friendsCacheMetric = metric,
                 friendsCacheUpdatedAtMs = now
@@ -477,8 +869,7 @@ class FakeSocialBackend(
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
         val cur = store.current()
-        friendEdges[cur.uid]?.remove(targetUid)
-        friendEdges[targetUid]?.remove(cur.uid)
+        deleteOwnFriendEdge(cur.uid, cur.uid, targetUid)
         store.update {
             it.copy(
                 friendUids = it.friendUids - targetUid,
@@ -491,13 +882,19 @@ class FakeSocialBackend(
 
     override suspend fun blockUser(targetUid: String): Result<Unit> = mutex.withLock {
         val cur = store.current()
-        friendEdges[cur.uid]?.remove(targetUid)
-        friendEdges[targetUid]?.remove(cur.uid)
+        if (cur.uid.isNotBlank()) {
+            blockedEdges.getOrPut(cur.uid) { LinkedHashSet() }.add(targetUid)
+            deleteOwnFriendEdge(cur.uid, cur.uid, targetUid)
+            friendRequests.remove("${targetUid}_${cur.uid}")
+            friendRequests.remove("${cur.uid}_$targetUid")
+            refreshPendingIndicatorsSync(cur.uid)
+        }
         store.update {
             it.copy(
                 blockedUids = it.blockedUids + targetUid,
                 friendUids = it.friendUids - targetUid,
-                friendsCache = it.friendsCache.filterNot { f -> f.uid == targetUid }
+                friendsCache = it.friendsCache.filterNot { f -> f.uid == targetUid },
+                pendingRequestCount = _pendingRequestCount.value
             )
         }
         memoryFriendsCache = null
@@ -556,7 +953,7 @@ class FakeSocialBackend(
             weekBest = if (cur.weekId == week) cur.weekBest else 0,
             bestAtMs = cur.bestAtMs
         )
-        val sq = FakeSquadData(sqId, cleanName, finalCode, cur.uid, now).apply {
+        val sq = FakeSquadData(sqId, cleanName, finalCode, cur.uid, now, memberCount = 1).apply {
             members[cur.uid] = mePlayer
         }
         squads[sqId] = sq
@@ -586,11 +983,12 @@ class FakeSocialBackend(
         if (!cur.hasProfile()) {
             return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
         }
-        if (!sq.members.containsKey(cur.uid)) {
+        val alreadyMember = sq.members.containsKey(cur.uid)
+        if (!alreadyMember) {
             if (cur.squadIds.size >= SocialConfig.SQUADS_PER_USER_MAX) {
                 return@withLock Result.failure(SocialException(SocialErrorReason.CAP_REACHED, "Max ${SocialConfig.SQUADS_PER_USER_MAX} squads per user"))
             }
-            if (sq.members.size >= SocialConfig.SQUAD_MAX) {
+            if (sq.members.size >= SocialConfig.SQUAD_MAX || sq.memberCount >= SocialConfig.SQUAD_MAX) {
                 return@withLock Result.failure(SocialException(SocialErrorReason.SQUAD_FULL, "Squad is full (${SocialConfig.SQUAD_MAX})"))
             }
         }
@@ -606,6 +1004,7 @@ class FakeSocialBackend(
             weekBest = if (cur.weekId == week) cur.weekBest else 0,
             bestAtMs = cur.bestAtMs
         )
+        if (!alreadyMember) sq.memberCount += 1
         val summary = buildSquadSummary(sq, cur.uid, week, now)
         store.update {
             it.copy(
@@ -645,14 +1044,16 @@ class FakeSocialBackend(
         val sq = squads[squadId]
             ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Squad not found"))
         val now = nowMs()
+        val blocked = cur.blockedUids + blockedEdges[cur.uid].orEmpty()
+        val visibleMembers = sq.members.values.filter { it.uid !in blocked }
         val detail = SocialLeaderboardSorter.buildSquadDetail(
             squadId = sq.squadId,
             name = sq.name,
             code = sq.code,
             ownerUid = sq.ownerUid,
-            memberCount = sq.members.size,
+            memberCount = sq.memberCount,
             meUid = cur.uid,
-            rawMembers = sq.members.values.toList(),
+            rawMembers = visibleMembers,
             metric = metric,
             currentWeekId = WeekClock.weekId(now),
             previousWeekId = WeekClock.previousWeekId(now),
@@ -666,7 +1067,11 @@ class FakeSocialBackend(
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
         val cur = store.current()
-        squads[squadId]?.members?.remove(cur.uid)
+        squads[squadId]?.let { sq ->
+            if (sq.members.remove(cur.uid) != null) {
+                sq.memberCount = (sq.memberCount - 1).coerceAtLeast(0)
+            }
+        }
         store.update {
             it.copy(
                 squadIds = it.squadIds.filterNot { id -> id == squadId },
@@ -707,7 +1112,9 @@ class FakeSocialBackend(
         if (sq.ownerUid != cur.uid) {
             return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Only squad owner can remove members"))
         }
-        sq.members.remove(memberUid)
+        if (sq.members.remove(memberUid) != null) {
+            sq.memberCount = (sq.memberCount - 1).coerceAtLeast(0)
+        }
         Result.success(Unit)
     }
 
@@ -722,7 +1129,7 @@ class FakeSocialBackend(
             name = sq.name,
             code = sq.code,
             ownerUid = sq.ownerUid,
-            memberCount = sq.members.size,
+            memberCount = sq.memberCount,
             meUid = meUid,
             rawMembers = sq.members.values.toList(),
             metric = LeaderboardMetric.THIS_WEEK,
@@ -736,7 +1143,7 @@ class FakeSocialBackend(
             name = sq.name,
             code = sq.code,
             ownerUid = sq.ownerUid,
-            memberCount = sq.members.size,
+            memberCount = sq.memberCount,
             myRank = detail.myRow?.rank,
             myScore = detail.myRow?.score ?: 0,
             topPlayerName = top?.name,
@@ -748,7 +1155,43 @@ class FakeSocialBackend(
         )
     }
 
-    // --- P4: Challenges ---
+    // --- P4 / v7 Challenges ---
+
+    override suspend fun createOrReuseChallenge(score: Int): Result<ChallengeRecord> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+        if (clamped < SocialConfig.CHALLENGE_MIN_SCORE) {
+            return@withLock Result.failure(
+                SocialException(SocialErrorReason.INVALID_CODE, "Score must be at least ${SocialConfig.CHALLENGE_MIN_SCORE}")
+            )
+        }
+        val now = nowMs()
+        val reusable = cur.challengesCache.firstOrNull { ch ->
+            val live = challenges[ch.id] ?: ch
+            live.fromUid == cur.uid &&
+                live.toUid == null &&
+                live.status == ChallengeStatus.OPEN &&
+                live.targetScore == clamped &&
+                !live.isExpiredAt(now)
+        }?.let { challenges[it.id] ?: it }
+        if (reusable != null) {
+            return@withLock Result.success(reusable)
+        }
+
+        val recentCreates = cur.challengeCreateTimestampsMs.filter { now - it < SocialConfig.CHALLENGE_RATE_LIMIT_WINDOW_MS }
+        if (recentCreates.size >= SocialConfig.CHALLENGE_CREATE_RATE_LIMIT_PER_HOUR) {
+            return@withLock Result.failure(
+                SocialException(SocialErrorReason.RATE_LIMITED, "Too many challenges. Try again later")
+            )
+        }
+        createChallengeLocked(cur, clamped, now)
+    }
 
     override suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> = mutex.withLock {
         if (simulateNetworkError) {
@@ -762,24 +1205,30 @@ class FakeSocialBackend(
         if (clamped < SocialConfig.CHALLENGE_MIN_SCORE) {
             return@withLock Result.failure(SocialException(SocialErrorReason.INVALID_CODE, "Score must be at least ${SocialConfig.CHALLENGE_MIN_SCORE}"))
         }
+        createChallengeLocked(cur, clamped, nowMs())
+    }
+
+    private suspend fun createChallengeLocked(
+        cur: SocialLocalState,
+        clampedScore: Int,
+        now: Long
+    ): Result<ChallengeRecord> {
         var code = CodeUtils.generateChallengeCode()
         repeat(SocialConfig.CODE_COLLISION_RETRIES) {
             if (!challengeCodeToId.containsKey(code)) return@repeat
             code = CodeUtils.generateChallengeCode()
         }
-        val now = nowMs()
         val id = "ch_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-        val targetPlayer = toUid?.let { usersByUid[it] }
         val record = ChallengeRecord(
             id = id,
             code = code,
             fromUid = cur.uid,
             fromName = cur.nickname,
             fromOrb = cur.avatarOrb,
-            targetScore = clamped,
-            toUid = toUid,
-            toName = targetPlayer?.name,
-            toOrb = targetPlayer?.avatarOrb,
+            targetScore = clampedScore,
+            toUid = null,
+            toName = null,
+            toOrb = null,
             status = ChallengeStatus.OPEN,
             createdAtMs = now,
             expiresAtMs = now + SocialConfig.CHALLENGE_TTL_MS,
@@ -787,13 +1236,17 @@ class FakeSocialBackend(
         )
         challenges[id] = record
         challengeCodeToId[code] = id
+        challengeAttempts[id] = LinkedHashMap()
         store.update {
+            val pruned = it.challengeCreateTimestampsMs
+                .filter { ts -> now - ts < SocialConfig.CHALLENGE_RATE_LIMIT_WINDOW_MS } + now
             it.copy(
                 challengesCache = listOf(record) + it.challengesCache.filterNot { c -> c.id == id },
+                challengeCreateTimestampsMs = pruned,
                 hasCompletedSocialAction = true
             )
         }
-        Result.success(record)
+        return Result.success(record)
     }
 
     override suspend fun getChallengeByCode(rawCode: String): Result<ChallengeRecord> = mutex.withLock {
@@ -807,64 +1260,70 @@ class FakeSocialBackend(
         val rec = challenges[id]
             ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found"))
         val now = nowMs()
-        val effective = if (rec.isExpiredAt(now) && rec.status != ChallengeStatus.DONE) {
-            rec.copy(status = ChallengeStatus.EXPIRED).also { challenges[id] = it }
-        } else rec
-        Result.success(effective)
+        Result.success(materializeWithAttempts(rec, now))
     }
 
-    override suspend fun acceptChallenge(challengeId: String, alsoAddFriend: Boolean): Result<ChallengeRecord> = mutex.withLock {
-        if (simulateNetworkError) {
-            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
-        }
-        val cur = store.current()
-        if (!cur.hasProfile()) {
-            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
-        }
-        val rec = challenges[challengeId]
-            ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found"))
-        val now = nowMs()
-        if (rec.isExpiredAt(now)) {
-            return@withLock Result.failure(SocialException(SocialErrorReason.EXPIRED, "Challenge expired"))
-        }
-        if (rec.fromUid == cur.uid) {
-            return@withLock Result.failure(SocialException(SocialErrorReason.SELF_ACTION, "Cannot accept your own challenge"))
-        }
-        if (rec.toUid != null && rec.toUid != cur.uid) {
-            return@withLock Result.failure(SocialException(SocialErrorReason.ALREADY_ADDED, "Challenge already claimed"))
-        }
-        val updated = rec.copy(
-            toUid = cur.uid,
-            toName = cur.nickname,
-            toOrb = cur.avatarOrb,
-            status = ChallengeStatus.ACCEPTED
-        )
-        challenges[challengeId] = updated
-        if (alsoAddFriend && rec.fromUid !in cur.blockedUids) {
-            friendEdges.getOrPut(cur.uid) { LinkedHashSet() }.add(rec.fromUid)
-            friendEdges.getOrPut(rec.fromUid) { LinkedHashSet() }.add(cur.uid)
-        }
-        store.update {
-            it.copy(
-                friendUids = if (alsoAddFriend && rec.fromUid !in it.blockedUids) it.friendUids + rec.fromUid else it.friendUids,
-                challengesCache = listOf(updated) + it.challengesCache.filterNot { c -> c.id == challengeId },
-                hasCompletedSocialAction = true
+    override suspend fun acceptChallenge(challengeId: String, alsoAddFriend: Boolean): Result<ChallengeRecord> {
+        val claimed = mutex.withLock {
+            if (simulateNetworkError) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+            }
+            val cur = store.current()
+            if (!cur.hasProfile()) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+            }
+            val rec = challenges[challengeId]
+                ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found"))
+            val now = nowMs()
+            if (rec.isExpiredAt(now)) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.EXPIRED, "Challenge expired"))
+            }
+            if (rec.fromUid == cur.uid) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.SELF_ACTION, "Cannot accept your own challenge"))
+            }
+            if (rec.toUid != null && rec.toUid != cur.uid) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.ALREADY_ADDED, "Challenge already claimed"))
+            }
+            val updated = rec.copy(
+                toUid = cur.uid,
+                toName = cur.nickname,
+                toOrb = cur.avatarOrb,
+                status = ChallengeStatus.ACCEPTED
             )
+            challenges[challengeId] = updated
+            val full = materializeWithAttempts(updated, now)
+            store.update {
+                it.copy(
+                    challengesCache = listOf(full) + it.challengesCache.filterNot { c -> c.id == challengeId },
+                    hasCompletedSocialAction = true
+                )
+            }
+            Result.success(full)
         }
-        Result.success(updated)
+        val accepted = claimed.getOrElse { return Result.failure(it) }
+
+        // Consent flow: claim succeeds first; then send friend request (NO direct friend edge write!)
+        val cur = store.current()
+        if (alsoAddFriend && accepted.fromUid !in cur.blockedUids && accepted.fromUid !in cur.friendUids) {
+            runCatching { sendFriendRequest(accepted.fromUid, FriendRequestSource.CHALLENGE) }
+        }
+        return Result.success(accepted)
     }
 
     override suspend fun startChallengeRun(challenge: ChallengeRecord) {
         val cur = store.current()
-        val opponentName = if (cur.uid == challenge.fromUid) challenge.toName ?: "Rival" else challenge.fromName
-        val opponentOrb = if (cur.uid == challenge.fromUid) challenge.toOrb ?: "orb_classic" else challenge.fromOrb
+        val isCreator = cur.uid == challenge.fromUid
+        val opponentUid = if (isCreator) challenge.toUid else challenge.fromUid
+        val opponentName = if (isCreator) challenge.toName ?: "Rival" else challenge.fromName
+        val opponentOrb = if (isCreator) challenge.toOrb ?: "orb_classic" else challenge.fromOrb
         _activeChallenge.value = ActiveChallengeRun(
             challengeId = challenge.id,
             code = challenge.code,
             targetScore = challenge.targetScore,
             opponentName = opponentName,
             opponentOrb = opponentOrb,
-            attemptsUsedBefore = challenge.attemptsFor(cur.uid).size
+            attemptsUsedBefore = challenge.attemptsFor(cur.uid).size,
+            opponentUid = opponentUid
         )
     }
 
@@ -879,27 +1338,34 @@ class FakeSocialBackend(
 
         val result = mutex.withLock {
             val cur = store.current()
-            val rec = challenges[active.challengeId]
+            val rawRec = challenges[active.challengeId]
                 ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge missing"))
             val now = nowMs()
-            val prevAttempts = rec.attemptsFor(cur.uid)
+            val rec = materializeWithAttempts(rawRec, now)
             if (rec.isExpiredAt(now)) {
                 return@withLock Result.failure(SocialException(SocialErrorReason.EXPIRED, "Challenge expired"))
             }
+            if (!rec.isParticipant(cur.uid)) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Not a participant"))
+            }
+            val prevAttempts = rec.attemptsFor(cur.uid)
             if (prevAttempts.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
                 return@withLock Result.failure(SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left"))
             }
             val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
-            val nextAttempts = prevAttempts + clamped
+            val n = prevAttempts.size + 1
+            val attemptDocId = "${cur.uid}_$n"
+            val attemptsMap = challengeAttempts.getOrPut(rec.id) { LinkedHashMap() }
+            if (attemptsMap.containsKey(attemptDocId)) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Attempt doc immutable"))
+            }
+            attemptsMap[attemptDocId] = ChallengeAttemptEntry(uid = cur.uid, score = clamped, atMs = now)
+
+            val updatedRec = materializeWithAttempts(rawRec, now)
+            val nextAttempts = updatedRec.attemptsFor(cur.uid)
             val bestScore = nextAttempts.maxOrNull() ?: clamped
             val won = clamped > rec.targetScore || bestScore > rec.targetScore
             val attemptsLeft = (SocialConfig.CHALLENGE_MAX_ATTEMPTS - nextAttempts.size).coerceAtLeast(0)
-            val nextStatus = if (won || attemptsLeft == 0) ChallengeStatus.DONE else ChallengeStatus.ACCEPTED
-            val updatedRec = rec.copy(
-                status = nextStatus,
-                attemptsByUid = rec.attemptsByUid + (cur.uid to nextAttempts)
-            )
-            challenges[rec.id] = updatedRec
             val firstWinForChallenge = won && (prevAttempts.maxOrNull() ?: -1) <= rec.targetScore
             val newWinsCount = if (firstWinForChallenge) cur.challengeWinsCount + 1 else cur.challengeWinsCount
 
@@ -920,7 +1386,8 @@ class FakeSocialBackend(
                 attemptsLeft = attemptsLeft,
                 expired = false,
                 rivalSlayerJustUnlocked = false,
-                totalChallengeWins = newWinsCount
+                totalChallengeWins = newWinsCount,
+                opponentUid = active.opponentUid ?: if (cur.uid == rec.fromUid) rec.toUid else rec.fromUid
             )
             Result.success(updatedOutcome)
         }
@@ -938,6 +1405,28 @@ class FakeSocialBackend(
         return result
     }
 
+    private fun materializeWithAttempts(rec: ChallengeRecord, now: Long): ChallengeRecord {
+        val entries = challengeAttempts[rec.id].orEmpty().values
+        val subMap = if (entries.isEmpty()) {
+            rec.attemptsByUid
+        } else {
+            entries.groupBy { it.uid }.mapValues { (_, list) ->
+                list.sortedBy { it.atMs }.map { it.score }
+            }
+        }
+        val toUid = rec.toUid
+        val receiverAttempts = if (toUid != null) subMap[toUid].orEmpty() else emptyList()
+        val receiverDone = receiverAttempts.any { it > rec.targetScore } ||
+            receiverAttempts.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS
+        val status = when {
+            rec.status == ChallengeStatus.DONE || receiverDone -> ChallengeStatus.DONE
+            now >= rec.expiresAtMs || rec.status == ChallengeStatus.EXPIRED -> ChallengeStatus.EXPIRED
+            toUid != null -> ChallengeStatus.ACCEPTED
+            else -> rec.status
+        }
+        return rec.copy(attemptsByUid = subMap, status = status)
+    }
+
     override suspend fun loadMyChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> = mutex.withLock {
         val cur = store.current()
         if (simulateNetworkError) {
@@ -946,7 +1435,7 @@ class FakeSocialBackend(
         val now = nowMs()
         val mine = challenges.values
             .filter { it.fromUid == cur.uid || it.toUid == cur.uid }
-            .map { if (it.isExpiredAt(now) && it.status != ChallengeStatus.DONE) it.copy(status = ChallengeStatus.EXPIRED) else it }
+            .map { materializeWithAttempts(it, now) }
             .sortedByDescending { it.createdAtMs }
         store.update { it.copy(challengesCache = mine) }
         Result.success(mine)

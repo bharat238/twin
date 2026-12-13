@@ -28,7 +28,8 @@ You can erase local gameplay progress at any time via **Settings -> Reset Local 
   - A randomly generated anonymous User ID (`uid`)
   - Your chosen **nickname** (3–16 characters, filtered for abusive words; never an email or verified real name) and **orb avatar ID**
   - Randomly generated friend, squad, and challenge invite codes (`TW-XXXXXX`, `TW-XXXX`, `TW-CH-XXXX`)
-  - Your high score, weekly score (ISO week in IST), run count milestone, friend connections, squad memberships, and challenge attempts
+  - Your high score, weekly score (ISO week in IST), run count milestone, consent-based friend requests and accepted friend connections, block list (`users/{uid}/blocked`), squad memberships, and challenge attempts
+  - Note on visibility: When you create a profile, your chosen nickname, orb avatar, friend code, and best score are readable by other signed-in players who look up your code, view a shared squad/challenge, or load friend standings. Your private friend list edges and block list are readable only by your account.
   - Abuse reports you submit (reporter UID, target UID, reason enum, timestamp)
 - Twin **never** collects or requests your email address, real name, phone number, contacts list, precise location, or country for the social backend.
 
@@ -63,14 +64,14 @@ You can erase local gameplay progress at any time via **Settings -> Reset Local 
 ## 4. Permissions & Local Notifications
 Twin declares:
 - `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`, `com.google.android.gms.permission.AD_ID`, and Google Play `BILLING`.
-- `POST_NOTIFICATIONS` (Android 13+): requested **only** after you opt into social features (adding a friend, joining a squad, or accepting a challenge) or toggle reminders in **Settings -> Notifications**. Reminders are scheduled **locally on-device** with WorkManager (maximum 1 per day, never during quiet hours `22:00 – 08:00` local time, and paused after 3 ignored reminders).
+- `POST_NOTIFICATIONS` (Android 13+): requested **only** after you opt into social features (sending/accepting a friend request, joining a squad, or accepting a challenge) or toggle reminders in **Settings -> Notifications**. Reminders are scheduled **locally on-device** with WorkManager using your device-local clock (maximum 1 per day, never during quiet hours `22:00 – 08:00` local time, and paused after 3 ignored reminders).
 
 Twin **never** requests location, camera, microphone, contacts, phone/SMS, or photo/storage permissions.
 
 ---
 
 ## 5. Data Deletion, Rights, and Contact
-- **Delete Social Profile (Cloud Data):** Open **Menu -> Profile icon (top bar) -> Delete My Profile** and complete the two-step confirmation. Twin deletes your anonymous user document, friend edges, and squad memberships from Firestore immediately.
+- **Delete Social Profile (Cloud Data):** Open **Menu -> Profile icon (top bar) -> Delete My Profile** and complete the two-step confirmation. Twin deletes your anonymous user document, `friendCodes` entry, owned friend edges, owned block list, outgoing friend requests, and squad memberships from Firestore immediately.
 - **Delete Local Data:** Erase anytime in **Settings -> Reset Local Progress**, or uninstall Twin.
 - **Play Games Data:** Manage or delete Play Games activity directly in your **Google Account / Play Games** settings.
 - **Ad Personalization:** Manage via **Settings -> Privacy settings** (where available) or your device's **Android Ads / Reset Advertising ID** settings.

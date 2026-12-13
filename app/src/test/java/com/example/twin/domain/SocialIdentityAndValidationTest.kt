@@ -1,6 +1,9 @@
 package com.example.twin.domain
 
+import androidx.test.core.app.ApplicationProvider
+import com.example.TwinApplication
 import com.example.twin.data.prefs.InMemorySocialStore
+import com.example.twin.di.AppContainer
 import com.example.twin.domain.social.CodeUtils
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
@@ -10,8 +13,10 @@ import com.example.twin.domain.social.SocialErrorReason
 import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.WeekClock
 import com.example.twin.platform.social.FakeSocialBackend
+import com.example.twin.platform.social.UnavailableSocialBackend
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -39,7 +44,7 @@ class SocialIdentityAndValidationTest {
     }
 
     @Test
-    fun `code generator and normalizer support safe alphabet, prefixes, and invite URLs`() {
+    fun `code generator and normalizer support safe alphabet, explicit prefixes, and reject ambiguous bare codes`() {
         val allowed = SocialConfig.CODE_ALPHABET.toSet()
         repeat(30) {
             val fc = CodeUtils.generateFriendCode()
@@ -53,6 +58,7 @@ class SocialIdentityAndValidationTest {
             assertTrue(ch.startsWith("TW-CH-") && ch.length == 10)
         }
 
+        // Typed single-purpose lookups accept bare codes of their own type
         assertEquals("TW-7K3Q9X", CodeUtils.normalizeFriendCode(" 7k3q 9x "))
         assertEquals("TW-7K3Q9X", CodeUtils.normalizeFriendCode("tw-7k3q9x"))
         assertNull(CodeUtils.normalizeFriendCode("TW-CH-9F2K"))
@@ -60,6 +66,11 @@ class SocialIdentityAndValidationTest {
         assertEquals("TW-K7Q2", CodeUtils.normalizeSquadCode("k7q2"))
         assertEquals("TW-CH-9F2K", CodeUtils.normalizeChallengeCode("9f2k"))
         assertEquals("TW-CH-9F2K", CodeUtils.normalizeChallengeCode("ch-9f2k"))
+
+        // Generic invite parser requires explicit prefix/link/referrer for 4-char codes (BF11)
+        assertNull(CodeUtils.parseInviteFromInput("K7Q2"))
+        assertNull(CodeUtils.parseInviteFromInput("9F2K"))
+        assertEquals(PendingInvite.Friend("TW-7K3Q9X"), CodeUtils.parseInviteFromInput("7K3Q9X"))
 
         assertEquals(
             PendingInvite.Friend("TW-7K3Q9X"),
@@ -71,7 +82,15 @@ class SocialIdentityAndValidationTest {
         )
         assertEquals(
             PendingInvite.Challenge("TW-CH-9F2K"),
-            CodeUtils.parseInviteFromInput("twin://join/TW-CH-9F2K")
+            CodeUtils.parseInviteFromInput("twin_ch_9F2K")
+        )
+        assertEquals(
+            PendingInvite.Challenge("TW-CH-9F2K"),
+            CodeUtils.parseInviteFromInput("TW-CH-9F2K")
+        )
+        assertEquals(
+            PendingInvite.Squad("TW-K7Q2"),
+            CodeUtils.parseInviteFromInput("twin://join/TW-K7Q2")
         )
     }
 
@@ -124,5 +143,32 @@ class SocialIdentityAndValidationTest {
         backend.deleteProfile().getOrThrow()
         assertNull(backend.profile.value)
         assertEquals("", store.current().uid)
+    }
+
+    @Test
+    fun `release container without google services selects UnavailableSocialBackend instead of Fake`() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val debugContainer = AppContainer(ctx, useRealSdks = false)
+        assertTrue(debugContainer.socialBackend is FakeSocialBackend)
+        assertTrue(debugContainer.socialBackend.isAvailable)
+
+        val releaseFallbackContainer = AppContainer(
+            context = ctx,
+            useRealAds = false,
+            useRealBilling = false,
+            useRealPlayGames = false,
+            useRealSocial = false,
+            isReleaseBuild = true
+        )
+        assertTrue(releaseFallbackContainer.socialBackend is UnavailableSocialBackend)
+        assertFalse(releaseFallbackContainer.socialBackend.isAvailable)
+
+        val createRes = releaseFallbackContainer.socialBackend.createProfile("Player", "orb_classic", 20, 1)
+        assertTrue(createRes.isFailure)
+        assertEquals(SocialErrorReason.NETWORK_ERROR, (createRes.exceptionOrNull() as SocialException).reason)
+
+        val challengeRes = releaseFallbackContainer.socialBackend.createOrReuseChallenge(20)
+        assertTrue(challengeRes.isFailure)
+        assertEquals(SocialErrorReason.NETWORK_ERROR, (challengeRes.exceptionOrNull() as SocialException).reason)
     }
 }

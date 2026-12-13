@@ -206,9 +206,11 @@ fun TwinNavHost(
         navController.popBackStack()
     }
 
-    // Deep links & deferred notification navigation once Splash finishes
+    // Deep links & deferred notification navigation once Splash finishes (never interrupt live GAME)
     LaunchedEffect(currentRoute, pendingInvite, pendingCompeteTab) {
-        if (currentRoute == null || currentRoute == Routes.SPLASH) return@LaunchedEffect
+        if (currentRoute == null || currentRoute == Routes.SPLASH || currentRoute == Routes.GAME) {
+            return@LaunchedEffect
+        }
         val invite = pendingInvite
         if (invite != null) {
             container.socialBackend.clearPendingInvite()
@@ -323,6 +325,7 @@ fun TwinNavHost(
                     onOpenSettings = { safeNavigate(Routes.SETTINGS) },
                     onOpenPremium = { safeNavigate(Routes.PREMIUM) },
                     onOpenProfile = { safeNavigate(Routes.PROFILE) },
+                    onOpenCompeteFriends = { safeNavigate(Routes.compete(1)) },
                     onExitApp = onExitApp
                 )
                 if (settingsReady && !settings.hasSeenHowTo) {

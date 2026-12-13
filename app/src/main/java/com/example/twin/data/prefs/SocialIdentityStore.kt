@@ -68,7 +68,9 @@ data class SocialLocalState(
     val lastNotificationOpenedConfirmed: Boolean = true,
     val lastAppOpenedDayIst: String = "",
     val lastAppOpenedMs: Long = 0L,
-    val lastSquadRanks: Map<String, Int> = emptyMap()
+    val lastSquadRanks: Map<String, Int> = emptyMap(),
+    val pendingRequestCount: Int = 0,
+    val challengeCreateTimestampsMs: List<Long> = emptyList()
 ) {
     fun hasProfile(): Boolean = uid.isNotBlank() && friendCode.isNotBlank() && nickname.isNotBlank()
 
@@ -158,6 +160,8 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         val LAST_OPENED_DAY = stringPreferencesKey("last_opened_day")
         val LAST_OPENED_MS = longPreferencesKey("last_opened_ms")
         val LAST_SQUAD_RANKS_JSON = stringPreferencesKey("last_squad_ranks_json")
+        val PENDING_REQUEST_COUNT = intPreferencesKey("pending_request_count")
+        val CHALLENGE_CREATE_TIMESTAMPS = stringPreferencesKey("challenge_create_timestamps")
     }
 
     override val state: Flow<SocialLocalState> = context.twinSocialDataStore.data.map { readState(it) }
@@ -235,7 +239,9 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
             lastNotificationOpenedConfirmed = prefs[Keys.LAST_NOTIF_OPENED] ?: true,
             lastAppOpenedDayIst = prefs[Keys.LAST_OPENED_DAY].orEmpty(),
             lastAppOpenedMs = prefs[Keys.LAST_OPENED_MS] ?: 0L,
-            lastSquadRanks = decodeIntMap(prefs[Keys.LAST_SQUAD_RANKS_JSON])
+            lastSquadRanks = decodeIntMap(prefs[Keys.LAST_SQUAD_RANKS_JSON]),
+            pendingRequestCount = prefs[Keys.PENDING_REQUEST_COUNT] ?: 0,
+            challengeCreateTimestampsMs = decodeLongList(prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS])
         )
     }
 
@@ -276,7 +282,12 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         prefs[Keys.LAST_OPENED_DAY] = next.lastAppOpenedDayIst
         prefs[Keys.LAST_OPENED_MS] = next.lastAppOpenedMs
         prefs[Keys.LAST_SQUAD_RANKS_JSON] = encodeIntMap(next.lastSquadRanks)
+        prefs[Keys.PENDING_REQUEST_COUNT] = next.pendingRequestCount
+        prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS] = next.challengeCreateTimestampsMs.joinToString(",")
     }
+
+    private fun decodeLongList(raw: String?): List<Long> =
+        raw?.split(",")?.mapNotNull { it.trim().toLongOrNull() } ?: emptyList()
 
     private fun decodeStringSet(raw: String?): Set<String> =
         raw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()

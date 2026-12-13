@@ -1,5 +1,6 @@
 package com.example.twin.ui
 
+import android.content.Intent
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -22,8 +23,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
+import com.example.twin.domain.social.ChallengeRecord
+import com.example.twin.domain.social.ChallengeStatus
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.SocialConfig
+import com.example.twin.domain.social.WeekClock
 import com.example.twin.platform.social.FakeSocialBackend
 import com.example.twin.platform.social.RawSocialPlayer
+import com.example.twin.ui.nav.TwinNavHost
 import com.example.twin.ui.screens.ChallengeScreen
 import com.example.twin.ui.screens.CompeteScreen
 import com.example.twin.ui.screens.MenuScreen
@@ -32,6 +39,9 @@ import com.example.twin.ui.screens.SkinsScreen
 import com.example.twin.ui.screens.SquadDetailScreen
 import com.example.twin.ui.theme.TwinTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,6 +78,21 @@ class SocialAndCompeteUiTest {
             Thread.sleep(15)
         }
         throw AssertionError("Timed out waiting for tag '$tag'")
+    }
+
+    private fun awaitTagGone(tag: String, timeoutMs: Long = 10_000L) {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(32L, TimeUnit.MILLISECONDS)
+            composeRule.mainClock.advanceTimeBy(48L)
+            composeRule.mainClock.advanceTimeByFrame()
+            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()) {
+                pump(2)
+                return
+            }
+            Thread.sleep(15)
+        }
+        throw AssertionError("Timed out waiting for tag '$tag' to disappear")
     }
 
     @Test
@@ -148,17 +173,64 @@ class SocialAndCompeteUiTest {
     }
 
     @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `compete friends tab displays incoming requests section, accepts request, and uses Send friend request on code lookup`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val week = WeekClock.weekId(System.currentTimeMillis())
+        runBlocking {
+            fake.deleteProfile()
+            fake.createProfile("PlayerMe", "orb_classic", 60, 4).getOrThrow()
+            fake.seedTestPlayer(RawSocialPlayer("u_inc", "Ananya", "orb_teal", "TW-ANAN23", 80, week, 80, 100L))
+            fake.seedTestPlayer(RawSocialPlayer("u_lookup", "Vikram", "orb_ember", "TW-VKRM23", 55, week, 55, 200L))
+            fake.seedIncomingFriendRequest("u_inc", FriendRequestSource.CHALLENGE)
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                CompeteScreen(
+                    container = app.container,
+                    initialTab = 1,
+                    onOpenProfile = {},
+                    onOpenSquadDetail = {},
+                    onOpenChallenge = {},
+                    onBack = {}
+                )
+            }
+        }
+        awaitTag("friends_requests_section")
+        composeRule.onNodeWithTag("friend_request_accept_u_inc").assertIsDisplayed()
+        composeRule.onNodeWithTag("friend_request_decline_u_inc").assertIsDisplayed()
+
+        // Accept incoming request
+        composeRule.onNodeWithTag("friend_request_accept_u_inc").performClick()
+        awaitTagGone("friends_requests_section")
+
+        // Code lookup shows Send friend request button
+        composeRule.onNodeWithTag("friends_code_input").performTextInput("TW-VKRM23")
+        pump(4)
+        composeRule.onNodeWithTag("friends_find_button").performClick()
+        awaitTag("friends_confirm_add_button")
+        composeRule.onNodeWithTag("friends_confirm_add_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Send friend request", ignoreCase = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("friends_confirm_add_button").performClick()
+        awaitTag("friends_action_feedback")
+        assertTrue("u_lookup" in fake.outgoingPendingUids.value)
+    }
+
+    @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `menu shows avatar shortcut and closest friend rival prompt when rival ahead`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         runBlocking {
             app.container.socialBackend.deleteProfile()
-            app.container.socialBackend.createProfile("PlayerOne", "orb_classic", 40, 2)
+            val me = app.container.socialBackend.createProfile("PlayerOne", "orb_classic", 40, 2).getOrThrow()
             val fake = app.container.socialBackend as FakeSocialBackend
             fake.seedTestPlayer(
                 RawSocialPlayer("f_rahul", "Rahul", "orb_teal", "TW-RAHUL1", 65, "2026-W50", 65, 100L)
             )
-            fake.addFriend("f_rahul")
+            fake.seedMutualFriendship(me.uid, "f_rahul")
             fake.loadFriendsLeaderboard(com.example.twin.domain.social.LeaderboardMetric.ALL_TIME, forceRefresh = true)
         }
 
@@ -187,13 +259,76 @@ class SocialAndCompeteUiTest {
     }
 
     @Test
-    fun `challenge screen renders target score and share button`() {
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `tapping SEND on Menu ChallengeFriendCard creates challenge and launches ACTION_CHOOSER`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
-        var chCode = ""
         runBlocking {
             app.container.socialBackend.deleteProfile()
-            app.container.socialBackend.createProfile("Tester", "orb_classic", 55, 3)
-            chCode = app.container.socialBackend.createChallenge(30).getOrThrow().code
+            app.container.socialBackend.createProfile("Challenger", "orb_classic", 44, 5)
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                MenuScreen(
+                    container = app.container,
+                    profile = PlayerProfile(coins = 100, bestScore = 44),
+                    settings = GameSettings(reducedMotion = true, hasSeenHowTo = true),
+                    onPlay = {},
+                    onOpenRanking = {},
+                    onOpenSkins = {},
+                    onOpenSettings = {},
+                    onOpenPremium = {},
+                    onOpenProfile = {},
+                    onExitApp = {}
+                )
+            }
+        }
+        awaitTag("menu_challenge_send")
+
+        // Drain any earlier started activities before clicking SEND
+        val shadowApp = Shadows.shadowOf(app)
+        while (shadowApp.nextStartedActivity != null) { /* clear */ }
+
+        composeRule.onNodeWithTag("menu_challenge_send").performClick()
+        pump(20)
+
+        val launched = shadowApp.nextStartedActivity
+        assertNotNull("Expected ACTION_CHOOSER share sheet to launch", launched)
+        assertEquals(Intent.ACTION_CHOOSER, launched?.action)
+        val innerIntent = launched?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertEquals(Intent.ACTION_SEND, innerIntent?.action)
+        val sharedText = innerIntent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        assertTrue("Share text should contain score 44: $sharedText", sharedText.contains("44"))
+        assertTrue("Share text should contain challenge code TW-CH-: $sharedText", sharedText.contains("TW-CH-"))
+    }
+
+    @Test
+    fun `challenge screen renders target score and make-own fallback when claimed by another player`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val now = System.currentTimeMillis()
+        var chCode = ""
+        runBlocking {
+            fake.deleteProfile()
+            fake.createProfile("Tester", "orb_classic", 55, 3)
+            chCode = fake.createChallenge(30).getOrThrow().code
+            fake.seedTestPlayer(RawSocialPlayer("u_other", "Other", "orb_teal", "TW-OTHR12", 40, WeekClock.weekId(now), 40, 100L))
+            fake.seedChallenge(
+                ChallengeRecord(
+                    id = "ch_taken_ui",
+                    code = "TW-CH-TAKN",
+                    fromUid = "u_other",
+                    fromName = "Other",
+                    fromOrb = "orb_teal",
+                    targetScore = 25,
+                    toUid = "u_third_party",
+                    toName = "Third",
+                    status = ChallengeStatus.ACCEPTED,
+                    createdAtMs = now,
+                    expiresAtMs = now + SocialConfig.CHALLENGE_TTL_MS
+                )
+            )
         }
 
         composeRule.mainClock.autoAdvance = false
@@ -210,6 +345,100 @@ class SocialAndCompeteUiTest {
         awaitTag("challenge_target_score")
         composeRule.onNodeWithTag("challenge_target_score").assertIsDisplayed()
         composeRule.onNodeWithTag("challenge_share_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `challenge screen shows Make My Own Challenge button when challenge already claimed by someone else`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val now = System.currentTimeMillis()
+        runBlocking {
+            fake.deleteProfile()
+            fake.createProfile("Receiver", "orb_classic", 45, 3)
+            fake.seedTestPlayer(RawSocialPlayer("u_sender", "Sender", "orb_teal", "TW-SEND99", 40, WeekClock.weekId(now), 40, 100L))
+            fake.seedChallenge(
+                ChallengeRecord(
+                    id = "ch_taken_ui_2",
+                    code = "TW-CH-TKN2",
+                    fromUid = "u_sender",
+                    fromName = "Sender",
+                    fromOrb = "orb_teal",
+                    targetScore = 25,
+                    toUid = "u_other_claimer",
+                    toName = "Claimer",
+                    status = ChallengeStatus.ACCEPTED,
+                    createdAtMs = now,
+                    expiresAtMs = now + SocialConfig.CHALLENGE_TTL_MS
+                )
+            )
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                ChallengeScreen(
+                    container = app.container,
+                    challengeCode = "TW-CH-TKN2",
+                    onStartGame = {},
+                    onBack = {}
+                )
+            }
+        }
+        awaitTag("challenge_make_own_button")
+        composeRule.onNodeWithTag("challenge_claimed_other_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("challenge_make_own_button").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `TwinNavHost defers pending invite during active GAME run and consumes upon returning to MENU`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val now = System.currentTimeMillis()
+        runBlocking {
+            app.container.settingsRepository.markHowToSeen()
+            fake.deleteProfile()
+            fake.createProfile("Runner", "orb_classic", 40, 3)
+            fake.seedTestPlayer(RawSocialPlayer("u_s1", "Rahul", "orb_teal", "TW-RS1111", 50, WeekClock.weekId(now), 50, 100L))
+            fake.seedChallenge(
+                ChallengeRecord(
+                    id = "ch_bf7",
+                    code = "TW-CH-BF77",
+                    fromUid = "u_s1",
+                    fromName = "Rahul",
+                    fromOrb = "orb_teal",
+                    targetScore = 25,
+                    status = ChallengeStatus.OPEN,
+                    createdAtMs = now,
+                    expiresAtMs = now + SocialConfig.CHALLENGE_TTL_MS
+                )
+            )
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                TwinNavHost(container = app.container, onExitApp = {})
+            }
+        }
+        awaitTag("menu_play_button")
+
+        // Enter GAME
+        composeRule.onNodeWithTag("menu_play_button").performClick()
+        awaitTag("pause_button")
+
+        // Queue invite while in active GAME -> must stay on GAME and keep invite pending!
+        runBlocking { fake.queuePendingInvite("twin_ch_BF77") }
+        pump(20)
+        composeRule.onNodeWithTag("pause_button").assertIsDisplayed()
+        assertNotNull("Invite must remain pending during live run", fake.pendingInvite.value)
+
+        // Clicking pause in Phase.READY exits to MENU -> pending invite is immediately consumed and navigates to ChallengeScreen
+        composeRule.onNodeWithTag("pause_button").performClick()
+
+        awaitTag("challenge_target_score")
+        composeRule.onNodeWithTag("challenge_target_score").assertIsDisplayed()
+        assertEquals(null, fake.pendingInvite.value)
     }
 
     @Test
