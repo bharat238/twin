@@ -39,7 +39,9 @@ internal class FirebaseSocialSquadsChallenges(
     private val lastChallengeOutcomeState: MutableStateFlow<ChallengeAttemptOutcome?>,
     private val lastPassedRivalState: MutableStateFlow<PassedRivalInfo?>,
     private val onChallengeWinMilestone: (suspend (Int) -> Boolean)?,
-    private val crashReporter: CrashReporter?
+    private val crashReporter: CrashReporter?,
+    private val onError: (Throwable) -> Unit = {},
+    private val onStatusRefresh: () -> Unit = {}
 ) {
 
     // --- P3: Squads ---
@@ -101,9 +103,11 @@ internal class FirebaseSocialSquadsChallenges(
             lastError = txRes.exceptionOrNull()
         }
 
-        val finalCode = allocatedCode ?: return@withContext Result.failure(
-            lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate squad code")
-        )
+        val finalCode = allocatedCode ?: run {
+            val err = lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate squad code")
+            onError(err)
+            return@withContext Result.failure(err)
+        }
 
         val summary = SquadSummary(
             squadId = squadId,
@@ -125,6 +129,7 @@ internal class FirebaseSocialSquadsChallenges(
                 hasCompletedSocialAction = true
             )
         }
+        onStatusRefresh()
         Result.success(summary)
     }
 
@@ -188,7 +193,10 @@ internal class FirebaseSocialSquadsChallenges(
                 lastWeekWinnerScore = detail.lastWeekWinnerScore,
                 cachedAtMs = now
             )
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     suspend fun loadMySquads(forceRefresh: Boolean): Result<List<SquadSummary>> = withContext(Dispatchers.IO) {
@@ -234,6 +242,7 @@ internal class FirebaseSocialSquadsChallenges(
             store.update { it.copy(squadIds = validIds, squadsCache = summaries, squadsCacheUpdatedAtMs = now) }
             summaries
         }.recoverCatching { err ->
+            onError(err)
             crashReporter?.recordNonFatal(err)
             if (cur.squadsCache.isNotEmpty()) cur.squadsCache else throw err
         }
@@ -292,7 +301,10 @@ internal class FirebaseSocialSquadsChallenges(
                 previousWeekId = WeekClock.previousWeekId(now),
                 nowMs = now
             )
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     suspend fun leaveSquad(squadId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -317,7 +329,10 @@ internal class FirebaseSocialSquadsChallenges(
                 )
             }
             Unit
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     suspend fun renameSquad(squadId: String, newName: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -334,7 +349,10 @@ internal class FirebaseSocialSquadsChallenges(
                 st.copy(squadsCache = st.squadsCache.map { if (it.squadId == squadId) it.copy(name = clean) else it })
             }
             Unit
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     suspend fun removeSquadMember(squadId: String, memberUid: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -353,7 +371,10 @@ internal class FirebaseSocialSquadsChallenges(
                 null
             }.await()
             Unit
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     // --- P4 / v7 Challenges ---
@@ -452,9 +473,11 @@ internal class FirebaseSocialSquadsChallenges(
             lastError = txRes.exceptionOrNull()
         }
 
-        val finalCode = allocatedCode ?: return@withContext Result.failure(
-            lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate challenge code")
-        )
+        val finalCode = allocatedCode ?: run {
+            val err = lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate challenge code")
+            onError(err)
+            return@withContext Result.failure(err)
+        }
 
         val rec = ChallengeRecord(
             id = chId,
@@ -477,6 +500,7 @@ internal class FirebaseSocialSquadsChallenges(
                 hasCompletedSocialAction = true
             )
         }
+        onStatusRefresh()
         Result.success(rec)
     }
 
@@ -495,7 +519,10 @@ internal class FirebaseSocialSquadsChallenges(
             if (!chSnap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
             val attemptDocs = chRef.collection("attempts").limit(10).get().await().documents
             chSnap.toChallengeRecordWithAttempts(attemptDocs, now)
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     suspend fun acceptChallenge(challengeId: String, alsoAddFriend: Boolean): Result<ChallengeRecord> = withContext(Dispatchers.IO) {
@@ -552,7 +579,10 @@ internal class FirebaseSocialSquadsChallenges(
                 )
             }
             withAttempts
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     suspend fun startChallengeRun(challenge: ChallengeRecord) {
@@ -640,7 +670,10 @@ internal class FirebaseSocialSquadsChallenges(
             )
             lastChallengeOutcomeState.value = finalOutcome
             finalOutcome
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            onError(it)
+            crashReporter?.recordNonFatal(it)
+        }
 
         return@withContext result
     }
@@ -674,7 +707,8 @@ internal class FirebaseSocialSquadsChallenges(
                 .sortedByDescending { it.createdAtMs }
             store.update { it.copy(challengesCache = merged) }
             merged
-        }.recoverCatching {
+        }.recoverCatching { err ->
+            onError(err)
             cur.challengesCache
         }
     }
@@ -711,10 +745,11 @@ internal class FirebaseSocialSquadsChallenges(
         "name" to cur.nickname,
         "avatarOrb" to cur.avatarOrb,
         "friendCode" to cur.friendCode,
-        "best" to cur.best,
+        "best" to cur.best.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
         "weekId" to weekId,
-        "weekBest" to weekBest,
-        "bestAtMs" to cur.bestAtMs
+        "weekBest" to weekBest.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+        "bestAtMs" to cur.bestAtMs,
+        "bestDurationMs" to cur.bestDurationMs.coerceAtLeast(0L)
     )
 }
 
@@ -722,7 +757,7 @@ private fun parseAttemptDocs(attemptDocs: List<DocumentSnapshot>): Map<String, L
     val byUid = LinkedHashMap<String, MutableList<Pair<Long, Int>>>()
     attemptDocs.forEach { doc ->
         val uid = doc.getString("uid") ?: return@forEach
-        val score = (doc.getLong("score") ?: return@forEach).toInt()
+        val score = (doc.getLong("score") ?: return@forEach).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
         val atMs = doc.getLong("atMs") ?: 0L
         byUid.getOrPut(uid) { mutableListOf() }.add(atMs to score)
     }
@@ -735,7 +770,7 @@ private fun DocumentSnapshot.toChallengeRecordWithAttempts(
 ): ChallengeRecord {
     val parsedAttempts = parseAttemptDocs(attemptDocs)
     val toUid = getString("toUid")
-    val targetScore = (getLong("targetScore") ?: 10L).toInt()
+    val targetScore = (getLong("targetScore") ?: 10L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
     val expiresAtMs = getLong("expiresAtMs") ?: 0L
     val storedStatus = runCatching {
         ChallengeStatus.valueOf(getString("status") ?: "OPEN")

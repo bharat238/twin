@@ -47,6 +47,13 @@ object Config {
     const val ZONE_EVERY_PASSES: Int = 25
     const val ZONE_BLEND_SEC: Double = 2.0
 
+    const val SCORE_CAP: Int = 1000
+    const val OVERDRIVE_START: Int = 250
+    const val OVERDRIVE_END: Int = 1000
+    const val OVERDRIVE_GAP_MIN: Double = 10.5
+    const val OVERDRIVE_SPEED_MAX: Double = 200.0
+    const val OVERDRIVE_SPAWN_MIN_SEC: Double = 0.28
+
     const val DEATH_SLOWMO_SEC: Double = 1.2
     const val DEATH_SLOWMO_SCALE: Double = 0.25
     const val GAMEOVER_INPUT_LOCK_MS: Long = 350L
@@ -65,19 +72,29 @@ object Config {
     /** Logical X coordinate of Orb B relative to Lane B origin (0..50). */
     fun orbBLaneX(u: Double): Double = ORB_MARGIN + (LANE - 8.0) * (1.0 - u)
 
-    /** Gap width at [score] in logical units. */
-    fun classicGapWidth(score: Int): Double =
-        maxOf(GAP_MIN, GAP_START - GAP_SHRINK_PER_SCORE * score)
+    private fun overdriveT(score: Int): Double =
+        ((score - OVERDRIVE_START) / (OVERDRIVE_END - OVERDRIVE_START).toDouble()).coerceIn(0.0, 1.0)
 
-    /** Speed at [score] in logical units per second, with gentle late-game ramp above 150. */
-    fun classicSpeed(score: Int): Double {
-        val base = minOf(SPEED_CAP, SPEED_START + SPEED_SLOPE * score)
-        return if (score <= 150) base else minOf(SPEED_LATE_CAP, base + (score - 150) * 0.15)
+    /** Gap width at [score] in logical units. */
+    fun classicGapWidth(score: Int): Double {
+        val base = maxOf(GAP_MIN, GAP_START - GAP_SHRINK_PER_SCORE * score)
+        if (score <= OVERDRIVE_START) return base
+        return base - (base - OVERDRIVE_GAP_MIN) * overdriveT(score)
     }
 
-    /** Spawn interval at [score] in seconds, gently tapering above score 150. */
+    /** Speed at [score] in logical units per second, with gentle late-game ramp above 150 and Overdrive above 250. */
+    fun classicSpeed(score: Int): Double {
+        val base = minOf(SPEED_CAP, SPEED_START + SPEED_SLOPE * score)
+        val late = if (score <= 150) base else minOf(SPEED_LATE_CAP, base + (score - 150) * 0.15)
+        if (score <= OVERDRIVE_START) return late
+        return late + (OVERDRIVE_SPEED_MAX - late) * overdriveT(score)
+    }
+
+    /** Spawn interval at [score] in seconds, gently tapering above score 150 and Overdrive above 250. */
     fun classicSpawnIntervalSec(score: Int): Double {
         val base = maxOf(SPAWN_MIN_SEC, SPAWN_START_SEC - SPAWN_SLOPE * score)
-        return if (score <= 150) base else maxOf(SPAWN_LATE_MIN_SEC, base - (score - 150) * 0.0004)
+        val late = if (score <= 150) base else maxOf(SPAWN_LATE_MIN_SEC, base - (score - 150) * 0.0004)
+        if (score <= OVERDRIVE_START) return late
+        return late - (late - OVERDRIVE_SPAWN_MIN_SEC) * overdriveT(score)
     }
 }

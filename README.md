@@ -43,3 +43,17 @@ Replace placeholder values in `gradle.properties` before uploading to Google Pla
 - `TWIN_PRIVACY_POLICY_URL` (public `https://` URL)
 - `TWIN_ADMOB_APP_ID`, `TWIN_AD_INTERSTITIAL_ID`, `TWIN_AD_REWARDED_ID`
 - `TWIN_GAME_SERVICES_PROJECT_ID`, `TWIN_LEADERBOARD_ID`
+
+## Firebase Deployment, Indexes & TTL (`firestore.rules`, `firestore.indexes.json`)
+1. Place your Firebase Android config at `app/google-services.json` (matching your final `TWIN_APPLICATION_ID`, with debug + upload + Play App Signing SHA-1 & SHA-256 registered in Firebase Project Settings, and Anonymous + Google Auth providers enabled).
+2. Create Cloud Firestore in Production mode in your target region (recommended: `asia-south1` for India).
+3. Deploy security rules and composite indexes together from repo root:
+   ```bash
+   firebase deploy --only firestore
+   ```
+   (`firebase.json` points `firestore.rules` and `firestore.indexes.json` for `challenges`, `friendRequests`, and `squads/*/members`).
+4. **Enable Firestore TTL for expired challenges**: In Firebase Console -> **Firestore Database -> Time-to-live (TTL)** (or `gcloud firestore fields ttls update expireAt --collection-group=challenges --enable-ttl`), add a TTL policy on collection group **`challenges`**, field **`expireAt`** (`Timestamp`). Once enabled, expired challenge documents are purged automatically within ~24–72 hours at zero write cost.
+5. **Debug verification**: In any debug build with `app/google-services.json` present, open **Settings -> Backend Status (Debug)** (compiled out of release builds) to confirm `Backend: REAL`, Firebase project ID, signed-in UID prefix, App Check provider, and any last Firestore error.
+6. **Release verification**: Run `./scripts/verify_release.sh` on the built `.aab`/`.apk` before uploading to Play Console.
+7. **Backup policy**: `android:allowBackup="false"` is set in `AndroidManifest.xml` (and `twin.db`, `twin_settings.preferences_pb`, and `twin_social.preferences_pb` are also excluded in `backup_rules.xml` / `data_extraction_rules.xml`) so tampered backups cannot restore coins, skins, consent, or anonymous identities across devices.
+

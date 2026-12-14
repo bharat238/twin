@@ -47,11 +47,13 @@ enum class LeaderboardView {
 }
 
 object ScorePlausibility {
+    const val MAX_DURATION_MS: Long = 4L * 60L * 60L * 1000L
+
     fun isPlausible(score: Int, durationMs: Long): Boolean {
-        if (score <= 0) return false
+        if (score <= 0 || score > Config.SCORE_CAP) return false
         if (durationMs == Long.MAX_VALUE) return true
-        if (durationMs < score * 300L) return false
-        val maxPossible = floor((durationMs / 1000.0) / Config.SPAWN_LATE_MIN_SEC).toInt() + 3
+        if (durationMs < score * 300L || durationMs > MAX_DURATION_MS) return false
+        val maxPossible = floor((durationMs / 1000.0) / Config.OVERDRIVE_SPAWN_MIN_SEC).toInt() + 3
         return score <= maxPossible
     }
 }

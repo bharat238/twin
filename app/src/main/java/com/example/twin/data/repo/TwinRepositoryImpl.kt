@@ -1,5 +1,6 @@
 package com.example.twin.data.repo
 
+import android.util.Log
 import androidx.room.withTransaction
 import com.example.twin.data.db.ProfileEntity
 import com.example.twin.data.db.RunEntity
@@ -11,6 +12,7 @@ import com.example.twin.domain.model.RunSummary
 import com.example.twin.domain.repo.RunApplyResult
 import com.example.twin.domain.repo.TwinRepository
 import com.example.twin.domain.usecase.ComputeCoins
+import com.example.twin.engine.Config
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -37,11 +39,11 @@ class TwinRepositoryImpl(
         db.unlockDao().observeIds().map { it.toSet() }
 
     override fun observeBestScore(): Flow<Int> =
-        db.profileDao().observeBestScore().map { it ?: 0 }
+        db.profileDao().observeBestScore().map { clampStoredScore(it ?: 0, "observeBestScore") }
 
     override fun observeRecentRuns(limit: Int): Flow<List<Pair<Int, Long>>> =
         db.runDao().observeTopRuns(limit).map { rows ->
-            rows.map { it.score to it.timestampUtc }
+            rows.map { clampStoredScore(it.score, "observeRecentRuns") to it.timestampUtc }
         }
 
     override fun observeChallengeWins(): Flow<Int> =
@@ -62,14 +64,16 @@ class TwinRepositoryImpl(
     }
 
     override suspend fun applyRunSummary(summary: RunSummary): RunApplyResult = withContext(Dispatchers.IO) {
+        val safeScore = clampStoredScore(summary.score, "applyRunSummary")
         var recordedNewRun = false
         val applyResult = db.withTransaction {
             val profileRow = db.profileDao().get() ?: ProfileEntity()
+            val previousBest = clampStoredScore(profileRow.bestScore, "profile.bestScore")
             if (db.runDao().existsById(summary.runId)) {
                 return@withTransaction RunApplyResult(
                     coinsAwarded = 0,
                     newBest = false,
-                    previousBest = profileRow.bestScore
+                    previousBest = previousBest
                 )
             }
             recordedNewRun = true
@@ -77,30 +81,29 @@ class TwinRepositoryImpl(
             val runEntity = RunEntity(
                 id = summary.runId,
                 seed = summary.seed,
-                score = summary.score,
+                score = safeScore,
                 passes = summary.passes,
                 nearMisses = summary.nearMisses,
                 perfects = summary.perfects,
                 maxSync = summary.maxSync,
-                durationMs = summary.durationMs,
+                durationMs = summary.durationMs.coerceAtLeast(0L),
                 continued = summary.continued,
                 timestampUtc = summary.timestampUtcMs
             )
             db.runDao().insertIfAbsent(runEntity)
             db.runDao().pruneOldRuns(keep = 50)
 
-            val previousBest = profileRow.bestScore
-            val newBest = summary.score > previousBest
+            val newBest = safeScore > previousBest
 
             val coinsAwarded = if (summary.isContinuation) {
                 val deltaBase = ComputeCoins.coinsDeltaForContinuation(
-                    priorScore = summary.priorScoreBeforeContinue,
-                    finalScore = summary.score
+                    priorScore = summary.priorScoreBeforeContinue.coerceIn(0, Config.SCORE_CAP),
+                    finalScore = safeScore
                 )
                 val bonus = if (
                     newBest &&
                     !summary.priorNewBestBonusPaid &&
-                    summary.score >= com.example.twin.domain.usecase.EconomyConfig.NEW_BEST_MIN_SCORE
+                    safeScore >= com.example.twin.domain.usecase.EconomyConfig.NEW_BEST_MIN_SCORE
                 ) {
                     com.example.twin.domain.usecase.EconomyConfig.NEW_BEST_BONUS_COINS
                 } else {
@@ -108,17 +111,17 @@ class TwinRepositoryImpl(
                 }
                 deltaBase + bonus
             } else {
-                ComputeCoins.coinsForRun(score = summary.score, isNewBest = newBest)
+                ComputeCoins.coinsForRun(score = safeScore, isNewBest = newBest)
             }
 
             val updatedProfile = profileRow.copy(
-                coins = profileRow.coins + coinsAwarded,
-                bestScore = if (newBest) summary.score else profileRow.bestScore,
-                lifetimePasses = profileRow.lifetimePasses + summary.passes.toLong(),
-                lifetimeRuns = if (summary.isContinuation) profileRow.lifetimeRuns else profileRow.lifetimeRuns + 1,
-                lifetimeNearMisses = profileRow.lifetimeNearMisses + summary.nearMisses,
-                lifetimePerfects = profileRow.lifetimePerfects + summary.perfects,
-                playTimeMs = profileRow.playTimeMs + summary.durationMs
+                coins = saturatingAddInt(profileRow.coins.coerceAtLeast(0), coinsAwarded),
+                bestScore = if (newBest) safeScore else previousBest,
+                lifetimePasses = saturatingAddLong(profileRow.lifetimePasses.coerceAtLeast(0L), summary.passes.coerceAtLeast(0).toLong()),
+                lifetimeRuns = if (summary.isContinuation) profileRow.lifetimeRuns else saturatingAddInt(profileRow.lifetimeRuns.coerceAtLeast(0), 1),
+                lifetimeNearMisses = saturatingAddInt(profileRow.lifetimeNearMisses.coerceAtLeast(0), summary.nearMisses.coerceAtLeast(0)),
+                lifetimePerfects = saturatingAddInt(profileRow.lifetimePerfects.coerceAtLeast(0), summary.perfects.coerceAtLeast(0)),
+                playTimeMs = saturatingAddLong(profileRow.playTimeMs.coerceAtLeast(0L), summary.durationMs.coerceAtLeast(0L))
             )
             db.profileDao().upsert(updatedProfile)
 
@@ -200,13 +203,30 @@ class TwinRepositoryImpl(
     }
 
     private fun ProfileEntity.toDomain() = PlayerProfile(
-        coins = coins,
-        bestScore = bestScore,
-        lifetimePasses = lifetimePasses,
-        lifetimeRuns = lifetimeRuns,
-        lifetimeNearMisses = lifetimeNearMisses,
-        lifetimePerfects = lifetimePerfects,
-        playTimeMs = playTimeMs,
+        coins = coins.coerceAtLeast(0),
+        bestScore = clampStoredScore(bestScore, "observeProfile"),
+        lifetimePasses = lifetimePasses.coerceAtLeast(0L),
+        lifetimeRuns = lifetimeRuns.coerceAtLeast(0),
+        lifetimeNearMisses = lifetimeNearMisses.coerceAtLeast(0),
+        lifetimePerfects = lifetimePerfects.coerceAtLeast(0),
+        playTimeMs = playTimeMs.coerceAtLeast(0L),
         equippedOrbId = equippedOrbId
     )
+
+    private fun clampStoredScore(raw: Int, source: String): Int {
+        if (raw > Config.SCORE_CAP) {
+            runCatching { Log.w("TwinRepo", "Clamped stored score exceeding SCORE_CAP in $source") }
+            return Config.SCORE_CAP
+        }
+        return raw.coerceAtLeast(0)
+    }
+
+    private fun saturatingAddInt(a: Int, b: Int): Int =
+        (a.toLong() + b.toLong()).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
+    private fun saturatingAddLong(a: Long, b: Long): Long {
+        if (b <= 0L) return a.coerceAtLeast(0L)
+        val safeA = a.coerceAtLeast(0L)
+        return if (safeA > Long.MAX_VALUE - b) Long.MAX_VALUE else safeA + b
+    }
 }

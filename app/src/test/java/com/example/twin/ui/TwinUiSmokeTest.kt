@@ -62,10 +62,16 @@ class TwinUiSmokeTest {
         repeat(4) { composeRule.mainClock.advanceTimeByFrame() }
         composeRule.onNodeWithTag("howto_got_it_button").assertIsDisplayed().performClick()
 
-        // Overlay must dismiss immediately
-        repeat(10) {
+        // Overlay must dismiss once DataStore write completes on IO
+        val dismissStart = System.currentTimeMillis()
+        while (composeRule.onAllNodesWithTag("howto_overlay").fetchSemanticsNodes().isNotEmpty() &&
+            System.currentTimeMillis() - dismissStart < 5_000L
+        ) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(32L, java.util.concurrent.TimeUnit.MILLISECONDS)
             composeRule.mainClock.advanceTimeBy(40L)
             composeRule.mainClock.advanceTimeByFrame()
+            Thread.sleep(10)
         }
         org.junit.Assert.assertTrue(
             "How-To overlay must stay dismissed after Got it",

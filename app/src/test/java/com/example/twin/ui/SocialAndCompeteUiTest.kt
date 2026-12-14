@@ -57,6 +57,15 @@ class SocialAndCompeteUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
+    @org.junit.After
+    fun tearDown() {
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+            app.container.settingsRepository.resetAll()
+            (app.container.socialBackend as? FakeSocialBackend)?.deleteProfile()
+        }
+    }
+
     private fun pump(steps: Int = 8, stepMs: Long = 16L) {
         repeat(steps) {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(stepMs, TimeUnit.MILLISECONDS)

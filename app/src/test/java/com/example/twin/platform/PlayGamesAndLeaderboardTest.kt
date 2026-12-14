@@ -54,12 +54,18 @@ class PlayGamesAndLeaderboardTest {
     fun `plausibility check rejects impossible scores and allows real runs`() {
         assertFalse(ScorePlausibility.isPlausible(0, 10_000L))
         assertFalse(ScorePlausibility.isPlausible(-5, 10_000L))
+        // Scores above SCORE_CAP (1000) are rejected
+        assertFalse(ScorePlausibility.isPlausible(1001, 500_000L))
+        // Runs longer than 4 hours are rejected
+        assertFalse(ScorePlausibility.isPlausible(1000, 14_400_001L))
         // 500 points in 2 seconds is impossible
         assertFalse(ScorePlausibility.isPlausible(500, 2_000L))
         // 50 points in 10 seconds (< 300ms per point) is impossible
         assertFalse(ScorePlausibility.isPlausible(50, 10_000L))
         // 40 points in 35 seconds is completely normal (~1.14/sec)
         assertTrue(ScorePlausibility.isPlausible(40, 35_000L))
+        // Mastery cap 1000 in 6 minutes is plausible
+        assertTrue(ScorePlausibility.isPlausible(1000, 360_000L))
     }
 
     @Test

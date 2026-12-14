@@ -927,11 +927,20 @@ private fun FriendStandingRow(
                 )
             }
         }
-        Text(
-            text = entry.score.toString(),
-            style = MaterialTheme.typography.titleLarge,
-            color = colors.ink
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = entry.score.toString(),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink
+            )
+            if (entry.score >= com.example.twin.engine.Config.SCORE_CAP && entry.bestDurationMs > 0L) {
+                Text(
+                    text = WeekClock.formatDurationMs(entry.bestDurationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.orbB
+                )
+            }
+        }
         if (!entry.isMe) {
             Box {
                 IconButton(

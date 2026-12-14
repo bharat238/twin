@@ -61,7 +61,9 @@ import com.example.R
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudStyle
+import com.example.twin.domain.social.WeekClock
 import com.example.twin.engine.Config
+import com.example.twin.engine.EndReason
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinButton
 import com.example.twin.ui.theme.TwinButtonStyle
@@ -205,14 +207,19 @@ fun GameHud(
             TwinChip(text = stringResource(R.string.zone_label, uiState.zoneName))
         }
 
+        val milestoneLabel = uiState.milestoneBannerRes?.let { stringResource(it) } ?: uiState.milestoneBannerText
         AnimatedVisibility(
-            visible = uiState.milestoneBannerText != null,
+            visible = milestoneLabel != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 136.dp)
         ) {
-            uiState.milestoneBannerText?.let { label ->
-                TwinChip(text = label, containerColor = colors.laneA)
+            milestoneLabel?.let { label ->
+                TwinChip(
+                    text = label,
+                    containerColor = colors.laneA,
+                    modifier = Modifier.testTag("hud_milestone_banner")
+                )
             }
         }
 
@@ -394,16 +401,20 @@ fun GameOverOverlay(
             verticalArrangement = Arrangement.Center
         ) {
             TwinCard(modifier = Modifier.widthIn(max = 340.dp)) {
-            val headline = if (result?.newBest == true) {
-                stringResource(R.string.game_over_new_best)
-            } else {
-                stringResource(R.string.game_over_crossed)
+            val isMastered = uiState.endReason == EndReason.MASTERED || summary?.mastered == true
+            val headline = when {
+                isMastered -> stringResource(R.string.game_over_mastered)
+                result?.newBest == true -> stringResource(R.string.game_over_new_best)
+                else -> stringResource(R.string.game_over_crossed)
             }
             Text(
-                text = headline.uppercase(),
+                text = if (isMastered) headline else headline.uppercase(),
                 style = MaterialTheme.typography.headlineMedium,
-                color = if (result?.newBest == true) colors.orbA else colors.ink,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
+                color = if (isMastered || result?.newBest == true) colors.orbA else colors.ink,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .testTag("gameover_headline")
             )
 
             Text(
@@ -421,6 +432,17 @@ fun GameOverOverlay(
                 color = colors.muted,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
+            if (isMastered && summary != null && summary.durationMs > 0L) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.game_over_time_taken, WeekClock.formatDurationMs(summary.durationMs)),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.orbB,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .testTag("gameover_mastered_time")
+                )
+            }
 
             if (result != null) {
                 Spacer(Modifier.height(10.dp))
@@ -586,28 +608,40 @@ fun GameOverOverlay(
 
             if (summary != null) {
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    DeathMapMini(
-                        deathLane = summary.deathLane,
-                        deathX = summary.deathX,
-                        modifier = Modifier.size(width = 64.dp, height = 84.dp)
+                if (isMastered) {
+                    Text(
+                        text = "${stringResource(R.string.game_over_near_misses, summary.nearMisses)} · ${stringResource(R.string.game_over_perfects, summary.perfects)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${stringResource(R.string.game_over_near_misses, summary.nearMisses)} · ${stringResource(R.string.game_over_perfects, summary.perfects)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.ink
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        DeathMapMini(
+                            deathLane = summary.deathLane,
+                            deathX = summary.deathX,
+                            modifier = Modifier.size(width = 64.dp, height = 84.dp)
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = uiState.deathHint,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.muted
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${stringResource(R.string.game_over_near_misses, summary.nearMisses)} · ${stringResource(R.string.game_over_perfects, summary.perfects)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.ink
+                            )
+                            if (uiState.deathHint.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = uiState.deathHint,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.muted
+                                )
+                            }
+                        }
                     }
                 }
             }

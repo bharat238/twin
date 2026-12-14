@@ -380,4 +380,50 @@ class ContinueDeltaTest {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(200, TimeUnit.MILLISECONDS)
         }
     }
+
+    @Test
+    fun `stored score above SCORE_CAP is clamped and saturating counters never wrap negative`() = runTest {
+        repo.ensureInitialized()
+        // Simulate tampered Room row with huge bestScore and near-overflow coins
+        db.profileDao().upsert(
+            com.example.twin.data.db.ProfileEntity(
+                id = 1,
+                bestScore = 999_999,
+                coins = Int.MAX_VALUE - 5,
+                lifetimePasses = Long.MAX_VALUE - 10L,
+                lifetimeRuns = Int.MAX_VALUE,
+                lifetimeNearMisses = Int.MAX_VALUE,
+                lifetimePerfects = Int.MAX_VALUE,
+                playTimeMs = Long.MAX_VALUE - 100L
+            )
+        )
+
+        assertEquals(com.example.twin.engine.Config.SCORE_CAP, repo.observeBestScore().first())
+        assertEquals(com.example.twin.engine.Config.SCORE_CAP, repo.observeProfile().first().bestScore)
+
+        val result = repo.applyRunSummary(
+            RunSummary(
+                runId = "tamper_clamp_test",
+                seed = 9,
+                score = 50_000,
+                passes = 50_000,
+                nearMisses = 10,
+                perfects = 10,
+                maxSync = 5,
+                durationMs = 400_000L,
+                continued = false,
+                deathLane = 0,
+                deathX = 10.0,
+                requiredSlewAtDeath = 0.2,
+                timestampUtcMs = 1796136900000L
+            )
+        )
+        assertFalse(result.newBest)
+        val after = repo.observeProfile().first()
+        assertEquals(com.example.twin.engine.Config.SCORE_CAP, after.bestScore)
+        assertEquals(Int.MAX_VALUE, after.coins)
+        assertEquals(Long.MAX_VALUE, after.lifetimePasses)
+        assertEquals(Int.MAX_VALUE, after.lifetimeRuns)
+        assertEquals(Long.MAX_VALUE, after.playTimeMs)
+    }
 }

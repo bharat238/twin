@@ -3,6 +3,7 @@ package com.example.twin.platform.social
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
 import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.FriendLookupResult
@@ -35,6 +36,18 @@ class UnavailableSocialBackend(
 
     override val isRealBackend: Boolean = false
     override val isAvailable: Boolean = false
+
+    private val _backendStatus = MutableStateFlow(
+        BackendStatusInfo(
+            backendLabel = "UNAVAILABLE",
+            isRealBackend = false,
+            firebaseProjectId = null,
+            uidPrefix = null,
+            appCheckStatus = "Disabled",
+            lastError = unavailableMessage
+        )
+    )
+    override val backendStatus: StateFlow<BackendStatusInfo> = _backendStatus.asStateFlow()
 
     private val _profile = MutableStateFlow<SocialProfile?>(null)
     override val profile: StateFlow<SocialProfile?> = _profile.asStateFlow()
@@ -83,7 +96,7 @@ class UnavailableSocialBackend(
 
     override suspend fun updateProfile(nickname: String, avatarOrb: String): Result<SocialProfile> = unavailable()
 
-    override suspend fun submitBest(score: Int, lifetimeRuns: Int?): Result<Unit> = unavailable()
+    override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = unavailable()
 
     override suspend fun flushPendingBest(): Result<Unit> = unavailable()
 

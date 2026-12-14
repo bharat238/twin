@@ -10,7 +10,9 @@ import com.example.twin.domain.model.PlayerProfile
 import com.example.twin.domain.model.RunSummary
 import com.example.twin.domain.repo.RunApplyResult
 import com.example.twin.domain.usecase.DeathHintEngine
+import com.example.R
 import com.example.twin.engine.Config
+import com.example.twin.engine.EndReason
 import com.example.twin.engine.Engine
 import com.example.twin.engine.EngineEvent
 import com.example.twin.engine.GameRules
@@ -38,6 +40,7 @@ import kotlin.math.roundToInt
 
 data class GameUiState(
     val phase: Phase = Phase.READY,
+    val endReason: EndReason = EndReason.CRASHED,
     val score: Int = 0,
     val bestScore: Int = 0,
     val countdownNumber: Int = 0,
@@ -57,6 +60,7 @@ data class GameUiState(
     val nextRankNumber: Long? = null,
     val savedOfflineForSync: Boolean = false,
     val milestoneBannerText: String? = null,
+    val milestoneBannerRes: Int? = null,
     val calloutText: String? = null,
     val passedBestThisRun: Boolean = false,
     val showFirstDeathTip: Boolean = false,
@@ -127,8 +131,8 @@ class GameViewModel(
         val savedPhase = runCatching { Phase.valueOf(savedPhaseName) }.getOrNull() ?: return
         val savedRunId = savedStateHandle.get<String>(KEY_RUN_ID) ?: return
         val savedSeed = savedStateHandle.get<Int>(KEY_SEED) ?: 1
-        val savedScore = savedStateHandle.get<Int>(KEY_SCORE) ?: 0
-        val savedPasses = savedStateHandle.get<Int>(KEY_PASSES) ?: savedScore
+        val savedScore = (savedStateHandle.get<Int>(KEY_SCORE) ?: 0).coerceIn(0, Config.SCORE_CAP)
+        val savedPasses = (savedStateHandle.get<Int>(KEY_PASSES) ?: savedScore).coerceAtLeast(0)
         val savedNearMisses = savedStateHandle.get<Int>(KEY_NEAR_MISSES) ?: 0
         val savedPerfects = savedStateHandle.get<Int>(KEY_PERFECTS) ?: 0
         val savedMaxSync = savedStateHandle.get<Int>(KEY_MAX_SYNC) ?: 0
@@ -136,7 +140,8 @@ class GameViewModel(
         val savedContinued = savedStateHandle.get<Boolean>(KEY_CONTINUED) ?: false
         val savedWatchedRewarded = savedStateHandle.get<Boolean>(KEY_WATCHED_REWARDED) ?: false
         val savedApplied = savedStateHandle.get<Boolean>(KEY_APPLIED_TO_DB) ?: false
-        val savedPriorScore = savedStateHandle.get<Int>(KEY_PRIOR_SCORE) ?: 0
+        val savedMastered = (savedStateHandle.get<Boolean>(KEY_MASTERED) ?: false) || savedScore >= Config.SCORE_CAP
+        val savedPriorScore = (savedStateHandle.get<Int>(KEY_PRIOR_SCORE) ?: 0).coerceIn(0, Config.SCORE_CAP)
         val savedPriorPasses = savedStateHandle.get<Int>(KEY_PRIOR_PASSES) ?: 0
         val savedPriorNearMisses = savedStateHandle.get<Int>(KEY_PRIOR_NEAR_MISSES) ?: 0
         val savedPriorPerfects = savedStateHandle.get<Int>(KEY_PRIOR_PERFECTS) ?: 0
@@ -173,27 +178,35 @@ class GameViewModel(
             deathLane = deathLane,
             deathX = deathX,
             requiredSlewAtDeath = reqSlew,
-            timestampUtcMs = savedStateHandle.get<Long>(KEY_TIMESTAMP_MS) ?: System.currentTimeMillis()
+            timestampUtcMs = savedStateHandle.get<Long>(KEY_TIMESTAMP_MS) ?: System.currentTimeMillis(),
+            mastered = savedMastered
         )
-        val restoredHint = savedStateHandle.get<String>(KEY_DEATH_HINT)
-            ?.takeIf { it.isNotBlank() }
-            ?: DeathHintEngine.pickHint(restoredSummary)
+        val restoredHint = if (savedMastered) {
+            ""
+        } else {
+            savedStateHandle.get<String>(KEY_DEATH_HINT)
+                ?.takeIf { it.isNotBlank() }
+                ?: DeathHintEngine.pickHint(restoredSummary)
+        }
         val restoredApplyResult = if (savedApplied) {
             RunApplyResult(
-                coinsAwarded = savedStateHandle.get<Int>(KEY_COINS_AWARDED) ?: 0,
+                coinsAwarded = (savedStateHandle.get<Int>(KEY_COINS_AWARDED) ?: 0)
+                    .coerceIn(0, com.example.twin.domain.usecase.EconomyConfig.MAX_COINS_PER_RUN),
                 newBest = savedStateHandle.get<Boolean>(KEY_WAS_NEW_BEST) ?: false,
-                previousBest = savedStateHandle.get<Int>(KEY_PREV_BEST) ?: profile.value.bestScore
+                previousBest = (savedStateHandle.get<Int>(KEY_PREV_BEST) ?: profile.value.bestScore).coerceIn(0, Config.SCORE_CAP)
             )
         } else null
 
         val continuePossible = savedPhase == Phase.DEAD &&
+            !savedMastered &&
             !savedContinued &&
             savedScore >= AdPolicy.MIN_SCORE_FOR_CONTINUE
 
         _uiState.value = GameUiState(
             phase = Phase.DEAD,
+            endReason = if (savedMastered) EndReason.MASTERED else EndReason.CRASHED,
             score = savedScore,
-            bestScore = maxOf(profile.value.bestScore, if (restoredApplyResult?.newBest == true) savedScore else 0),
+            bestScore = maxOf(profile.value.bestScore.coerceIn(0, Config.SCORE_CAP), if (restoredApplyResult?.newBest == true) savedScore else 0),
             seed = savedSeed,
             showGameOverCard = true,
             buttonsUnlocked = true,
@@ -244,7 +257,7 @@ class GameViewModel(
         savedStateHandle[KEY_PHASE] = (phaseOverride ?: engine.phase).name
         savedStateHandle[KEY_RUN_ID] = activeRunId
         savedStateHandle[KEY_SEED] = engine.seed
-        savedStateHandle[KEY_SCORE] = snap.score
+        savedStateHandle[KEY_SCORE] = snap.score.coerceIn(0, Config.SCORE_CAP)
         savedStateHandle[KEY_PASSES] = snap.passes
         savedStateHandle[KEY_NEAR_MISSES] = snap.nearMisses
         savedStateHandle[KEY_PERFECTS] = snap.perfects
@@ -252,6 +265,7 @@ class GameViewModel(
         savedStateHandle[KEY_DURATION_MS] = (snap.elapsedPlaySec * 1000.0).roundToInt().toLong()
         savedStateHandle[KEY_CONTINUED] = usedContinueThisRun
         savedStateHandle[KEY_WATCHED_REWARDED] = watchedRewardedThisRun
+        savedStateHandle[KEY_MASTERED] = snap.endReason == EndReason.MASTERED
         savedStateHandle[KEY_PRIOR_BONUS_PAID] = firstDeathPaidNewBestBonus
         firstDeathSummary?.let { prior ->
             savedStateHandle[KEY_PRIOR_SCORE] = prior.score
@@ -345,6 +359,7 @@ class GameViewModel(
         firstDeathSummary = null
         firstDeathPaidNewBestBonus = false
         savedStateHandle[KEY_APPLIED_TO_DB] = false
+        savedStateHandle[KEY_MASTERED] = false
         savedStateHandle[KEY_PRIOR_SCORE] = 0
         savedStateHandle[KEY_PRIOR_PASSES] = 0
         savedStateHandle[KEY_PRIOR_NEAR_MISSES] = 0
@@ -356,6 +371,7 @@ class GameViewModel(
         _uiState.update {
             it.copy(
                 phase = Phase.PLAYING,
+                endReason = EndReason.CRASHED,
                 score = 0,
                 seed = seedToUse,
                 syncLevel = 0,
@@ -372,6 +388,7 @@ class GameViewModel(
                 nextRankNumber = null,
                 savedOfflineForSync = false,
                 milestoneBannerText = null,
+                milestoneBannerRes = null,
                 calloutText = null,
                 passedBestThisRun = false,
                 showFirstDeathTip = false,
@@ -503,20 +520,23 @@ class GameViewModel(
                     passedChallengeTriggeredThisRun = true
                     justBeatChallenge = true
                     container.audioEngine.playNewBest()
-                    triggerMilestone("BEATEN!")
+                    triggerMilestone(label = null, resId = R.string.challenge_milestone_beaten)
                 } else if (!passedBestTriggeredThisRun && best > 0 && event.score > best) {
                     passedBestTriggeredThisRun = true
                     justPassedBest = true
                     container.audioEngine.playNewBest()
-                    triggerMilestone("NEW BEST!")
-                } else if (event.score in setOf(10, 25, 50, 100, 150, 200)) {
-                    triggerMilestone("${event.score}!")
+                    triggerMilestone(label = "NEW BEST!")
+                } else when (event.score) {
+                    Config.OVERDRIVE_START -> triggerMilestone(label = null, resId = R.string.milestone_overdrive)
+                    500 -> triggerMilestone(label = null, resId = R.string.milestone_hyper)
+                    750 -> triggerMilestone(label = null, resId = R.string.milestone_master_run)
+                    in setOf(10, 25, 50, 100, 150, 200) -> triggerMilestone(label = "${event.score}!")
                 }
 
                 persistActiveStateToSavedState(Phase.PLAYING)
                 _uiState.update {
                     it.copy(
-                        score = event.score,
+                        score = event.score.coerceIn(0, Config.SCORE_CAP),
                         syncLevel = event.syncLevel,
                         passedBestThisRun = it.passedBestThisRun || justPassedBest,
                         challengeBeatenThisRun = it.challengeBeatenThisRun || justBeatChallenge
@@ -548,13 +568,19 @@ class GameViewModel(
     }
 
     private fun onDied(event: EngineEvent.Died, s: GameSettings) {
-        container.audioEngine.playDeath()
-        container.hapticsManager.onDeath(s.hapticIntensity)
+        val isMastered = event.endReason == EndReason.MASTERED
+        val safeScore = event.score.coerceIn(0, Config.SCORE_CAP)
+        if (isMastered) {
+            container.audioEngine.playNewBest()
+        } else {
+            container.audioEngine.playDeath()
+            container.hapticsManager.onDeath(s.hapticIntensity)
+        }
 
         val summary = RunSummary(
             runId = activeRunId,
             seed = event.seed,
-            score = event.score,
+            score = safeScore,
             passes = event.passes,
             nearMisses = event.nearMisses,
             perfects = event.perfects,
@@ -564,10 +590,11 @@ class GameViewModel(
             deathLane = event.deathLane,
             deathX = event.deathX,
             requiredSlewAtDeath = event.requiredSlewAtDeath,
-            timestampUtcMs = System.currentTimeMillis()
+            timestampUtcMs = System.currentTimeMillis(),
+            mastered = isMastered
         )
-        val hint = DeathHintEngine.pickHint(summary)
-        val canContinue = !usedContinueThisRun && event.score >= AdPolicy.MIN_SCORE_FOR_CONTINUE
+        val hint = if (isMastered) "" else DeathHintEngine.pickHint(summary)
+        val canContinue = !isMastered && !usedContinueThisRun && safeScore >= AdPolicy.MIN_SCORE_FOR_CONTINUE
 
         savedStateHandle[KEY_PHASE] = Phase.DEAD.name
         savedStateHandle[KEY_RUN_ID] = summary.runId
@@ -579,6 +606,7 @@ class GameViewModel(
         savedStateHandle[KEY_MAX_SYNC] = summary.maxSync
         savedStateHandle[KEY_DURATION_MS] = summary.durationMs
         savedStateHandle[KEY_CONTINUED] = summary.continued
+        savedStateHandle[KEY_MASTERED] = isMastered
         savedStateHandle[KEY_DEATH_LANE] = summary.deathLane
         savedStateHandle[KEY_DEATH_X] = summary.deathX
         savedStateHandle[KEY_REQ_SLEW] = summary.requiredSlewAtDeath
@@ -589,7 +617,8 @@ class GameViewModel(
         _uiState.update {
             it.copy(
                 phase = Phase.DEAD,
-                score = event.score,
+                endReason = event.endReason,
+                score = safeScore,
                 lastDeathSummary = summary,
                 deathHint = hint,
                 continueAvailable = canContinue
@@ -620,8 +649,12 @@ class GameViewModel(
         }
 
         viewModelScope.launch {
-            val slowMoDelayMs = if (s.reducedMotion) 180L else (Config.DEATH_SLOWMO_SEC * 1000).toLong()
-            val slowMoJob = launch { delay(slowMoDelayMs) }
+            val slowMoDelayMs = when {
+                isMastered -> 0L
+                s.reducedMotion -> 180L
+                else -> (Config.DEATH_SLOWMO_SEC * 1000).toLong()
+            }
+            val slowMoJob = launch { if (slowMoDelayMs > 0L) delay(slowMoDelayMs) }
             var result: RunApplyResult? = null
             try {
                 result = container.twinRepository.applyRunSummary(toApply)
@@ -630,7 +663,7 @@ class GameViewModel(
                     firstDeathPaidNewBestBonus = true
                     savedStateHandle[KEY_PRIOR_BONUS_PAID] = true
                 }
-                if (result.newBest) {
+                if (result.newBest && !isMastered) {
                     container.audioEngine.playNewBest()
                 }
                 val isFirstDeathTip = !s.firstDeathHintShown && !toApply.isContinuation
@@ -666,7 +699,7 @@ class GameViewModel(
             }
 
             val challengeOutcome = if (container.socialBackend.activeChallenge.value != null) {
-                runCatching { container.socialBackend.recordChallengeAttempt(event.score).getOrNull() }.getOrNull()
+                runCatching { container.socialBackend.recordChallengeAttempt(safeScore).getOrNull() }.getOrNull()
             } else null
 
             slowMoJob.join()
@@ -674,7 +707,7 @@ class GameViewModel(
 
             _uiState.update { cur ->
                 cur.copy(
-                    bestScore = if (result?.newBest == true) event.score else cur.bestScore,
+                    bestScore = if (result?.newBest == true) safeScore else cur.bestScore,
                     showGameOverCard = true,
                     runApplyResult = result,
                     lastDeathSummary = summary,
@@ -687,12 +720,12 @@ class GameViewModel(
         }
     }
 
-    private fun triggerMilestone(label: String) {
+    private fun triggerMilestone(label: String? = null, resId: Int? = null) {
         milestoneJob?.cancel()
-        _uiState.update { it.copy(milestoneBannerText = label) }
+        _uiState.update { it.copy(milestoneBannerText = label, milestoneBannerRes = resId) }
         milestoneJob = viewModelScope.launch {
             delay(1_150L)
-            _uiState.update { it.copy(milestoneBannerText = null) }
+            _uiState.update { it.copy(milestoneBannerText = null, milestoneBannerRes = null) }
         }
     }
 
@@ -712,10 +745,16 @@ class GameViewModel(
         if (syncedRunId == summary.runId) return
         syncedRunId = summary.runId
 
-        if (summary.score > 0) {
+        if (summary.score > 0 && com.example.twin.platform.games.ScorePlausibility.isPlausible(summary.score, summary.durationMs)) {
             viewModelScope.launch {
                 val lifetimeRunsNow = profile.value.lifetimeRuns
-                runCatching { container.socialBackend.submitBest(summary.score, lifetimeRuns = lifetimeRunsNow) }
+                runCatching {
+                    container.socialBackend.submitBest(
+                        score = summary.score,
+                        lifetimeRuns = lifetimeRunsNow,
+                        durationMs = summary.durationMs
+                    )
+                }
                 if (result.newBest) {
                     val passed = runCatching {
                         container.socialBackend.checkAndRecordRankImprovement(summary.score)
@@ -793,7 +832,10 @@ class GameViewModel(
     }
 
     fun requestContinueWithAd(activity: Activity?) {
-        if (continueInFlight || !_uiState.value.continueAvailable || usedContinueThisRun) return
+        val st = _uiState.value
+        if (continueInFlight || !st.continueAvailable || usedContinueThisRun ||
+            st.endReason == EndReason.MASTERED || engine.endReason == EndReason.MASTERED
+        ) return
         continueInFlight = true
         _uiState.update { it.copy(rewardedUnavailable = false) }
         viewModelScope.launch {
@@ -883,6 +925,7 @@ class GameViewModel(
         const val KEY_DURATION_MS = "twin_vm_duration_ms"
         const val KEY_CONTINUED = "twin_vm_continued"
         const val KEY_WATCHED_REWARDED = "twin_vm_watched_rewarded"
+        const val KEY_MASTERED = "twin_vm_mastered"
         const val KEY_DEATH_LANE = "twin_vm_death_lane"
         const val KEY_DEATH_X = "twin_vm_death_x"
         const val KEY_REQ_SLEW = "twin_vm_req_slew"

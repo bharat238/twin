@@ -10,7 +10,11 @@ service cloud.firestore {
     }
 
     function validScore(v) {
-      return v is int && v >= 0 && v <= 400;
+      return v is int && v >= 0 && v <= 1000;
+    }
+
+    function validDurationMs(v) {
+      return v is int && v >= 0;
     }
 
     function validName(v) {
@@ -29,6 +33,7 @@ service cloud.firestore {
         && validName(request.resource.data.name)
         && validScore(request.resource.data.best)
         && validScore(request.resource.data.weekBest)
+        && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs))
         && request.resource.data.friendCode is string
         && request.resource.data.weekId is string;
 
@@ -37,6 +42,7 @@ service cloud.firestore {
         && validScore(request.resource.data.best)
         && request.resource.data.best >= resource.data.best
         && validScore(request.resource.data.weekBest)
+        && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs))
         && (
           request.resource.data.weekId != resource.data.weekId
             || request.resource.data.weekBest >= resource.data.weekBest
@@ -139,12 +145,14 @@ service cloud.firestore {
         allow create: if isOwner(uid)
           && validName(request.resource.data.name)
           && validScore(request.resource.data.best)
-          && validScore(request.resource.data.weekBest);
+          && validScore(request.resource.data.weekBest)
+          && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs));
         allow update: if isOwner(uid)
           && validName(request.resource.data.name)
           && validScore(request.resource.data.best)
           && request.resource.data.best >= resource.data.best
           && validScore(request.resource.data.weekBest)
+          && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs))
           && (
             request.resource.data.weekId != resource.data.weekId
               || request.resource.data.weekBest >= resource.data.weekBest

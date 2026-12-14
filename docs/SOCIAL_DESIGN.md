@@ -64,13 +64,13 @@ All social limits are centralized in `com.example.twin.domain.social.SocialConfi
 ### K4. Cheating Mitigations, Data Visibility & Known Limits
 - **Public Profile Fields (Visible to Signed-In Players):** Nickname (`3–16` chars), selected orb avatar ID, all-time `best`, weekly `weekBest` (`YYYY-Www` in `Asia/Kolkata`, labeled `(IST)` in UI), and `friendCode` are readable via `get` or bounded `whereIn` (`limit <= 10`) lookups for signed-in users.
 - **Owner-Only Private Data:** `users/{uid}/friends/{friendUid}` and `users/{uid}/blocked/{blockedUid}` are readable and writable **only** by `uid`.
-- **Known Limit — Client-Submitted Scores:** Game physics run offline-first on the device, so scores uploaded to Firestore come from the client (`validScore` bounds `0..400`, monotonic `best`, `weekBest` monotonic per `weekId`, client `ScorePlausibility`). A determined attacker with a compromised/rooted binary can forge plausible scores under `400`. Google Play Games Services remains the primary trusted global **World** leaderboard (`Worlds` tab), supplemented by in-app **Report** + **Block** + App Check Play Integrity.
+- **Known Limit — Client-Submitted Scores:** Game physics run offline-first on the device, so scores uploaded to Firestore come from the client (`validScore` bounds `0..1000` matching `Config.SCORE_CAP` / `SocialConfig.MAX_PLAUSIBLE_SCORE`, monotonic `best` with `bestDurationMs` tie-break, `weekBest` monotonic per `weekId`, client `ScorePlausibility` requiring `>= 300 ms/point` and `<= 4 h`). A determined attacker with a compromised/rooted binary can forge plausible scores up to `1000`. Google Play Games Services remains the primary trusted global **World** leaderboard (`Worlds` tab), supplemented by in-app **Report** + **Block** + App Check Play Integrity.
 
 ---
 
 ## Firestore Schema & Security Rules Summary (`P1`)
 Root rules live in `firestore.rules` (covered by `@firebase/rules-unit-testing` in `rules-tests/`):
-- `users/{uid}` — `allow get: if signedIn()`; `allow list: if signedIn() && request.query.limit <= 10`; owner write with monotonic `best`/`weekBest` (`0..400`), valid nickname, and immutable `friendCode` / `createdAtMs` on update.
+- `users/{uid}` — `allow get: if signedIn()`; `allow list: if signedIn() && request.query.limit <= 10`; owner write with monotonic `best`/`weekBest` (`0..1000`), `bestDurationMs` tie-break (`score desc, bestDurationMs asc, bestAtMs asc`), valid nickname, and immutable `friendCode` / `createdAtMs` on update.
 - `users/{uid}/friends/{friendUid}` — strictly owner-only (`isOwner(uid)`) for `read, create, delete`; `update: if false`.
 - `users/{uid}/blocked/{blockedUid}` — strictly owner-only (`isOwner(uid)`).
 - `friendRequests/{reqId}` (`{fromUid}_{toUid}`) — `get`/`delete` limited to `fromUid` or `toUid`; `list` requires `limit <= 50`; `create` forces `status == "PENDING"`, `fromUid == auth.uid`, non-self, strict key allowlist; `update` allowed only for `toUid` changing only `status` to `"ACCEPTED"` or `"DECLINED"`.
@@ -78,6 +78,6 @@ Root rules live in `firestore.rules` (covered by `@firebase/rules-unit-testing` 
 - `squads/{squadId}` — `get` only; `update` restricted to owner renaming (`name`) OR `memberCount` moving by exact `±1` (`<= 500`) verified against `getAfter`/`get` of `members/{auth.uid}`.
 - `squads/{squadId}/members/{uid}` — `get` signed-in, `list` requires `limit <= 50`, owner writes (or squad owner removal).
 - `squadCodes/{code}` — `get` only (`list: false`), `create`/`delete` verified against `squads/{squadId}.ownerUid == auth.uid`.
-- `challenges/{id}` & `challenges/{id}/attempts/{uid}_{n}` — `get` only (`list: false`); challenge `create` enforces `targetScore in 10..400` and strict schema (no attempts array); `update` allows only first non-sender `toUid` claim before expiry; `attempts/{uid}_{n}` (`n in 1..3`) is create-only per participant, enforces `score in 0..400`, unique doc ID `{uid}_{n}`, and `request.time.toMillis() < parent.expiresAtMs`.
+- `challenges/{id}` & `challenges/{id}/attempts/{uid}_{n}` — `get` only (`list: false`); challenge `create` enforces `targetScore in 10..1000` and strict schema (no attempts array); `update` allows only first non-sender `toUid` claim before expiry; `attempts/{uid}_{n}` (`n in 1..3`) is create-only per participant, enforces `score in 0..1000`, unique doc ID `{uid}_{n}`, and `request.time.toMillis() < parent.expiresAtMs`.
 - `challengeCodes/{code}` — `get` only, `create`/`delete` limited to challenge owner (`fromUid == auth.uid`).
 - `reports/{reportId}` — authenticated create-only (`reporterUid == auth.uid`).

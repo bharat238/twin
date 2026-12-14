@@ -6,9 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
@@ -24,6 +26,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -143,6 +146,9 @@ class GameLifecycleAndLargeScreenTest {
         pump(6)
         composeRule.onNodeWithTag("settings_age_notice", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("settings_privacy_policy_button", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("settings_backend_status_card", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("settings_backend_backend_value", useUnmergedTree = true)
+            .assertTextContains("Backend: FAKE", substring = true)
 
         // Switch to GameScreen on wide 840x600dp window and verify canvas + HUD + active play
         activeScreen = "game"
@@ -260,5 +266,106 @@ class GameLifecycleAndLargeScreenTest {
         awaitAction(checkDone)
         assertEquals(Phase.DEAD, vmDeadKilled.uiState.value.phase)
         assertEquals(coinsSettled, dbCoins)
+    }
+
+    @Test
+    fun `process death on MASTERED run restores clean mastered state with empty hint and continue blocked`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        resetAppDb(app)
+        val handle = SavedStateHandle(
+            mapOf(
+                "twin_vm_phase" to Phase.DEAD.name,
+                "twin_vm_run_id" to "mastered_restore_1",
+                "twin_vm_seed" to 42,
+                "twin_vm_score" to com.example.twin.engine.Config.SCORE_CAP,
+                "twin_vm_passes" to 1000,
+                "twin_vm_near_misses" to 3,
+                "twin_vm_perfects" to 20,
+                "twin_vm_max_sync" to 5,
+                "twin_vm_duration_ms" to 360_000L,
+                "twin_vm_continued" to false,
+                "twin_vm_mastered" to true,
+                "twin_vm_death_hint" to "",
+                "twin_vm_applied_to_db" to false
+            )
+        )
+        val vm = GameViewModel(app.container, handle)
+        composeRule.mainClock.autoAdvance = false
+        awaitCondition { vm.uiState.value.runApplyResult != null }
+
+        val st = vm.uiState.value
+        assertEquals(Phase.DEAD, st.phase)
+        assertEquals(com.example.twin.engine.EndReason.MASTERED, st.endReason)
+        assertEquals(com.example.twin.engine.Config.SCORE_CAP, st.score)
+        assertEquals("", st.deathHint)
+        assertFalse(st.continueAvailable)
+        assertTrue(st.lastDeathSummary?.mastered == true)
+    }
+
+    @Test
+    fun `syncLeaderboardAfterRun rejects implausible duration for both Play Games and social backend`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        resetAppDb(app)
+        val fakeSocial = app.container.socialBackend as com.example.twin.platform.social.FakeSocialBackend
+        val fakeGames = app.container.playGamesManager as com.example.twin.platform.games.FakePlayGamesManager
+        val wasSignedIn = fakeGames.signedIn.value
+        val prevSubmitted = fakeGames.submittedScores.toList()
+
+        try {
+            val setupDone = CompletableDeferred<Unit>()
+            app.container.appScope.launch {
+                fakeSocial.deleteProfile()
+                fakeSocial.createProfile("Tester", "orb_classic", 10, 1)
+                setupDone.complete(Unit)
+            }
+            awaitAction(setupDone)
+            fakeGames.setTestSignedIn(true, "Tester")
+            fakeGames.submittedScores.clear()
+
+            val vm = GameViewModel(app.container, SavedStateHandle())
+            vm.initSession()
+            val implausibleSummary = com.example.twin.domain.model.RunSummary(
+                runId = "implausible_run_1",
+                seed = 99,
+                score = 1000,
+                passes = 1000,
+                nearMisses = 0,
+                perfects = 100,
+                maxSync = 5,
+                durationMs = 10_000L, // far below 1000 * 300ms
+                continued = false,
+                deathLane = 0,
+                deathX = 25.0,
+                requiredSlewAtDeath = 0.0,
+                timestampUtcMs = 1_796_136_950_000L,
+                mastered = true
+            )
+            val uiField = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val uiFlow = uiField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.twin.ui.game.GameUiState>
+            uiFlow.value = uiFlow.value.copy(
+                lastDeathSummary = implausibleSummary,
+                runApplyResult = com.example.twin.domain.repo.RunApplyResult(
+                    coinsAwarded = 9358,
+                    newBest = true,
+                    previousBest = 10
+                )
+            )
+            vm.syncLeaderboardAfterRun(activity = null)
+            pump(15, 20L)
+
+            assertTrue(fakeGames.submittedScores.isEmpty())
+            assertEquals(10, fakeSocial.profile.value?.best)
+        } finally {
+            fakeGames.submittedScores.clear()
+            fakeGames.submittedScores.addAll(prevSubmitted)
+            fakeGames.setTestSignedIn(wasSignedIn, null)
+            val cleanup = CompletableDeferred<Unit>()
+            app.container.appScope.launch {
+                fakeSocial.deleteProfile()
+                cleanup.complete(Unit)
+            }
+            awaitAction(cleanup)
+        }
     }
 }

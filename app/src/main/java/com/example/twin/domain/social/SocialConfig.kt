@@ -31,7 +31,7 @@ object SocialConfig {
     const val CHALLENGE_RATE_LIMIT_WINDOW_MS = 60L * 60L * 1000L
     const val FRIEND_REQUEST_DECLINE_COOLDOWN_MS = 24L * 60L * 60L * 1000L
 
-    const val MAX_PLAUSIBLE_SCORE = 400
+    const val MAX_PLAUSIBLE_SCORE = com.example.twin.engine.Config.SCORE_CAP
     const val WRITE_COOLDOWN_MS = 5_000L
     const val FRIENDS_CACHE_TTL_MS = 60_000L
 

@@ -17,5 +17,11 @@
 -keep class com.google.android.gms.ads.** { *; }
 -keep class com.google.android.ump.** { *; }
 -keep class com.android.billingclient.** { *; }
+-keep class com.google.firebase.firestore.** { *; }
+-keep class com.google.firebase.auth.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class com.example.twin.domain.social.** { *; }
+-keepclassmembers class com.example.twin.domain.social.** { *; }
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**

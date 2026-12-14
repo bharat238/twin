@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -471,6 +472,57 @@ fun SettingsScreen(
                         .testTag("settings_version_label")
                 )
             }
+
+            if (BuildConfig.DEBUG) {
+                val backendStatus by container.socialBackend.backendStatus.collectAsStateWithLifecycle()
+                TwinCard(modifier = Modifier.testTag("settings_backend_status_card")) {
+                    Text(
+                        text = stringResource(R.string.settings_backend_status_title).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BackendStatusRow(
+                        label = stringResource(R.string.settings_backend_label),
+                        value = stringResource(
+                            R.string.settings_backend_value_format,
+                            backendStatus.backendLabel,
+                            if (backendStatus.isRealBackend) "true" else "false"
+                        ),
+                        valueTag = "settings_backend_backend_value",
+                        ink = colors.ink,
+                        muted = colors.muted
+                    )
+                    BackendStatusRow(
+                        label = stringResource(R.string.settings_backend_project_label),
+                        value = backendStatus.firebaseProjectId ?: stringResource(R.string.settings_backend_none),
+                        valueTag = "settings_backend_project_value",
+                        ink = colors.ink,
+                        muted = colors.muted
+                    )
+                    BackendStatusRow(
+                        label = stringResource(R.string.settings_backend_uid_label),
+                        value = backendStatus.uidPrefix ?: stringResource(R.string.settings_backend_none),
+                        valueTag = "settings_backend_uid_value",
+                        ink = colors.ink,
+                        muted = colors.muted
+                    )
+                    BackendStatusRow(
+                        label = stringResource(R.string.settings_backend_appcheck_label),
+                        value = backendStatus.appCheckStatus,
+                        valueTag = "settings_backend_appcheck_value",
+                        ink = colors.ink,
+                        muted = colors.muted
+                    )
+                    BackendStatusRow(
+                        label = stringResource(R.string.settings_backend_error_label),
+                        value = backendStatus.lastError ?: stringResource(R.string.settings_backend_none),
+                        valueTag = "settings_backend_error_value",
+                        ink = colors.ink,
+                        muted = colors.muted
+                    )
+                }
+            }
         }
     }
 
@@ -523,6 +575,36 @@ fun SettingsScreen(
                     Text(stringResource(R.string.btn_close), color = colors.orbA)
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun BackendStatusRow(
+    label: String,
+    value: String,
+    valueTag: String,
+    ink: androidx.compose.ui.graphics.Color,
+    muted: androidx.compose.ui.graphics.Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = muted,
+            modifier = Modifier.padding(end = 12.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge,
+            color = ink,
+            modifier = Modifier.testTag(valueTag)
         )
     }
 }

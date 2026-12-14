@@ -17,6 +17,7 @@ import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.social.SocialErrorReason
 import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.WeekClock
+import com.example.twin.engine.Config as EngineConfig
 import com.example.twin.platform.social.FakeSocialBackend
 import com.example.twin.platform.social.RawSocialPlayer
 import kotlinx.coroutines.flow.first
@@ -372,5 +373,54 @@ class FriendsSquadsChallengesTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `pending best duration survives offline queue and breaks ties at SCORE_CAP`() = runTest {
+        var now = 1_796_136_800_000L
+        val store = InMemorySocialStore()
+        val backend = FakeSocialBackend(store = store, nowMs = { now })
+
+        backend.createProfile("Speedy", "orb_classic", 200, 5).getOrThrow()
+        backend.seedTestPlayer(
+            RawSocialPlayer(
+                uid = "u_rival_cap",
+                name = "Slower",
+                avatarOrb = "orb_teal",
+                friendCode = "TW-SLOW01",
+                best = EngineConfig.SCORE_CAP,
+                weekId = WeekClock.weekId(now),
+                weekBest = EngineConfig.SCORE_CAP,
+                bestAtMs = now - 5_000L,
+                bestDurationMs = 420_000L
+            )
+        )
+        // Link friend cleanly
+        backend.sendFriendRequest("u_rival_cap", FriendRequestSource.CODE).getOrThrow()
+        backend.seedRemoteAcceptRequest("u_rival_cap")
+        backend.loadFriendRequests(forceRefresh = true).getOrThrow()
+
+        // Go offline and submit a 1000 Mastery run with shorter duration 360_000L
+        backend.simulateNetworkError = true
+        val offlineRes = backend.submitBest(EngineConfig.SCORE_CAP, lifetimeRuns = 6, durationMs = 360_000L)
+        assertTrue(offlineRes.isFailure)
+        assertEquals(EngineConfig.SCORE_CAP, store.current().pendingBestScore)
+        assertEquals(360_000L, store.current().pendingBestDurationMs)
+
+        // Recover network and flush
+        backend.simulateNetworkError = false
+        now += 70_000L
+        backend.flushPendingBest().getOrThrow()
+
+        assertEquals(0, store.current().pendingBestScore)
+        assertEquals(0L, store.current().pendingBestDurationMs)
+        assertEquals(360_000L, backend.profile.value?.bestDurationMs)
+
+        val standings = backend.loadFriendsLeaderboard(LeaderboardMetric.ALL_TIME, forceRefresh = true).getOrThrow().entries
+        assertEquals(2, standings.size)
+        assertEquals("Speedy", standings[0].name)
+        assertEquals(360_000L, standings[0].bestDurationMs)
+        assertEquals("Slower", standings[1].name)
+        assertEquals(420_000L, standings[1].bestDurationMs)
     }
 }

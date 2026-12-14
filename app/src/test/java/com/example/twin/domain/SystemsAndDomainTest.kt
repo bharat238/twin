@@ -57,6 +57,20 @@ class SystemsAndDomainTest {
     }
 
     @Test
+    fun `coin formula clamps negative and huge scores safely without Int overflow and caps at 9500`() {
+        assertEquals(0, ComputeCoins.coinsForRun(-5, isNewBest = false))
+        assertEquals(0, ComputeCoins.coinsForRun(-5, isNewBest = true))
+        assertEquals(1, ComputeCoins.coinsForRun(1, isNewBest = false))
+        assertEquals(9333, ComputeCoins.coinsForRun(1000, isNewBest = false))
+        assertEquals(9358, ComputeCoins.coinsForRun(1000, isNewBest = true))
+        assertEquals(9333, ComputeCoins.coinsForRun(46341, isNewBest = false))
+        assertEquals(9358, ComputeCoins.coinsForRun(46341, isNewBest = true))
+        assertEquals(9333, ComputeCoins.coinsForRun(2_000_000_000, isNewBest = false))
+        assertEquals(9358, ComputeCoins.coinsForRun(2_000_000_000, isNewBest = true))
+        assertTrue(ComputeCoins.coinsForRun(2_000_000_000, isNewBest = true) <= com.example.twin.domain.usecase.EconomyConfig.MAX_COINS_PER_RUN)
+    }
+
+    @Test
     fun `orb catalog has 10 skins and palettes maintain bar contrast at least 4_5 to 1`() {
         assertEquals(10, CosmeticCatalog.orbs.size)
         for (dark in listOf(false, true)) {

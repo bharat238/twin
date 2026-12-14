@@ -28,6 +28,8 @@ class Engine {
         private set
     var phase: Phase = Phase.READY
         private set
+    var endReason: EndReason = EndReason.CRASHED
+        private set
 
     private var tick: Long = 0L
     private var accumulatorSec: Double = 0.0
@@ -77,6 +79,7 @@ class Engine {
         eventQueue.clear()
 
         phase = Phase.READY
+        endReason = EndReason.CRASHED
         tick = 0L
         accumulatorSec = 0.0
         u = 0.5
@@ -136,9 +139,9 @@ class Engine {
         }
     }
 
-    /** Resumes once after death using Continue with 1.5s invulnerability (I5). */
+    /** Resumes once after death using Continue with 1.5s invulnerability (I5). Impossible after Mastery. */
     fun continueAfterDeath() {
-        if (phase != Phase.DEAD || continuedRun) return
+        if (phase != Phase.DEAD || continuedRun || endReason == EndReason.MASTERED) return
         continuedRun = true
         invulnRemainingSec = Config.CONTINUE_INVULN_SEC
         // Clear any bar currently overlapping the orb Y band so continue is fair.
@@ -278,7 +281,7 @@ class Engine {
                     bar.passed = true
                     val unsafeWhileInvuln = invulnRemainingSec > 0.0 && distFromCentre > halfClearance
                     if (!unsafeWhileInvuln) {
-                        score++
+                        score = (score + 1).coerceAtMost(Config.SCORE_CAP)
                         passes++
                         val isPerfect = distFromCentre <= (bar.gapWidth / 2.0) * Config.PERFECT_RATIO
                         if (isPerfect) {
@@ -297,6 +300,11 @@ class Engine {
                         val newZone = zoneSystem.onPassesChanged(passes)
                         if (newZone != null) {
                             eventQueue.add(EngineEvent.ZoneChanged(newZone))
+                        }
+
+                        if (score >= Config.SCORE_CAP) {
+                            handleMastered()
+                            return
                         }
                     }
                 }
@@ -341,6 +349,7 @@ class Engine {
 
     private fun handleDeath(bar: Bar, orbLaneX: Double) {
         phase = Phase.DEAD
+        endReason = EndReason.CRASHED
         deathSlowMoElapsedSec = 0.0
         deathLane = bar.lane
         deathX = if (bar.lane == 0) orbLaneX else Config.LANE + orbLaneX
@@ -353,7 +362,7 @@ class Engine {
         val durationMs = (tick * Config.STEP_SEC * 1000.0).roundToLong()
         eventQueue.add(
             EngineEvent.Died(
-                score = score,
+                score = score.coerceIn(0, Config.SCORE_CAP),
                 passes = passes,
                 nearMisses = nearMisses,
                 perfects = perfects,
@@ -362,7 +371,33 @@ class Engine {
                 deathX = deathX,
                 requiredSlewAtDeath = slewAtDeath,
                 durationMs = durationMs,
-                seed = seed
+                seed = seed,
+                endReason = EndReason.CRASHED
+            )
+        )
+    }
+
+    private fun handleMastered() {
+        phase = Phase.DEAD
+        endReason = EndReason.MASTERED
+        deathSlowMoElapsedSec = Config.DEATH_SLOWMO_SEC
+        shakeAmp = 0.0
+        shakeTime = 0.0
+        val durationMs = (tick * Config.STEP_SEC * 1000.0).roundToLong()
+        syncToRenderSnapshot(1.0)
+        eventQueue.add(
+            EngineEvent.Died(
+                score = Config.SCORE_CAP,
+                passes = passes,
+                nearMisses = nearMisses,
+                perfects = perfects,
+                maxSync = syncSystem.maxLevelReached,
+                deathLane = 0,
+                deathX = Config.orbAX(u),
+                requiredSlewAtDeath = 0.0,
+                durationMs = durationMs,
+                seed = seed,
+                endReason = EndReason.MASTERED
             )
         )
     }
@@ -396,6 +431,7 @@ class Engine {
     private fun syncToRenderSnapshot(alpha: Double) {
         val interpU = prevU + (u - prevU) * alpha
         renderSnapshot.phase = phase
+        renderSnapshot.endReason = endReason
         renderSnapshot.u = interpU.toFloat()
         renderSnapshot.orbAX = Config.orbAX(interpU).toFloat()
         renderSnapshot.orbBX = Config.orbBX(interpU).toFloat()

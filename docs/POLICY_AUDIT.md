@@ -45,7 +45,7 @@ Status legend:
 | In-app Account / Social Profile Deletion | `PASS` | `ProfileScreen` 2-step confirmation (`Delete My Profile` -> `Delete Forever`) deletes `users/{uid}`, friend edges, and squad memberships in `SocialBackend.deleteProfile()`. Local progress reset preserved on `SettingsScreen`. |
 | Notification permission (`POST_NOTIFICATIONS`) gated behind social action + explainer sheet | `PASS` | `TwinNavHost` presents `NotificationExplainerDialog` only after `hasCompletedSocialAction == true`; OS prompt never re-requested automatically if denied. |
 | Local notification safeguards (quiet hours 22:00–08:00, 1/day cap, 3-ignored backoff, played-today suppression, stale >48h suppression) | `PASS` | Enforced in `TwinReminderPolicy` and `TwinReminderWorker`, using WorkManager periodic 24h job (no exact alarms). |
-| Score plausibility & pending queue validation (`B5` + Firebase Rules) | `PASS` | `SettingsStore` persists `pendingLeaderboardDurationMs` alongside `pendingLeaderboardScore`; `firestore.rules` enforces `best <= 400`, monotonic increase on `best`, per-week `weekBest`, and owner-only writes. |
+| Score plausibility & pending queue validation (`B5` + Firebase Rules) | `PASS` | `SettingsStore` persists `pendingLeaderboardDurationMs` alongside `pendingLeaderboardScore`; `ScorePlausibility` rejects `< 300 ms/pt` or `> 4 h`; `firestore.rules` enforces `best <= 1000`, `bestDurationMs >= 0`, monotonic increase on `best`, per-week `weekBest`, and owner-only writes. |
 
 ---
 
@@ -54,7 +54,7 @@ Status legend:
 | Check | Status | Code / Config Evidence |
 |---|---|---|
 | Least-privilege permissions (no Camera, Location, Contacts, Storage, Mic) | `PASS` | `AndroidManifest.xml` declares only `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`, `POST_NOTIFICATIONS` (optional explainer flow), `AD_ID`, and Billing. |
-| Auto-backup excludes `twin_settings` and `twin_social` DataStore files (`B3`) | `PASS` | `backup_rules.xml` and `data_extraction_rules.xml` exclude both `twin_settings.preferences_pb` and `twin_social.preferences_pb` so UMP consent & anonymous UIDs never transfer across devices. |
+| Backup disabled (`allowBackup="false"`) and `twin.db` / DataStore files excluded (`B3` / `V0`) | `PASS` | `AndroidManifest.xml` sets `android:allowBackup="false"`, and `backup_rules.xml` / `data_extraction_rules.xml` also exclude `twin.db`, `twin_settings.preferences_pb`, and `twin_social.preferences_pb` so coins, skins, UMP consent, and anonymous UIDs cannot be restored from device backups. |
 | Room `version = 4` explicit migration safety (no destructive drop in release) | `PASS` | `TwinDatabase.kt` includes `MIGRATION_2_3` and `MIGRATION_3_4` (`challenge_stats` table); destructive fallback restricted to `BuildConfig.DEBUG`. |
 | Tablet / wide-screen responsive layout & `1.3x` font scale | `PASS` | `TwinTokens.MaxContentWidth` (`440.dp`) centers content across Compete, Squad Detail, Challenge, Profile, Menu, and Settings with zero banner bars. |
 | Google Play Pre-launch report, real Firebase rules/App Check, PGS/Billing/AdMob, 12-tester closed test | `HUMAN` | Follow `docs/RELEASE_CHECKLIST.md` and `docs/TEST_PLAN.md`. |

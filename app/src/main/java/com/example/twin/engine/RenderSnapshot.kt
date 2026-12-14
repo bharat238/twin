@@ -12,11 +12,20 @@ enum class Phase {
 }
 
 /**
+ * Reason a run transitioned to [Phase.DEAD].
+ */
+enum class EndReason {
+    CRASHED,
+    MASTERED
+}
+
+/**
  * Preallocated snapshot read only inside the Compose Canvas draw phase (D07).
  * Zero allocations when updated each frame.
  */
 class RenderSnapshot {
     var phase: Phase = Phase.READY
+    var endReason: EndReason = EndReason.CRASHED
     var orbAX: Float = 25f
     var orbBX: Float = 75f
     var orbY: Float = Config.OY.toFloat()
@@ -69,7 +78,8 @@ sealed interface EngineEvent {
         val deathX: Double,
         val requiredSlewAtDeath: Double,
         val durationMs: Long,
-        val seed: Int
+        val seed: Int,
+        val endReason: EndReason = EndReason.CRASHED
     ) : EngineEvent
     data object Paused : EngineEvent
     data object Resumed : EngineEvent

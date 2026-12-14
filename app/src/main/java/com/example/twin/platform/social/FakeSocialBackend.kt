@@ -4,6 +4,7 @@ import com.example.twin.data.prefs.InMemorySocialStore
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
 import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.ChallengeStatus
@@ -51,6 +52,20 @@ class FakeSocialBackend(
 
     override val isRealBackend: Boolean = false
     override val isAvailable: Boolean = true
+
+    private val _backendStatus = MutableStateFlow(
+        BackendStatusInfo(
+            backendLabel = "FAKE",
+            isRealBackend = false,
+            firebaseProjectId = null,
+            uidPrefix = null,
+            appCheckStatus = "Not active (Fake)",
+            lastError = null
+        )
+    )
+    override val backendStatus: StateFlow<BackendStatusInfo> = _backendStatus.asStateFlow()
+
+    private var lastBackendError: String? = null
 
     private val mutex = Mutex()
 
@@ -163,6 +178,22 @@ class FakeSocialBackend(
         }
     }
 
+    private fun updateBackendStatus(
+        uid: String? = _profile.value?.uid,
+        error: String? = lastBackendError,
+        clearError: Boolean = false
+    ) {
+        if (clearError) lastBackendError = null else if (error != null) lastBackendError = error
+        _backendStatus.value = BackendStatusInfo(
+            backendLabel = "FAKE",
+            isRealBackend = false,
+            firebaseProjectId = null,
+            uidPrefix = uid?.takeIf { it.isNotBlank() }?.take(8),
+            appCheckStatus = "Not active (Fake)",
+            lastError = lastBackendError
+        )
+    }
+
     override suspend fun restoreLocalSession() {
         mutex.withLock {
             val cur = store.current()
@@ -179,7 +210,8 @@ class FakeSocialBackend(
                         best = prof.best,
                         weekId = prof.weekId,
                         weekBest = prof.weekBest,
-                        bestAtMs = prof.bestAtMs
+                        bestAtMs = prof.bestAtMs,
+                        bestDurationMs = prof.bestDurationMs
                     )
                     friendCodeToUid[prof.friendCode] = prof.uid
                     friendEdges.getOrPut(prof.uid) { LinkedHashSet() }.addAll(cur.friendUids)
@@ -199,17 +231,23 @@ class FakeSocialBackend(
             if (cur.pendingInviteRaw.isNotBlank()) {
                 _pendingInvite.value = CodeUtils.parseInviteFromInput(cur.pendingInviteRaw)
             }
+            updateBackendStatus(uid = prof?.uid ?: cur.uid)
         }
     }
 
     override suspend fun ensureSignedIn(): Result<String> = mutex.withLock {
         if (simulateNetworkError) {
+            updateBackendStatus(error = "Offline")
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
         val existing = store.current().uid
-        if (existing.isNotBlank()) return@withLock Result.success(existing)
+        if (existing.isNotBlank()) {
+            updateBackendStatus(uid = existing, clearError = true)
+            return@withLock Result.success(existing)
+        }
         val uid = "fake_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         store.update { it.copy(uid = uid) }
+        updateBackendStatus(uid = uid, clearError = true)
         Result.success(uid)
     }
 
@@ -278,6 +316,7 @@ class FakeSocialBackend(
             )
         }
         _profile.value = profile
+        updateBackendStatus(uid = uid, clearError = true)
         Result.success(profile)
     }
 
@@ -328,14 +367,26 @@ class FakeSocialBackend(
         Result.success(next)
     }
 
-    override suspend fun submitBest(score: Int, lifetimeRuns: Int?): Result<Unit> = mutex.withLock {
+    override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = mutex.withLock {
         val cur = store.current()
         if (!cur.hasProfile()) return@withLock Result.success(Unit)
         val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+        val cleanDur = durationMs.coerceAtLeast(0L)
         val now = nowMs()
         if (simulateNetworkError || (enforceRateLimit && now - lastWriteAtMs < SocialConfig.WRITE_COOLDOWN_MS)) {
-            store.update { it.copy(pendingBestScore = maxOf(it.pendingBestScore, clamped)) }
+            store.update { st ->
+                val nextScore = maxOf(st.pendingBestScore, clamped)
+                val nextDur = when {
+                    clamped > st.pendingBestScore -> cleanDur
+                    clamped == st.pendingBestScore && cleanDur > 0L &&
+                        (st.pendingBestDurationMs == 0L || cleanDur < st.pendingBestDurationMs) -> cleanDur
+                    else -> st.pendingBestDurationMs
+                }
+                st.copy(pendingBestScore = nextScore, pendingBestDurationMs = nextDur)
+            }
             val reason = if (simulateNetworkError) SocialErrorReason.NETWORK_ERROR else SocialErrorReason.RATE_LIMITED
+            val msg = if (simulateNetworkError) "Offline" else "Queued offline"
+            updateBackendStatus(uid = cur.uid, error = msg)
             return@withLock Result.failure(SocialException(reason, "Queued offline"))
         }
         lastWriteAtMs = now
@@ -343,7 +394,15 @@ class FakeSocialBackend(
         val nextBest = maxOf(cur.best, clamped)
         val nextWeekBest = if (cur.weekId == week) maxOf(cur.weekBest, clamped) else clamped
         val nextRuns = lifetimeRuns ?: (cur.lifetimeRuns + 1)
-        val nextBestAt = if (clamped > cur.best || cur.bestAtMs == 0L) now else cur.bestAtMs
+        val improvedBest = clamped > cur.best
+        val tiedBestFaster = clamped == cur.best && clamped > 0 && cleanDur > 0L &&
+            (cur.bestDurationMs == 0L || cleanDur < cur.bestDurationMs)
+        val nextBestAt = if (improvedBest || cur.bestAtMs == 0L) now else cur.bestAtMs
+        val nextBestDurationMs = when {
+            improvedBest -> cleanDur
+            tiedBestFaster -> cleanDur
+            else -> cur.bestDurationMs
+        }
 
         val updatedPlayer = RawSocialPlayer(
             uid = cur.uid,
@@ -353,7 +412,8 @@ class FakeSocialBackend(
             best = nextBest,
             weekId = week,
             weekBest = nextWeekBest,
-            bestAtMs = nextBestAt
+            bestAtMs = nextBestAt,
+            bestDurationMs = nextBestDurationMs
         )
         usersByUid[cur.uid] = updatedPlayer
         cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { sqId ->
@@ -366,18 +426,22 @@ class FakeSocialBackend(
                 weekBest = nextWeekBest,
                 lifetimeRuns = nextRuns,
                 bestAtMs = nextBestAt,
-                pendingBestScore = 0
+                bestDurationMs = nextBestDurationMs,
+                pendingBestScore = 0,
+                pendingBestDurationMs = 0L
             )
         }
         _profile.value = store.current().toSocialProfile(isLocalOnly = true)
         memoryFriendsCache = null
+        updateBackendStatus(uid = cur.uid, clearError = true)
         Result.success(Unit)
     }
 
     override suspend fun flushPendingBest(): Result<Unit> {
-        val pending = store.current().pendingBestScore
+        val cur = store.current()
+        val pending = cur.pendingBestScore
         if (pending <= 0) return Result.success(Unit)
-        return submitBest(pending)
+        return submitBest(pending, durationMs = cur.pendingBestDurationMs)
     }
 
     override suspend fun deleteProfile(): Result<Unit> = mutex.withLock {
@@ -411,6 +475,7 @@ class FakeSocialBackend(
         _pendingRequestPreviewName.value = null
         _outgoingPendingUids.value = emptySet()
         store.clearIdentityAndCaches()
+        updateBackendStatus(uid = null, clearError = true)
         Result.success(Unit)
     }
 
@@ -541,7 +606,8 @@ class FakeSocialBackend(
                 friendCode = player.friendCode,
                 best = player.best,
                 weekBest = player.weekBest,
-                weekId = player.weekId
+                weekId = player.weekId,
+                bestDurationMs = player.bestDurationMs
             )
         )
     }
@@ -951,7 +1017,8 @@ class FakeSocialBackend(
             best = cur.best,
             weekId = week,
             weekBest = if (cur.weekId == week) cur.weekBest else 0,
-            bestAtMs = cur.bestAtMs
+            bestAtMs = cur.bestAtMs,
+            bestDurationMs = cur.bestDurationMs
         )
         val sq = FakeSquadData(sqId, cleanName, finalCode, cur.uid, now, memberCount = 1).apply {
             members[cur.uid] = mePlayer
@@ -1002,7 +1069,8 @@ class FakeSocialBackend(
             best = cur.best,
             weekId = week,
             weekBest = if (cur.weekId == week) cur.weekBest else 0,
-            bestAtMs = cur.bestAtMs
+            bestAtMs = cur.bestAtMs,
+            bestDurationMs = cur.bestDurationMs
         )
         if (!alreadyMember) sq.memberCount += 1
         val summary = buildSquadSummary(sq, cur.uid, week, now)

@@ -1,5 +1,6 @@
 package com.example.twin.domain
 
+import android.content.pm.ApplicationInfo
 import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
 import com.example.twin.data.prefs.InMemorySocialStore
@@ -13,6 +14,7 @@ import com.example.twin.domain.social.SocialErrorReason
 import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.WeekClock
 import com.example.twin.platform.social.FakeSocialBackend
+import com.example.twin.platform.social.FirebaseSocialBackend
 import com.example.twin.platform.social.UnavailableSocialBackend
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -170,5 +172,39 @@ class SocialIdentityAndValidationTest {
         val challengeRes = releaseFallbackContainer.socialBackend.createOrReuseChallenge(20)
         assertTrue(challengeRes.isFailure)
         assertEquals(SocialErrorReason.NETWORK_ERROR, (challengeRes.exceptionOrNull() as SocialException).reason)
+    }
+
+    @Test
+    fun `backendStatus tracks FAKE, UNAVAILABLE, and REAL states accurately and allowBackup is disabled`() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<TwinApplication>()
+        assertEquals(0, ctx.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
+
+        val store = InMemorySocialStore()
+        val fake = FakeSocialBackend(store = store, nowMs = { 1_797_000_000_000L })
+        assertEquals("FAKE", fake.backendStatus.value.backendLabel)
+        assertFalse(fake.backendStatus.value.isRealBackend)
+        assertNull(fake.backendStatus.value.uidPrefix)
+        assertNull(fake.backendStatus.value.lastError)
+
+        val created = fake.createProfile("Rahul", "orb_classic", 25, 4).getOrThrow()
+        assertEquals(created.uid.take(8), fake.backendStatus.value.uidPrefix)
+
+        fake.simulateNetworkError = true
+        fake.submitBest(40, 5)
+        assertEquals("Offline", fake.backendStatus.value.lastError)
+
+        fake.simulateNetworkError = false
+        fake.flushPendingBest().getOrThrow()
+        assertNull(fake.backendStatus.value.lastError)
+
+        val unavailable = UnavailableSocialBackend(store = InMemorySocialStore())
+        assertEquals("UNAVAILABLE", unavailable.backendStatus.value.backendLabel)
+        assertFalse(unavailable.backendStatus.value.isRealBackend)
+        assertEquals("Disabled", unavailable.backendStatus.value.appCheckStatus)
+        assertEquals("Online features unavailable", unavailable.backendStatus.value.lastError)
+
+        val real = FirebaseSocialBackend(context = ctx, store = InMemorySocialStore())
+        assertEquals("REAL", real.backendStatus.value.backendLabel)
+        assertTrue(real.backendStatus.value.isRealBackend)
     }
 }

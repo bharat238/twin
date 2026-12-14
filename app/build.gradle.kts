@@ -197,6 +197,8 @@ val checkReleaseIds by tasks.registering {
       idEntries.filter { (_, value) ->
         value.isBlank() ||
           value.contains("3940256099942544") ||
+          value.contains("0000000000000000") ||
+          value.contains("~0000000000") ||
           value.startsWith("REPLACE_") ||
           value == "000000000000"
       }.forEach { (k, v) ->

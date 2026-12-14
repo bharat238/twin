@@ -62,12 +62,17 @@
     <string name="leave_run_body">Your current run score will not be saved.</string>
     <string name="game_over_crossed">Crossed</string>
     <string name="game_over_new_best">New Best!</string>
+    <string name="game_over_mastered">MASTER - you cleared Twin</string>
+    <string name="game_over_time_taken">Time %1$s</string>
     <string name="game_over_coins_earned">+%1$d Coins</string>
     <string name="game_over_near_misses">Near %1$d</string>
     <string name="game_over_perfects">Perfect %1$d</string>
     <string name="game_over_max_sync">Max Sync %1$d</string>
     <string name="zone_label">Zone: %1$s</string>
     <string name="sync_level_label">Sync %1$d</string>
+    <string name="milestone_overdrive">OVERDRIVE</string>
+    <string name="milestone_hyper">HYPER</string>
+    <string name="milestone_master_run">MASTER RUN</string>
 
     <!-- How to play overlay -->
     <string name="how_to_title">How to Play</string>
@@ -318,4 +323,14 @@
     <string name="settings_notif_world">World Rank Updates</string>
     <string name="settings_notif_quiet_hours">Quiet hours: 22:00 – 08:00 local · Max 1 per day</string>
     <string name="settings_notif_open_system">Notifications blocked in Android Settings — Open Settings</string>
+
+    <!-- Debug Backend Status (V0, hidden in release) -->
+    <string name="settings_backend_status_title">Backend Status (Debug)</string>
+    <string name="settings_backend_label">Backend</string>
+    <string name="settings_backend_value_format">Backend: %1$s (real=%2$s)</string>
+    <string name="settings_backend_project_label">Firebase project</string>
+    <string name="settings_backend_uid_label">UID prefix</string>
+    <string name="settings_backend_appcheck_label">App Check</string>
+    <string name="settings_backend_error_label">Last error</string>
+    <string name="settings_backend_none">None</string>
 </resources>

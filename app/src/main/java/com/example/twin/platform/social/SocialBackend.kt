@@ -2,6 +2,7 @@ package com.example.twin.platform.social
 
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.FriendLookupResult
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 interface SocialBackend {
     val isRealBackend: Boolean
     val isAvailable: Boolean get() = true
+    val backendStatus: StateFlow<BackendStatusInfo>
     val profile: StateFlow<SocialProfile?>
     val localState: Flow<SocialLocalState>
     val pendingInvite: StateFlow<PendingInvite?>
@@ -48,7 +50,7 @@ interface SocialBackend {
     ): Result<SocialProfile>
 
     suspend fun updateProfile(nickname: String, avatarOrb: String): Result<SocialProfile>
-    suspend fun submitBest(score: Int, lifetimeRuns: Int? = null): Result<Unit>
+    suspend fun submitBest(score: Int, lifetimeRuns: Int? = null, durationMs: Long = 0L): Result<Unit>
     suspend fun flushPendingBest(): Result<Unit>
     suspend fun deleteProfile(): Result<Unit>
 

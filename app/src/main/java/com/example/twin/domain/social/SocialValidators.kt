@@ -62,6 +62,18 @@ object WeekClock {
             else -> "${minutes.coerceAtLeast(1L)}m"
         }
     }
+
+    fun formatDurationMs(ms: Long): String {
+        val clamped = ms.coerceAtLeast(0L)
+        val totalSec = clamped / 1000.0
+        if (totalSec < 60.0) {
+            return "%.1fs".format(java.util.Locale.US, totalSec)
+        }
+        val wholeSec = (clamped / 1000L).toInt()
+        val mins = wholeSec / 60
+        val secs = wholeSec % 60
+        return "%dm %02ds".format(java.util.Locale.US, mins, secs)
+    }
 }
 
 object CodeUtils {

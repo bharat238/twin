@@ -483,11 +483,20 @@ private fun SquadMemberListRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Text(
-            text = row.score.toString(),
-            style = MaterialTheme.typography.titleLarge,
-            color = colors.ink
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = row.score.toString(),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink
+            )
+            if (row.score >= com.example.twin.engine.Config.SCORE_CAP && row.bestDurationMs > 0L) {
+                Text(
+                    text = WeekClock.formatDurationMs(row.bestDurationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.orbB
+                )
+            }
+        }
         if (isOwnerViewing) {
             IconButton(
                 onClick = onRemove,

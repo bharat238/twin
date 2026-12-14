@@ -5,6 +5,7 @@ import com.example.BuildConfig
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
 import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.CodeUtils
@@ -66,6 +67,8 @@ class FirebaseSocialBackend(
 
     private val mutex = Mutex()
     private var appCheckInstalled = false
+    private var appCheckStatusLabel: String = "Not initialized"
+    private var lastBackendError: String? = null
     private var lastWriteAtMs = 0L
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
     private var memoryRequestsCache: FriendRequestsSnapshot? = null
@@ -96,12 +99,45 @@ class FirebaseSocialBackend(
     private val _lastPassedRival = MutableStateFlow<PassedRivalInfo?>(null)
     override val lastPassedRival: StateFlow<PassedRivalInfo?> = _lastPassedRival.asStateFlow()
 
+    private val _backendStatus = MutableStateFlow(buildBackendStatus())
+    override val backendStatus: StateFlow<BackendStatusInfo> = _backendStatus.asStateFlow()
+
+    private fun buildBackendStatus(
+        uidOverride: String? = null,
+        errorOverride: String? = lastBackendError
+    ): BackendStatusInfo {
+        val app = runCatching { FirebaseApp.getApps(context).firstOrNull() }.getOrNull()
+        val projectId = app?.options?.projectId?.takeIf { it.isNotBlank() }
+        val authUid = uidOverride
+            ?: (if (app != null) runCatching { auth().currentUser?.uid }.getOrNull() else null)
+            ?: _profile.value?.uid?.takeIf { it.isNotBlank() }
+        return BackendStatusInfo(
+            backendLabel = "REAL",
+            isRealBackend = true,
+            firebaseProjectId = projectId,
+            uidPrefix = authUid?.take(8),
+            appCheckStatus = appCheckStatusLabel,
+            lastError = errorOverride
+        )
+    }
+
+    private fun refreshBackendStatus(uidOverride: String? = null, clearError: Boolean = false) {
+        if (clearError) lastBackendError = null
+        _backendStatus.value = buildBackendStatus(uidOverride = uidOverride, errorOverride = lastBackendError)
+    }
+
+    private fun recordBackendError(err: Throwable) {
+        lastBackendError = err.message?.take(120)?.ifBlank { err.javaClass.simpleName }
+            ?: err.javaClass.simpleName
+        _backendStatus.value = buildBackendStatus(errorOverride = lastBackendError)
+    }
+
     private fun ensureFirebaseReady(): Boolean {
-        val apps = FirebaseApp.getApps(context)
+        val apps = runCatching { FirebaseApp.getApps(context) }.getOrDefault(emptyList())
         if (apps.isEmpty()) {
             runCatching { FirebaseApp.initializeApp(context) }
         }
-        val ready = FirebaseApp.getApps(context).isNotEmpty()
+        val ready = runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
         if (ready && !appCheckInstalled) {
             appCheckInstalled = true
             runCatching {
@@ -111,8 +147,15 @@ class FirebaseSocialBackend(
                     PlayIntegrityAppCheckProviderFactory.getInstance()
                 }
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(factory)
-            }.onFailure { crashReporter?.recordNonFatal(it) }
+            }.onSuccess {
+                appCheckStatusLabel = if (BuildConfig.DEBUG) "Debug provider" else "Play Integrity"
+            }.onFailure {
+                appCheckStatusLabel = "Error: ${it.message ?: it.javaClass.simpleName}".take(80)
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
         }
+        refreshBackendStatus()
         return ready
     }
 
@@ -130,7 +173,9 @@ class FirebaseSocialBackend(
             lastChallengeOutcomeState = _lastChallengeOutcome,
             lastPassedRivalState = _lastPassedRival,
             onChallengeWinMilestone = onChallengeWinMilestone,
-            crashReporter = crashReporter
+            crashReporter = crashReporter,
+            onError = { recordBackendError(it) },
+            onStatusRefresh = { refreshBackendStatus(clearError = true) }
         )
     }
 
@@ -156,6 +201,7 @@ class FirebaseSocialBackend(
             if (cur.pendingInviteRaw.isNotBlank()) {
                 _pendingInvite.value = CodeUtils.parseInviteFromInput(cur.pendingInviteRaw)
             }
+            refreshBackendStatus(uidOverride = cur.uid.takeIf { it.isNotBlank() })
         }
     }
 
@@ -191,14 +237,19 @@ class FirebaseSocialBackend(
         return runCatching {
             val current = auth().currentUser
             if (current != null) {
+                refreshBackendStatus(uidOverride = current.uid)
                 current.uid
             } else {
                 val authRes = auth().signInAnonymously().await()
                 val uid = authRes.user?.uid ?: error("Anonymous sign-in returned null user")
                 store.update { it.copy(uid = uid) }
+                refreshBackendStatus(uidOverride = uid, clearError = true)
                 uid
             }
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     override suspend fun createProfile(
@@ -236,7 +287,8 @@ class FirebaseSocialBackend(
                     "weekBest" to clampedBest,
                     "lifetimeRuns" to lifetimeRuns,
                     "createdAtMs" to now,
-                    "bestAtMs" to now
+                    "bestAtMs" to now,
+                    "bestDurationMs" to 0L
                 )
                 val txResult = runCatching {
                     firestore.runTransaction { tx ->
@@ -258,9 +310,11 @@ class FirebaseSocialBackend(
                 lastError = txResult.exceptionOrNull()
             }
 
-            val code = allocatedCode ?: return@withLock Result.failure(
-                lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate friend code")
-            )
+            val code = allocatedCode ?: run {
+                val err = lastError ?: SocialException(SocialErrorReason.NETWORK_ERROR, "Could not allocate friend code")
+                recordBackendError(err)
+                return@withLock Result.failure(err)
+            }
 
             val prof = SocialProfile(
                 uid = uid,
@@ -287,11 +341,14 @@ class FirebaseSocialBackend(
                     lifetimeRuns = lifetimeRuns,
                     createdAtMs = now,
                     bestAtMs = now,
-                    pendingBestScore = 0
+                    bestDurationMs = 0L,
+                    pendingBestScore = 0,
+                    pendingBestDurationMs = 0L
                 )
             }
             _profile.value = prof
             memoryFriendsCache = null
+            refreshBackendStatus(uidOverride = uid, clearError = true)
             Result.success(prof)
         }
     }
@@ -328,30 +385,43 @@ class FirebaseSocialBackend(
                 store.update { it.copy(nickname = cleanName, avatarOrb = avatarOrb) }
                 _profile.value = updated
                 memoryFriendsCache = null
+                refreshBackendStatus(uidOverride = uid, clearError = true)
                 updated
-            }.onFailure { crashReporter?.recordNonFatal(it) }
+            }.onFailure {
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
         }
     }
 
-    override suspend fun submitBest(score: Int, lifetimeRuns: Int?): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = store.current()
             if (!cur.hasProfile()) return@withLock Result.success(Unit)
             val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+            val cleanDur = durationMs.coerceAtLeast(0L)
             val now = System.currentTimeMillis()
             if (now - lastWriteAtMs < SocialConfig.WRITE_COOLDOWN_MS) {
-                store.update { it.copy(pendingBestScore = maxOf(it.pendingBestScore, clamped)) }
+                store.update { queuePendingBest(it, clamped, cleanDur) }
                 return@withLock Result.failure(SocialException(SocialErrorReason.RATE_LIMITED, "Rate limited"))
             }
             val uid = ensureSignedInInternal().getOrElse {
-                store.update { st -> st.copy(pendingBestScore = maxOf(st.pendingBestScore, clamped)) }
+                store.update { st -> queuePendingBest(st, clamped, cleanDur) }
                 return@withLock Result.failure(it)
             }
             val firestore = db()
             val week = WeekClock.weekId(now)
             val nextBest = maxOf(cur.best, clamped)
             val nextWeekBest = if (cur.weekId == week) maxOf(cur.weekBest, clamped) else clamped
-            val nextBestAt = if (clamped > cur.best || cur.bestAtMs == 0L) now else cur.bestAtMs
+            val improvedBest = clamped > cur.best
+            val tiedBestFaster = clamped == cur.best && clamped > 0 && cleanDur > 0L &&
+                (cur.bestDurationMs == 0L || cleanDur < cur.bestDurationMs)
+            val nextBestAt = if (improvedBest || cur.bestAtMs == 0L) now else cur.bestAtMs
+            val nextBestDurationMs = when {
+                improvedBest -> cleanDur
+                tiedBestFaster -> cleanDur
+                else -> cur.bestDurationMs
+            }
             val nextRuns = lifetimeRuns ?: (cur.lifetimeRuns + 1)
 
             return@withLock runCatching {
@@ -365,7 +435,8 @@ class FirebaseSocialBackend(
                     "weekId" to week,
                     "weekBest" to nextWeekBest,
                     "lifetimeRuns" to nextRuns,
-                    "bestAtMs" to nextBestAt
+                    "bestAtMs" to nextBestAt,
+                    "bestDurationMs" to nextBestDurationMs
                 )
                 batch.set(firestore.collection("users").document(uid), scoreFields, SetOptions.merge())
                 cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { squadId ->
@@ -382,22 +453,42 @@ class FirebaseSocialBackend(
                         weekBest = nextWeekBest,
                         lifetimeRuns = nextRuns,
                         bestAtMs = nextBestAt,
-                        pendingBestScore = 0
+                        bestDurationMs = nextBestDurationMs,
+                        pendingBestScore = 0,
+                        pendingBestDurationMs = 0L
                     )
                 }
                 _profile.value = store.current().toSocialProfile(isLocalOnly = false)
                 memoryFriendsCache = null
+                refreshBackendStatus(uidOverride = uid, clearError = true)
             }.onFailure {
-                store.update { st -> st.copy(pendingBestScore = maxOf(st.pendingBestScore, clamped)) }
+                store.update { st -> queuePendingBest(st, clamped, cleanDur) }
+                recordBackendError(it)
                 crashReporter?.recordNonFatal(it)
             }
         }
     }
 
+    private fun queuePendingBest(
+        cur: com.example.twin.data.prefs.SocialLocalState,
+        score: Int,
+        durationMs: Long
+    ): com.example.twin.data.prefs.SocialLocalState {
+        val nextScore = maxOf(cur.pendingBestScore, score)
+        val nextDur = when {
+            score > cur.pendingBestScore -> durationMs
+            score == cur.pendingBestScore && durationMs > 0L &&
+                (cur.pendingBestDurationMs == 0L || durationMs < cur.pendingBestDurationMs) -> durationMs
+            else -> cur.pendingBestDurationMs
+        }
+        return cur.copy(pendingBestScore = nextScore, pendingBestDurationMs = nextDur)
+    }
+
     override suspend fun flushPendingBest(): Result<Unit> {
-        val pending = store.current().pendingBestScore
+        val cur = store.current()
+        val pending = cur.pendingBestScore
         if (pending <= 0) return Result.success(Unit)
-        return submitBest(pending)
+        return submitBest(pending, durationMs = cur.pendingBestDurationMs)
     }
 
     override suspend fun deleteProfile(): Result<Unit> = withContext(Dispatchers.IO) {
@@ -454,7 +545,11 @@ class FirebaseSocialBackend(
                 _pendingRequestPreviewName.value = null
                 _outgoingPendingUids.value = emptySet()
                 store.clearIdentityAndCaches()
-            }.onFailure { crashReporter?.recordNonFatal(it) }
+                refreshBackendStatus(uidOverride = null, clearError = true)
+            }.onFailure {
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
         }
     }
 
@@ -500,11 +595,15 @@ class FirebaseSocialBackend(
                 name = userSnap.getString("name") ?: "Player",
                 avatarOrb = userSnap.getString("avatarOrb") ?: "orb_classic",
                 friendCode = userSnap.getString("friendCode") ?: code,
-                best = (userSnap.getLong("best") ?: 0L).toInt(),
-                weekBest = (userSnap.getLong("weekBest") ?: 0L).toInt(),
-                weekId = userSnap.getString("weekId") ?: WeekClock.weekId()
+                best = (userSnap.getLong("best") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+                weekBest = (userSnap.getLong("weekBest") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+                weekId = userSnap.getString("weekId") ?: WeekClock.weekId(),
+                bestDurationMs = (userSnap.getLong("bestDurationMs") ?: 0L).coerceAtLeast(0L)
             )
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     override suspend fun sendFriendRequest(
@@ -620,7 +719,10 @@ class FirebaseSocialBackend(
                 store.update { it.copy(hasCompletedSocialAction = true) }
                 memoryRequestsCache = null
             }.onFailure {
-                if (it !is SocialException) crashReporter?.recordNonFatal(it)
+                if (it !is SocialException) {
+                    recordBackendError(it)
+                    crashReporter?.recordNonFatal(it)
+                }
             }
         }
     }
@@ -719,7 +821,10 @@ class FirebaseSocialBackend(
                     )
                 }
                 snap
-            }.onFailure { crashReporter?.recordNonFatal(it) }
+            }.onFailure {
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
         }
     }
 
@@ -796,7 +901,10 @@ class FirebaseSocialBackend(
                 memoryRequestsCache = null
                 refreshPendingRequestIndicatorsLocked(uid)
             }.onFailure {
-                if (it !is SocialException) crashReporter?.recordNonFatal(it)
+                if (it !is SocialException) {
+                    recordBackendError(it)
+                    crashReporter?.recordNonFatal(it)
+                }
             }
         }
     }
@@ -893,6 +1001,7 @@ class FirebaseSocialBackend(
             }
             snap
         }.recoverCatching { err ->
+            recordBackendError(err)
             crashReporter?.recordNonFatal(err)
             if (cur.friendsCache.isNotEmpty()) {
                 FriendsLeaderboardSnapshot(cur.friendsCache, cur.friendsCacheUpdatedAtMs, fromCache = true, metric = metric)
@@ -918,7 +1027,10 @@ class FirebaseSocialBackend(
                 )
             }
             memoryFriendsCache = null
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     override suspend fun blockUser(targetUid: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -963,7 +1075,10 @@ class FirebaseSocialBackend(
                 )
             ).await()
             Unit
-        }.onFailure { crashReporter?.recordNonFatal(it) }
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 
     // --- P3 Squads & P4 Challenges delegates ---
@@ -1055,9 +1170,10 @@ internal fun DocumentSnapshot.toRawSocialPlayer(): RawSocialPlayer {
         name = getString("name") ?: "Player",
         avatarOrb = getString("avatarOrb") ?: "orb_classic",
         friendCode = getString("friendCode") ?: "",
-        best = (getLong("best") ?: 0L).toInt(),
+        best = (getLong("best") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
         weekId = getString("weekId") ?: WeekClock.weekId(),
-        weekBest = (getLong("weekBest") ?: 0L).toInt(),
-        bestAtMs = getLong("bestAtMs") ?: 0L
+        weekBest = (getLong("weekBest") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+        bestAtMs = getLong("bestAtMs") ?: 0L,
+        bestDurationMs = (getLong("bestDurationMs") ?: 0L).coerceAtLeast(0L)
     )
 }

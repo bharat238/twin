@@ -19,7 +19,8 @@ data class RawSocialPlayer(
     val best: Int,
     val weekId: String,
     val weekBest: Int,
-    val bestAtMs: Long
+    val bestAtMs: Long,
+    val bestDurationMs: Long = 0L
 )
 
 object SocialLeaderboardSorter {
@@ -44,6 +45,7 @@ object SocialLeaderboardSorter {
     ): List<FriendEntry> {
         val sorted = players.sortedWith(
             compareByDescending<RawSocialPlayer> { effectiveScore(it, metric, currentWeekId) }
+                .thenBy { it.bestDurationMs.takeIf { dur -> dur > 0L } ?: Long.MAX_VALUE }
                 .thenBy { it.bestAtMs.takeIf { ts -> ts > 0L } ?: Long.MAX_VALUE }
                 .thenBy { it.name.lowercase() }
         )
@@ -61,7 +63,8 @@ object SocialLeaderboardSorter {
                 isMe = p.uid == meUid,
                 deltaToMe = score - myScore,
                 bestAtMs = p.bestAtMs,
-                updatedAtMs = nowMs
+                updatedAtMs = nowMs,
+                bestDurationMs = p.bestDurationMs
             )
         }
     }
@@ -83,6 +86,7 @@ object SocialLeaderboardSorter {
     ): SquadDetail {
         val sorted = rawMembers.sortedWith(
             compareByDescending<RawSocialPlayer> { effectiveScore(it, metric, currentWeekId) }
+                .thenBy { it.bestDurationMs.takeIf { dur -> dur > 0L } ?: Long.MAX_VALUE }
                 .thenBy { it.bestAtMs.takeIf { ts -> ts > 0L } ?: Long.MAX_VALUE }
                 .thenBy { it.name.lowercase() }
         )
@@ -96,7 +100,8 @@ object SocialLeaderboardSorter {
                 weekId = p.weekId,
                 bestAtMs = p.bestAtMs,
                 rank = idx + 1,
-                isMe = p.uid == meUid
+                isMe = p.uid == meUid,
+                bestDurationMs = p.bestDurationMs
             )
         }
 

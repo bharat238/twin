@@ -1,6 +1,7 @@
 package com.example.twin.data.prefs
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -16,6 +17,7 @@ import com.example.twin.domain.model.HudScale
 import com.example.twin.domain.model.HudStyle
 import com.example.twin.domain.model.ThemeChoice
 import com.example.twin.domain.repo.SettingsRepository
+import com.example.twin.engine.Config
 import com.example.twin.engine.InputMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -97,11 +99,11 @@ class SettingsStore(private val context: Context) : SettingsRepository {
         lastInterstitialMs = prefs[Keys.LAST_AD_MS] ?: 0L,
         lastInterstitialRunTotal = prefs[Keys.LAST_AD_RUN_TOTAL] ?: 0,
         totalInterstitialsShown = prefs[Keys.TOTAL_ADS_SHOWN] ?: 0,
-        pendingLeaderboardScore = prefs[Keys.PENDING_LB_SCORE] ?: 0,
+        pendingLeaderboardScore = clampScore(prefs[Keys.PENDING_LB_SCORE] ?: 0, "pendingLeaderboardScore"),
         pendingLeaderboardDurationMs = prefs[Keys.PENDING_LB_DURATION_MS] ?: 0L,
-        lastSubmittedBestScore = prefs[Keys.LAST_SUBMITTED_BEST] ?: 0,
+        lastSubmittedBestScore = clampScore(prefs[Keys.LAST_SUBMITTED_BEST] ?: 0, "lastSubmittedBestScore"),
         cachedWorldRank = prefs[Keys.CACHED_WORLD_RANK] ?: 0L,
-        cachedWorldRankScore = prefs[Keys.CACHED_WORLD_RANK_SCORE] ?: 0L,
+        cachedWorldRankScore = clampScoreLong(prefs[Keys.CACHED_WORLD_RANK_SCORE] ?: 0L, "cachedWorldRankScore"),
         cachedWorldRankTotal = prefs[Keys.CACHED_WORLD_RANK_TOTAL] ?: 0L,
         cachedWorldRankUpdatedAtMs = prefs[Keys.CACHED_WORLD_RANK_UPDATED_MS] ?: 0L,
         lastPlayDayEpoch = prefs[Keys.LAST_PLAY_DAY_EPOCH] ?: -1L,
@@ -143,11 +145,11 @@ class SettingsStore(private val context: Context) : SettingsRepository {
             prefs[Keys.LAST_AD_MS] = next.lastInterstitialMs
             prefs[Keys.LAST_AD_RUN_TOTAL] = next.lastInterstitialRunTotal
             prefs[Keys.TOTAL_ADS_SHOWN] = next.totalInterstitialsShown
-            prefs[Keys.PENDING_LB_SCORE] = next.pendingLeaderboardScore
-            prefs[Keys.PENDING_LB_DURATION_MS] = next.pendingLeaderboardDurationMs
-            prefs[Keys.LAST_SUBMITTED_BEST] = next.lastSubmittedBestScore
+            prefs[Keys.PENDING_LB_SCORE] = next.pendingLeaderboardScore.coerceIn(0, Config.SCORE_CAP)
+            prefs[Keys.PENDING_LB_DURATION_MS] = next.pendingLeaderboardDurationMs.coerceAtLeast(0L)
+            prefs[Keys.LAST_SUBMITTED_BEST] = next.lastSubmittedBestScore.coerceIn(0, Config.SCORE_CAP)
             prefs[Keys.CACHED_WORLD_RANK] = next.cachedWorldRank
-            prefs[Keys.CACHED_WORLD_RANK_SCORE] = next.cachedWorldRankScore
+            prefs[Keys.CACHED_WORLD_RANK_SCORE] = next.cachedWorldRankScore.coerceIn(0L, Config.SCORE_CAP.toLong())
             prefs[Keys.CACHED_WORLD_RANK_TOTAL] = next.cachedWorldRankTotal
             prefs[Keys.CACHED_WORLD_RANK_UPDATED_MS] = next.cachedWorldRankUpdatedAtMs
             prefs[Keys.LAST_PLAY_DAY_EPOCH] = next.lastPlayDayEpoch
@@ -182,4 +184,20 @@ class SettingsStore(private val context: Context) : SettingsRepository {
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T =
         if (raw == null) fallback else runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
+
+    private fun clampScore(raw: Int, key: String): Int {
+        if (raw > Config.SCORE_CAP) {
+            runCatching { Log.w("SettingsStore", "Clamped stored score exceeding SCORE_CAP for $key") }
+            return Config.SCORE_CAP
+        }
+        return raw.coerceAtLeast(0)
+    }
+
+    private fun clampScoreLong(raw: Long, key: String): Long {
+        if (raw > Config.SCORE_CAP.toLong()) {
+            runCatching { Log.w("SettingsStore", "Clamped stored score exceeding SCORE_CAP for $key") }
+            return Config.SCORE_CAP.toLong()
+        }
+        return raw.coerceAtLeast(0L)
+    }
 }

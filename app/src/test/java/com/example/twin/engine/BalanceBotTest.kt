@@ -84,7 +84,7 @@ class BalanceBotTest {
     }
 
     @Test
-    fun `human bot median death score 60 to 160 and at least 90 percent die before 240s`() {
+    fun `good human bot median death score stays in 90 to 120 and at least 90 percent die before 240s`() {
         val scores = mutableListOf<Int>()
         var diedCount = 0
         for (k in 1..100) {
@@ -98,6 +98,26 @@ class BalanceBotTest {
         val p90 = sorted[89]
         println("HUMAN: died=$diedCount/100, p10=$p10, median=$median, p90=$p90")
         assertTrue("Expected >= 90/100 HUMAN deaths before 240s, got $diedCount", diedCount >= 90)
-        assertTrue("Expected HUMAN median score in 60..160, got $median", median in 60..160)
+        assertTrue("Expected HUMAN median score in 90..120, got $median", median in 90..120)
+    }
+
+    @Test
+    fun `perfect slew-limited bot dies or hits mastery cap over 100 seeds in 1500s and never exceeds 1000`() {
+        val scores = mutableListOf<Int>()
+        var endedCount = 0
+        for (k in 1..100) {
+            val res = runBot(seed = 7919 * k, maxSec = 1500.0, slewMultiplier = 1.0, reactionDelayFrames = 0)
+            if (res.died) endedCount++
+            assertTrue("Score ${res.score} exceeded cap ${Config.SCORE_CAP}", res.score <= Config.SCORE_CAP)
+            scores.add(res.score)
+        }
+        val sorted = scores.sorted()
+        val p10 = sorted[9]
+        val median = (sorted[49] + sorted[50]) / 2
+        val p90 = sorted[89]
+        val max = sorted.last()
+        println("PERFECT_OVERDRIVE: ended=$endedCount/100, p10=$p10, median=$median, p90=$p90, max=$max")
+        assertTrue("Expected all 100 runs to terminate via death or Mastery cap, got $endedCount/100", endedCount == 100)
+        assertTrue("Expected max <= ${Config.SCORE_CAP}, got $max", max <= Config.SCORE_CAP)
     }
 }

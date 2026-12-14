@@ -17,6 +17,7 @@ import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.social.SocialProfile
 import com.example.twin.domain.social.SquadSummary
 import com.example.twin.domain.social.WeekClock
+import com.example.twin.engine.Config
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,7 +44,9 @@ data class SocialLocalState(
     val lifetimeRuns: Int = 0,
     val createdAtMs: Long = 0L,
     val bestAtMs: Long = 0L,
+    val bestDurationMs: Long = 0L,
     val pendingBestScore: Int = 0,
+    val pendingBestDurationMs: Long = 0L,
     val seenLocalProfileNotice: Boolean = false,
     val pendingInviteRaw: String = "",
     val installReferrerChecked: Boolean = false,
@@ -87,6 +90,7 @@ data class SocialLocalState(
             lifetimeRuns = lifetimeRuns,
             createdAtMs = createdAtMs,
             bestAtMs = bestAtMs,
+            bestDurationMs = bestDurationMs,
             isLocalOnly = isLocalOnly
         )
 }
@@ -134,7 +138,9 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         val LIFETIME_RUNS = intPreferencesKey("lifetime_runs")
         val CREATED_AT_MS = longPreferencesKey("created_at_ms")
         val BEST_AT_MS = longPreferencesKey("best_at_ms")
+        val BEST_DURATION_MS = longPreferencesKey("best_duration_ms")
         val PENDING_BEST = intPreferencesKey("pending_best")
+        val PENDING_BEST_DURATION_MS = longPreferencesKey("pending_best_duration_ms")
         val SEEN_LOCAL_NOTICE = booleanPreferencesKey("seen_local_notice")
         val PENDING_INVITE = stringPreferencesKey("pending_invite")
         val REFERRER_CHECKED = booleanPreferencesKey("referrer_checked")
@@ -208,13 +214,15 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
             friendCode = prefs[Keys.FRIEND_CODE].orEmpty(),
             nickname = prefs[Keys.NICKNAME].orEmpty(),
             avatarOrb = prefs[Keys.AVATAR_ORB] ?: "orb_classic",
-            best = prefs[Keys.BEST] ?: 0,
+            best = clampSocialScore(prefs[Keys.BEST] ?: 0, "best"),
             weekId = prefs[Keys.WEEK_ID].orEmpty(),
-            weekBest = prefs[Keys.WEEK_BEST] ?: 0,
-            lifetimeRuns = prefs[Keys.LIFETIME_RUNS] ?: 0,
+            weekBest = clampSocialScore(prefs[Keys.WEEK_BEST] ?: 0, "weekBest"),
+            lifetimeRuns = (prefs[Keys.LIFETIME_RUNS] ?: 0).coerceAtLeast(0),
             createdAtMs = prefs[Keys.CREATED_AT_MS] ?: 0L,
             bestAtMs = prefs[Keys.BEST_AT_MS] ?: 0L,
-            pendingBestScore = prefs[Keys.PENDING_BEST] ?: 0,
+            bestDurationMs = (prefs[Keys.BEST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
+            pendingBestScore = clampSocialScore(prefs[Keys.PENDING_BEST] ?: 0, "pendingBestScore"),
+            pendingBestDurationMs = (prefs[Keys.PENDING_BEST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
             seenLocalProfileNotice = prefs[Keys.SEEN_LOCAL_NOTICE] ?: false,
             pendingInviteRaw = prefs[Keys.PENDING_INVITE].orEmpty(),
             installReferrerChecked = prefs[Keys.REFERRER_CHECKED] ?: false,
@@ -250,13 +258,15 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         prefs[Keys.FRIEND_CODE] = next.friendCode
         prefs[Keys.NICKNAME] = next.nickname
         prefs[Keys.AVATAR_ORB] = next.avatarOrb
-        prefs[Keys.BEST] = next.best
+        prefs[Keys.BEST] = next.best.coerceIn(0, Config.SCORE_CAP)
         prefs[Keys.WEEK_ID] = next.weekId
-        prefs[Keys.WEEK_BEST] = next.weekBest
-        prefs[Keys.LIFETIME_RUNS] = next.lifetimeRuns
+        prefs[Keys.WEEK_BEST] = next.weekBest.coerceIn(0, Config.SCORE_CAP)
+        prefs[Keys.LIFETIME_RUNS] = next.lifetimeRuns.coerceAtLeast(0)
         prefs[Keys.CREATED_AT_MS] = next.createdAtMs
         prefs[Keys.BEST_AT_MS] = next.bestAtMs
-        prefs[Keys.PENDING_BEST] = next.pendingBestScore
+        prefs[Keys.BEST_DURATION_MS] = next.bestDurationMs.coerceAtLeast(0L)
+        prefs[Keys.PENDING_BEST] = next.pendingBestScore.coerceIn(0, Config.SCORE_CAP)
+        prefs[Keys.PENDING_BEST_DURATION_MS] = next.pendingBestDurationMs.coerceAtLeast(0L)
         prefs[Keys.SEEN_LOCAL_NOTICE] = next.seenLocalProfileNotice
         prefs[Keys.PENDING_INVITE] = next.pendingInviteRaw
         prefs[Keys.REFERRER_CHECKED] = next.installReferrerChecked
@@ -308,6 +318,7 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                 put("delta", e.deltaToMe)
                 put("bestAt", e.bestAtMs)
                 put("updAt", e.updatedAtMs)
+                if (e.bestDurationMs > 0L) put("bestDur", e.bestDurationMs)
             })
         }
         return arr.toString()
@@ -326,11 +337,12 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                             name = o.getString("name"),
                             avatarOrb = o.optString("orb", "orb_classic"),
                             friendCode = o.optString("code", ""),
-                            score = o.optInt("score", 0),
+                            score = clampSocialScore(o.optInt("score", 0), "friendsCache.score"),
                             isMe = o.optBoolean("isMe", false),
                             deltaToMe = o.optInt("delta", 0),
                             bestAtMs = o.optLong("bestAt", 0L),
-                            updatedAtMs = o.optLong("updAt", 0L)
+                            updatedAtMs = o.optLong("updAt", 0L),
+                            bestDurationMs = o.optLong("bestDur", 0L).coerceAtLeast(0L)
                         )
                     )
                 }
@@ -375,12 +387,12 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                             ownerUid = o.optString("owner", ""),
                             memberCount = o.optInt("cnt", 0),
                             myRank = if (o.has("rank")) o.getInt("rank") else null,
-                            myScore = o.optInt("myScore", 0),
+                            myScore = clampSocialScore(o.optInt("myScore", 0), "squadsCache.myScore"),
                             topPlayerName = o.optString("topName").takeIf { it.isNotEmpty() },
-                            topPlayerScore = if (o.has("topScore")) o.getInt("topScore") else null,
+                            topPlayerScore = if (o.has("topScore")) clampSocialScore(o.getInt("topScore"), "squadsCache.topScore") else null,
                             weekId = o.optString("weekId", WeekClock.weekId()),
                             lastWeekWinnerName = o.optString("lwName").takeIf { it.isNotEmpty() },
-                            lastWeekWinnerScore = if (o.has("lwScore")) o.getInt("lwScore") else null,
+                            lastWeekWinnerScore = if (o.has("lwScore")) clampSocialScore(o.getInt("lwScore"), "squadsCache.lwScore") else null,
                             cachedAtMs = o.optLong("cachedAt", 0L)
                         )
                     )
@@ -431,7 +443,7 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                             val listArr = attemptsObj.optJSONArray(k) ?: continue
                             attemptsMap[k] = buildList {
                                 for (j in 0 until listArr.length()) {
-                                    add(listArr.getInt(j))
+                                    add(clampSocialScore(listArr.getInt(j), "challenge.attempt"))
                                 }
                             }
                         }
@@ -443,7 +455,7 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                             fromUid = o.getString("fromUid"),
                             fromName = o.optString("fromName", "Player"),
                             fromOrb = o.optString("fromOrb", "orb_classic"),
-                            targetScore = o.optInt("target", 10),
+                            targetScore = clampSocialScore(o.optInt("target", 10), "challenge.target"),
                             toUid = o.optString("toUid").takeIf { it.isNotEmpty() },
                             toName = o.optString("toName").takeIf { it.isNotEmpty() },
                             toOrb = o.optString("toOrb").takeIf { it.isNotEmpty() },
@@ -458,6 +470,13 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun clampSocialScore(raw: Int, source: String): Int {
+        if (raw > Config.SCORE_CAP) {
+            runCatching { android.util.Log.w("TwinSocialStore", "Clamping stored $source=$raw to ${Config.SCORE_CAP}") }
+        }
+        return raw.coerceIn(0, Config.SCORE_CAP)
     }
 
     private fun encodeIntMap(map: Map<String, Int>): String {

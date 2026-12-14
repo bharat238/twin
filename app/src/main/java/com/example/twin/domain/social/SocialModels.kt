@@ -41,6 +41,7 @@ data class SocialProfile(
     val lifetimeRuns: Int = 0,
     val createdAtMs: Long = 0L,
     val bestAtMs: Long = 0L,
+    val bestDurationMs: Long = 0L,
     val isLocalOnly: Boolean = false
 )
 
@@ -91,7 +92,8 @@ data class FriendLookupResult(
     val friendCode: String,
     val best: Int,
     val weekBest: Int,
-    val weekId: String
+    val weekId: String,
+    val bestDurationMs: Long = 0L
 )
 
 data class FriendEntry(
@@ -103,7 +105,8 @@ data class FriendEntry(
     val isMe: Boolean,
     val deltaToMe: Int,
     val bestAtMs: Long,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val bestDurationMs: Long = 0L
 )
 
 data class FriendsLeaderboardSnapshot(
@@ -143,7 +146,8 @@ data class SquadMemberRow(
     val weekId: String,
     val bestAtMs: Long,
     val rank: Int,
-    val isMe: Boolean
+    val isMe: Boolean,
+    val bestDurationMs: Long = 0L
 )
 
 data class SquadDetail(
@@ -239,4 +243,13 @@ data class PassedRivalInfo(
     val passedName: String,
     val placesGained: Int,
     val squadName: String
+)
+
+data class BackendStatusInfo(
+    val backendLabel: String,
+    val isRealBackend: Boolean,
+    val firebaseProjectId: String? = null,
+    val uidPrefix: String? = null,
+    val appCheckStatus: String = "Not initialized",
+    val lastError: String? = null
 )
