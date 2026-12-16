@@ -94,7 +94,15 @@ android {
     buildConfig = true
     resValues = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        test.maxHeapSize = "1536m"
+        test.forkEvery = 10
+      }
+    }
+  }
   androidResources {
     localeFilters += listOf("en")
   }

@@ -322,7 +322,18 @@ fun ProfileScreen(
             TwinTopBar(title = stringResource(R.string.profile_title), onBack = onBack)
 
             val prof = socialProfile
-            if (prof == null) {
+            if (!container.socialBackend.isAvailable) {
+                TwinCard(
+                    containerColor = colors.laneB,
+                    modifier = Modifier.testTag("profile_unavailable_card")
+                ) {
+                    Text(
+                        text = stringResource(R.string.social_unavailable),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink
+                    )
+                }
+            } else if (prof == null) {
                 TwinCard {
                     CreateProfileForm(
                         container = container,

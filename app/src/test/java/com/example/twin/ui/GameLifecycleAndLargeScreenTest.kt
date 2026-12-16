@@ -149,6 +149,7 @@ class GameLifecycleAndLargeScreenTest {
         composeRule.onNodeWithTag("settings_backend_status_card", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("settings_backend_backend_value", useUnmergedTree = true)
             .assertTextContains("Backend: FAKE", substring = true)
+        composeRule.onNodeWithTag("settings_backend_last_read_value", useUnmergedTree = true).assertExists()
 
         // Switch to GameScreen on wide 840x600dp window and verify canvas + HUD + active play
         activeScreen = "game"

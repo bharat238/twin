@@ -6,6 +6,7 @@ import com.example.TwinApplication
 import com.example.twin.data.prefs.InMemorySocialStore
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
 import com.example.twin.domain.social.PendingInvite
@@ -185,6 +186,7 @@ class SocialIdentityAndValidationTest {
         assertFalse(fake.backendStatus.value.isRealBackend)
         assertNull(fake.backendStatus.value.uidPrefix)
         assertNull(fake.backendStatus.value.lastError)
+        assertNull(fake.backendStatus.value.lastSuccessfulReadAtMs)
 
         val created = fake.createProfile("Rahul", "orb_classic", 25, 4).getOrThrow()
         assertEquals(created.uid.take(8), fake.backendStatus.value.uidPrefix)
@@ -196,15 +198,19 @@ class SocialIdentityAndValidationTest {
         fake.simulateNetworkError = false
         fake.flushPendingBest().getOrThrow()
         assertNull(fake.backendStatus.value.lastError)
+        fake.loadFriendsLeaderboard(LeaderboardMetric.ALL_TIME, forceRefresh = true).getOrThrow()
+        assertEquals(1_797_000_000_000L, fake.backendStatus.value.lastSuccessfulReadAtMs)
 
         val unavailable = UnavailableSocialBackend(store = InMemorySocialStore())
         assertEquals("UNAVAILABLE", unavailable.backendStatus.value.backendLabel)
         assertFalse(unavailable.backendStatus.value.isRealBackend)
         assertEquals("Disabled", unavailable.backendStatus.value.appCheckStatus)
         assertEquals("Online features unavailable", unavailable.backendStatus.value.lastError)
+        assertNull(unavailable.backendStatus.value.lastSuccessfulReadAtMs)
 
         val real = FirebaseSocialBackend(context = ctx, store = InMemorySocialStore())
         assertEquals("REAL", real.backendStatus.value.backendLabel)
         assertTrue(real.backendStatus.value.isRealBackend)
+        assertNull(real.backendStatus.value.lastSuccessfulReadAtMs)
     }
 }

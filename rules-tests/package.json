@@ -4,7 +4,9 @@
   "private": true,
   "description": "Emulator unit tests for Twin Firestore security rules (P1 + P2)",
   "scripts": {
-    "test": "firebase emulators:exec --only firestore \"node --test rules.test.js\""
+    "test": "firebase emulators:exec --only firestore \"node --test rules.test.js\"",
+    "e2e": "firebase emulators:exec --only firestore \"node ../scripts/e2e_two_users.js\"",
+    "test:all": "firebase emulators:exec --only firestore \"node --test rules.test.js && node ../scripts/e2e_two_users.js\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^3.0.3",

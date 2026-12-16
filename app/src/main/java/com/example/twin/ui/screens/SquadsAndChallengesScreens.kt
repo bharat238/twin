@@ -171,7 +171,20 @@ fun SquadDetailScreen(
                 )
             }
 
-            if (loading && detail == null) {
+            if (!container.socialBackend.isAvailable) {
+                item {
+                    TwinCard(
+                        containerColor = colors.laneB,
+                        modifier = Modifier.testTag("squad_detail_unavailable_card")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.social_unavailable),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink
+                        )
+                    }
+                }
+            } else if (loading && detail == null) {
                 item {
                     TwinCard {
                         Box(
@@ -626,7 +639,27 @@ fun ChallengeScreen(
         ) {
             TwinTopBar(title = stringResource(R.string.challenge_screen_title), onBack = onBack)
 
-            if (loading) {
+            if (!container.socialBackend.isAvailable) {
+                TwinCard(
+                    containerColor = colors.laneB,
+                    modifier = Modifier.testTag("challenge_unavailable_card")
+                ) {
+                    Text(
+                        text = stringResource(R.string.social_unavailable),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TwinButton(
+                        text = stringResource(R.string.menu_play),
+                        onClick = {
+                            container.socialBackend.clearActiveChallenge()
+                            onStartGame()
+                        },
+                        testTag = "challenge_play_regular_button"
+                    )
+                }
+            } else if (loading) {
                 TwinCard {
                     Box(
                         modifier = Modifier

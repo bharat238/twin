@@ -12,6 +12,19 @@ Twin combines a trusted worldwide Play Games leaderboard (**World** tab) with li
 
 ---
 
+## The Bridge (How Players Connect)
+
+Two phones **never** talk directly to each other. Both talk to **one** Cloud Firestore database inside the same Firebase project:
+
+- Each player has a Firebase Auth `uid`. Document `users/{uid}` stores `name`, `nameLower` (planned M1), `orb` (`avatarOrb`), `country` (planned M1), `best`, `weekBest`, `bestDurationMs`, `bestAtMs`, and `friendCode`.
+- When Player A finishes a run, the app writes `users/A.best` (and `weekBest`). When Player B opens **Friends**, the app reads `users/A` and `users/B` in bounded chunks (`<= 10`) and sorts them. That write/read path **is** the bridge.
+- A friend request is `friendRequests/{A_B}`. B accepts by updating `status = "ACCEPTED"` and writing `users/B/friends/A`; A writes `users/A/friends/B` on next load (each user writes only their own `friends/` edge).
+- A challenge is `challenges/{id}` with `fromUid`, `toUid`, `targetScore`, and an `attempts` subcollection.
+- The world board (planned M4) is a query over `users` ordered by `best`.
+- Without `app/google-services.json`, debug builds fall back to a phone-local `FakeSocialBackend` (non-debug builds use `UnavailableSocialBackend`) so nothing crosses phones.
+
+---
+
 ## Consent-Based Friend Request Flow (`P2` — No Cross-User Writes)
 
 Nobody ever writes into another user's `users/{uid}/friends/` or `blocked/` subcollection:

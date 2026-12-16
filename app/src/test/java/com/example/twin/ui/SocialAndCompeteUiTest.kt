@@ -21,6 +21,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
+import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
 import com.example.twin.domain.model.RunSummary
@@ -565,8 +566,13 @@ class SocialAndCompeteUiTest {
 
         // Incoming challenge section shows PLAY button; tapping starts challenge run
         awaitTag("challenge_incoming_play_$incomingId")
+        composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performScrollTo()
         composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performClick()
-        pump(10)
+        val playWaitStart = System.currentTimeMillis()
+        while (!startedIncomingRun && System.currentTimeMillis() - playWaitStart < 5_000L) {
+            pump(2)
+            Thread.sleep(15)
+        }
         assertTrue(startedIncomingRun)
         assertEquals(incomingId, fake.activeChallenge.value?.challengeId)
     }
@@ -620,6 +626,62 @@ class SocialAndCompeteUiTest {
         composeRule.onNodeWithTag("menu_challenge_choose_friend").performClick()
         pump(4)
         assertTrue(openedFriends)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `non-debug container without Firebase renders Online features unavailable on Friends and Profile`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val unavailableContainer = AppContainer(
+            context = app,
+            useRealAds = false,
+            useRealBilling = false,
+            useRealPlayGames = false,
+            useRealSocial = false,
+            isReleaseBuild = true
+        )
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                CompeteScreen(
+                    container = unavailableContainer,
+                    initialTab = 1,
+                    onOpenProfile = {},
+                    onOpenSquadDetail = {},
+                    onOpenChallenge = {},
+                    onBack = {}
+                )
+            }
+        }
+        awaitTag("friends_unavailable_card")
+        composeRule.onNodeWithText("Online features unavailable").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `non-debug container without Firebase renders Online features unavailable on ProfileScreen`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val unavailableContainer = AppContainer(
+            context = app,
+            useRealAds = false,
+            useRealBilling = false,
+            useRealPlayGames = false,
+            useRealSocial = false,
+            isReleaseBuild = true
+        )
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                ProfileScreen(
+                    container = unavailableContainer,
+                    onBack = {}
+                )
+            }
+        }
+        awaitTag("profile_unavailable_card")
+        composeRule.onNodeWithText("Online features unavailable").assertIsDisplayed()
     }
 }
 

@@ -264,5 +264,6 @@ data class BackendStatusInfo(
     val firebaseProjectId: String? = null,
     val uidPrefix: String? = null,
     val appCheckStatus: String = "Not initialized",
-    val lastError: String? = null
+    val lastError: String? = null,
+    val lastSuccessfulReadAtMs: Long? = null
 )

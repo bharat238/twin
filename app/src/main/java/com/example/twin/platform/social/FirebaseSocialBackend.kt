@@ -69,7 +69,10 @@ class FirebaseSocialBackend(
     private val mutex = Mutex()
     private var appCheckInstalled = false
     private var appCheckStatusLabel: String = "Not initialized"
+    @Volatile
     private var lastBackendError: String? = null
+    @Volatile
+    private var lastSuccessfulReadAtMs: Long? = null
     private var lastWriteAtMs = 0L
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
     private var memoryRequestsCache: FriendRequestsSnapshot? = null
@@ -121,13 +124,20 @@ class FirebaseSocialBackend(
             firebaseProjectId = projectId,
             uidPrefix = authUid?.take(8),
             appCheckStatus = appCheckStatusLabel,
-            lastError = errorOverride
+            lastError = errorOverride,
+            lastSuccessfulReadAtMs = lastSuccessfulReadAtMs
         )
     }
 
     private fun refreshBackendStatus(uidOverride: String? = null, clearError: Boolean = false) {
         if (clearError) lastBackendError = null
         _backendStatus.value = buildBackendStatus(uidOverride = uidOverride, errorOverride = lastBackendError)
+    }
+
+    private fun recordBackendReadSuccess(uidOverride: String? = null, atMs: Long = System.currentTimeMillis()) {
+        lastSuccessfulReadAtMs = atMs
+        lastBackendError = null
+        _backendStatus.value = buildBackendStatus(uidOverride = uidOverride, errorOverride = null)
     }
 
     private fun recordBackendError(err: Throwable) {
@@ -180,7 +190,8 @@ class FirebaseSocialBackend(
             onChallengeWinMilestone = onChallengeWinMilestone,
             crashReporter = crashReporter,
             onError = { recordBackendError(it) },
-            onStatusRefresh = { refreshBackendStatus(clearError = true) }
+            onStatusRefresh = { refreshBackendStatus(clearError = true) },
+            onReadSuccess = { recordBackendReadSuccess() }
         )
     }
 
@@ -603,6 +614,7 @@ class FirebaseSocialBackend(
             if (!userSnap.exists()) {
                 throw SocialException(SocialErrorReason.NOT_FOUND, "Player not found")
             }
+            recordBackendReadSuccess()
             FriendLookupResult(
                 uid = targetUid,
                 name = userSnap.getString("name") ?: "Player",
@@ -833,6 +845,7 @@ class FirebaseSocialBackend(
                         pendingRequestCount = incomingPending.size
                     )
                 }
+                recordBackendReadSuccess(uidOverride = uid, atMs = now)
                 snap
             }.onFailure {
                 recordBackendError(it)
@@ -1012,6 +1025,7 @@ class FirebaseSocialBackend(
                     friendsCacheUpdatedAtMs = now
                 )
             }
+            recordBackendReadSuccess(uidOverride = uid, atMs = now)
             snap
         }.recoverCatching { err ->
             recordBackendError(err)

@@ -103,6 +103,7 @@ class FakeSocialBackend(
     override val backendStatus: StateFlow<BackendStatusInfo> = _backendStatus.asStateFlow()
 
     private var lastBackendError: String? = null
+    private var lastSuccessfulReadAtMs: Long? = null
 
     private val mutex get() = world.mutex
 
@@ -222,8 +223,14 @@ class FakeSocialBackend(
             firebaseProjectId = null,
             uidPrefix = uid?.takeIf { it.isNotBlank() }?.take(8),
             appCheckStatus = "Not active (Fake)",
-            lastError = lastBackendError
+            lastError = lastBackendError,
+            lastSuccessfulReadAtMs = lastSuccessfulReadAtMs
         )
+    }
+
+    private fun recordSuccessfulRead(uid: String? = _profile.value?.uid, atMs: Long = nowMs()) {
+        lastSuccessfulReadAtMs = atMs
+        updateBackendStatus(uid = uid, clearError = true)
     }
 
     override suspend fun restoreLocalSession() {
@@ -632,6 +639,7 @@ class FakeSocialBackend(
         }
         val player = usersByUid[targetUid]
             ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Player not found"))
+        recordSuccessfulRead(cur.uid)
         Result.success(
             FriendLookupResult(
                 uid = player.uid,
@@ -807,6 +815,7 @@ class FakeSocialBackend(
             )
         }
 
+        recordSuccessfulRead(uid, nowMs())
         Result.success(
             FriendRequestsSnapshot(
                 incoming = incomingPending,
@@ -961,6 +970,7 @@ class FakeSocialBackend(
                 friendsCacheUpdatedAtMs = now
             )
         }
+        recordSuccessfulRead(cur.uid, now)
         Result.success(snap)
     }
 
@@ -1131,6 +1141,7 @@ class FakeSocialBackend(
         val week = WeekClock.weekId(now)
         val list = cur.squadIds.mapNotNull { sqId -> squads[sqId]?.let { buildSquadSummary(it, cur.uid, week, now) } }
         store.update { it.copy(squadsCache = list, squadsCacheUpdatedAtMs = now) }
+        recordSuccessfulRead(cur.uid, now)
         Result.success(list)
     }
 
@@ -1161,6 +1172,7 @@ class FakeSocialBackend(
             previousWeekId = WeekClock.previousWeekId(now),
             nowMs = now
         )
+        recordSuccessfulRead(cur.uid, now)
         Result.success(detail)
     }
 
@@ -1392,6 +1404,7 @@ class FakeSocialBackend(
         val rec = challenges[id]
             ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found"))
         val now = nowMs()
+        recordSuccessfulRead(store.current().uid, now)
         Result.success(materializeWithAttempts(rec, now))
     }
 
@@ -1601,6 +1614,7 @@ class FakeSocialBackend(
             state.copy(challengesCache = mergedCache)
         }
         refreshIncomingChallengeCount(mergedCache, cur.uid, now)
+        recordSuccessfulRead(cur.uid, now)
         Result.success(incoming)
     }
 
@@ -1617,6 +1631,7 @@ class FakeSocialBackend(
             .sortedByDescending { it.createdAtMs }
         store.update { it.copy(challengesCache = mine) }
         refreshIncomingChallengeCount(mine, cur.uid, now)
+        recordSuccessfulRead(cur.uid, now)
         Result.success(mine)
     }
 

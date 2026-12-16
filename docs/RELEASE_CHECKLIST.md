@@ -29,20 +29,20 @@ Fill out:
 - **Store listing assets**: Phone screenshots (`1080x1920`, at least 4), feature graphic (`1024x500`), app icon (`512x512`). See `docs/STORE_LISTING.md`.
 
 ## C. Firebase Social Backend (Friends, Squads, Challenges)
-Debug and automated test builds use `FakeSocialBackend` whenever `app/google-services.json` is absent or `TWIN_ENABLE_REAL_SOCIAL=false`. **Release builds enforce `app/google-services.json` via `:app:checkReleaseIds`** (failing unless `-PallowTestIds=true` is passed) and never instantiate `FakeSocialBackend` (`UnavailableSocialBackend` is shown if social is disabled). To enable the real Spark-plan (free tier) backend:
-1. Create a Firebase project and add an Android app matching your exact final `TWIN_APPLICATION_ID`.
-2. Add **BOTH** your debug SHA-1/SHA-256 and your **Play App Signing** SHA-1/SHA-256 fingerprints in Firebase Project Settings.
-3. Enable **Authentication -> Sign-in method -> Anonymous** and **Google** (needed for V3 Google sign-in account recovery).
-4. Create **Cloud Firestore** in Production mode in a nearby region (`asia-south1` recommended for India), deploy rules & composite indexes (`firebase deploy --only firestore`), enable **Time-to-live (TTL)** on collection group `challenges` field `expireAt` (`Timestamp`), and verify `rules-tests/` pass against the Firebase Emulator Suite (`cd rules-tests && npm install && npm test`).
-5. Register **App Check -> Play Integrity** for the app, verify with a debug provider token first (`Settings -> Backend Status (Debug)`), and THEN enforce App Check for **Cloud Firestore** and **Authentication**.
-6. Download `google-services.json` into `app/google-services.json` (restrict its API key in Google Cloud Console to your Android package + SHA-1; do NOT commit unrestricted keys to public git).
-7. Set `TWIN_ENABLE_REAL_SOCIAL=true` in `~/.gradle/gradle.properties` or CI flags (and optionally `TWIN_LINK_HOST=your-domain.com` if hosting `assetlinks.json` for HTTPS App Links).
-8. Set a Firebase / Google Cloud budget alert, monitor Spark free quotas (~50k reads/day, ~20k writes/day), and note that optional Cloud Functions push/verification (V6) requires the **Blaze** pay-as-you-go plan.
+Debug and automated test builds use `FakeSocialBackend` whenever `app/google-services.json` is absent or `TWIN_ENABLE_REAL_SOCIAL=false`. **Non-debug builds NEVER instantiate `FakeSocialBackend`**: when Firebase config is missing, Compete/Friends/Challenges/Profile show `"Online features unavailable"` (`UnavailableSocialBackend`), and `:app:checkReleaseIds` blocks release builds unless `-PallowTestIds=true` is explicitly passed. To enable the real backend:
+1. **Firebase Console:** Create a Firebase project and add an Android app using your **FINAL `applicationId`** (choose it now—it can never change after Play upload; remove `aistudio` / `example`).
+2. **SHA Fingerprints:** Add **SHA-1 and SHA-256** of **BOTH** your debug keystore **and** your release/upload keystore (plus the **Play App Signing** SHA-1/SHA-256 after your first Play Console upload).
+3. **Authentication:** Enable **Sign-in method -> Anonymous** (and **Google** for M2 account recovery).
+4. **Firestore Database:** Create **Cloud Firestore** in Native Production mode in region **`asia-south1`**.
+5. **Deploy Rules & Indexes:** Run `firebase deploy --only firestore:rules,firestore:indexes` and **wait until all composite indexes report `Enabled`**. Enable TTL on collection group `challenges` field `expireAt` (`Timestamp`), and verify `cd rules-tests && npm install && npm run test:all`.
+6. **Add Config File:** Download `google-services.json` and save it at `app/google-services.json` (never commit unrestricted keys to public git; restrict API key in Google Cloud Console to your package + SHA-1).
+7. **App Check (CRITICAL FOR APK SHARING):** Register **Play Integrity** in App Check and **keep Monitor mode**. Do **NOT** enforce App Check while friends install shared/sideloaded APKs (Play Integrity rejects sideloaded builds). Only enforce after all players install via Google Play.
+8. Set Firebase / Google Cloud budget alerts and monitor Spark free quotas (~50k reads/day, ~20k writes/day).
 
 ## D. Play Games Services (Global Leaderboard)
 1. In Play Console -> **Grow -> Play Games Services -> Setup and management**: create a project and link the Android app.
 2. Create **ONE** leaderboard named **World Ranking**, format **Numeric**, order **Larger is better**, **All-time**, **Public**.
-3. Copy the Project ID and Leaderboard ID into `gradle.properties`:
+3. Put your real Play Games and AdMob IDs in **`~/.gradle/gradle.properties`** (or CI secrets — never commit secrets to git):
    - `TWIN_GAME_SERVICES_PROJECT_ID=...`
    - `TWIN_LEADERBOARD_ID=...`
 4. Add BOTH the SHA-1 of your upload key AND the SHA-1 of the Play App Signing key as OAuth credentials.
@@ -53,8 +53,9 @@ Debug and automated test builds use `FakeSocialBackend` whenever `app/google-ser
 2. Publish the **UMP** GDPR/US consent message in AdMob Privacy & Messaging.
 3. Create `ad_free_lifetime` (in-app product) and `ad_free_monthly` (subscription) in Play Console Monetize and add **License testers**.
 
-## F. Signing & Pre-Launch Checks
-Create the upload keystore (`my-upload-key.jks`) once, back it up in two safe locations, and set `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` before running `gradle :app:bundleRelease`.
+## F. Single Shared Keystore, Signing & Pre-Launch Checks
+- **Use ONE keystore for every APK you share** (`my-upload-key.jks`), register its **SHA-1 and SHA-256** in Firebase and Play Games, and back it up in two safe locations. APKs signed with different keys break Google sign-in and Play Games.
+- Set `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` before running `./gradlew :app:bundleRelease`.
 
 **CI-Safe Production IDs (Never Commit Real Secrets/IDs):** Place production `TWIN_*` properties in `~/.gradle/gradle.properties` or pass `-PTWIN_...` / `ORG_GRADLE_PROJECT_TWIN_*`. Release builds fail `:app:checkReleaseIds` if placeholder or sample AdMob IDs (`3940256099942544`, `0000000000000000`, `REPLACE_WITH_*`) or `aistudio` / `example` package IDs are left without `-PallowTestIds=true`. Run `./scripts/verify_release.sh` against the built `.aab`/`.apk` before uploading.
 

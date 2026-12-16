@@ -44,7 +44,8 @@ internal class FirebaseSocialSquadsChallenges(
     private val onChallengeWinMilestone: (suspend (Int) -> Boolean)?,
     private val crashReporter: CrashReporter?,
     private val onError: (Throwable) -> Unit = {},
-    private val onStatusRefresh: () -> Unit = {}
+    private val onStatusRefresh: () -> Unit = {},
+    private val onReadSuccess: () -> Unit = {}
 ) {
 
     // --- P3: Squads ---
@@ -243,6 +244,7 @@ internal class FirebaseSocialSquadsChallenges(
                 }
             }
             store.update { it.copy(squadIds = validIds, squadsCache = summaries, squadsCacheUpdatedAtMs = now) }
+            onReadSuccess()
             summaries
         }.recoverCatching { err ->
             onError(err)
@@ -291,6 +293,7 @@ internal class FirebaseSocialSquadsChallenges(
                     rawMembers.add(myDoc.toRawSocialPlayer())
                 }
             }
+            onReadSuccess()
             SocialLeaderboardSorter.buildSquadDetail(
                 squadId = squadId,
                 name = squadSnap.getString("name") ?: "Squad",
@@ -559,6 +562,7 @@ internal class FirebaseSocialSquadsChallenges(
             val chSnap = chRef.get().await()
             if (!chSnap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
             val attemptDocs = chRef.collection("attempts").limit(10).get().await().documents
+            onReadSuccess()
             chSnap.toChallengeRecordWithAttempts(attemptDocs, now)
         }.onFailure {
             onError(it)
@@ -778,6 +782,7 @@ internal class FirebaseSocialSquadsChallenges(
                 state.copy(challengesCache = mergedCache)
             }
             incomingChallengeCountState.value = countActionableIncomingChallenges(mergedCache, uid, now)
+            onReadSuccess()
             incoming
         }.recoverCatching { err ->
             onError(err)
@@ -821,6 +826,7 @@ internal class FirebaseSocialSquadsChallenges(
                 .sortedByDescending { it.createdAtMs }
             store.update { it.copy(challengesCache = merged) }
             incomingChallengeCountState.value = countActionableIncomingChallenges(merged, uid, now)
+            onReadSuccess()
             merged
         }.recoverCatching { err ->
             onError(err)

@@ -360,5 +360,10 @@
     <string name="settings_backend_uid_label">UID prefix</string>
     <string name="settings_backend_appcheck_label">App Check</string>
     <string name="settings_backend_error_label">Last error</string>
+    <string name="settings_backend_last_read_label">Last successful read</string>
+    <string name="settings_backend_last_read_just_now">Just now</string>
+    <string name="settings_backend_last_read_seconds">%1$ds ago</string>
+    <string name="settings_backend_last_read_minutes">%1$dm ago</string>
+    <string name="settings_backend_last_read_hours">%1$dh ago</string>
     <string name="settings_backend_none">None</string>
 </resources>

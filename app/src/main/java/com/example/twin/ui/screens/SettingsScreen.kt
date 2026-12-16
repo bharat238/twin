@@ -521,6 +521,13 @@ fun SettingsScreen(
                         ink = colors.ink,
                         muted = colors.muted
                     )
+                    BackendStatusRow(
+                        label = stringResource(R.string.settings_backend_last_read_label),
+                        value = formatLastSuccessfulRead(backendStatus.lastSuccessfulReadAtMs),
+                        valueTag = "settings_backend_last_read_value",
+                        ink = colors.ink,
+                        muted = colors.muted
+                    )
                 }
             }
         }
@@ -606,5 +613,17 @@ private fun BackendStatusRow(
             color = ink,
             modifier = Modifier.testTag(valueTag)
         )
+    }
+}
+
+@Composable
+private fun formatLastSuccessfulRead(atMs: Long?): String {
+    if (atMs == null || atMs <= 0L) return stringResource(R.string.settings_backend_none)
+    val elapsedSec = ((System.currentTimeMillis() - atMs).coerceAtLeast(0L) / 1_000L).toInt()
+    return when {
+        elapsedSec < 5 -> stringResource(R.string.settings_backend_last_read_just_now)
+        elapsedSec < 60 -> stringResource(R.string.settings_backend_last_read_seconds, elapsedSec)
+        elapsedSec < 3_600 -> stringResource(R.string.settings_backend_last_read_minutes, elapsedSec / 60)
+        else -> stringResource(R.string.settings_backend_last_read_hours, elapsedSec / 3_600)
     }
 }
