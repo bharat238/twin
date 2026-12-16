@@ -78,6 +78,10 @@ Root rules live in `firestore.rules` (covered by `@firebase/rules-unit-testing` 
 - `squads/{squadId}` — `get` only; `update` restricted to owner renaming (`name`) OR `memberCount` moving by exact `±1` (`<= 500`) verified against `getAfter`/`get` of `members/{auth.uid}`.
 - `squads/{squadId}/members/{uid}` — `get` signed-in, `list` requires `limit <= 50`, owner writes (or squad owner removal).
 - `squadCodes/{code}` — `get` only (`list: false`), `create`/`delete` verified against `squads/{squadId}.ownerUid == auth.uid`.
-- `challenges/{id}` & `challenges/{id}/attempts/{uid}_{n}` — `get` only (`list: false`); challenge `create` enforces `targetScore in 10..1000` and strict schema (no attempts array); `update` allows only first non-sender `toUid` claim before expiry; `attempts/{uid}_{n}` (`n in 1..3`) is create-only per participant, enforces `score in 0..1000`, unique doc ID `{uid}_{n}`, and `request.time.toMillis() < parent.expiresAtMs`.
+- `challenges/{id}` & `challenges/{id}/attempts/{uid}_{n}` — `get` signed-in, `list` limited to 20 where `fromUid == auth.uid || toUid == auth.uid`; challenge `create` enforces `targetScore in 10..1000`, `createdAtMs` within 10 minutes of `request.time`, `expiresAtMs == createdAtMs + 48h`, no `toName`/`toOrb` on create, and either `toUid == null` (open) OR mutual-friend targeted (`toUid != auth.uid && exists(users/{toUid}/friends/{auth.uid})`); `update` allows unclaimed `toUid == null` claim OR targeted receiver metadata/status update (`ACCEPTED`/`DONE`) before expiry; `attempts/{uid}_{n}` (`n in 1..3`) is create-only per participant (`score in 0..1000`).
 - `challengeCodes/{code}` — `get` only, `create`/`delete` limited to challenge owner (`fromUid == auth.uid`).
 - `reports/{reportId}` — authenticated create-only (`reporterUid == auth.uid`).
+
+### K5. Deferred to V2
+- **Server-Side Daily Challenge Counter Doc:** Targeted challenge creation currently relies on the client-side 5/hour rate limit in `SocialIdentityStore`. Adding a server-enforced per-day counter document in `firestore.rules` is deferred to V2.
+

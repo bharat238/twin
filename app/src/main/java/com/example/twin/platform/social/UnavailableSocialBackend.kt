@@ -66,6 +66,9 @@ class UnavailableSocialBackend(
     private val _outgoingPendingUids = MutableStateFlow<Set<String>>(emptySet())
     override val outgoingPendingUids: StateFlow<Set<String>> = _outgoingPendingUids.asStateFlow()
 
+    private val _incomingChallengeCount = MutableStateFlow(0)
+    override val incomingChallengeCount: StateFlow<Int> = _incomingChallengeCount.asStateFlow()
+
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
 
@@ -83,6 +86,7 @@ class UnavailableSocialBackend(
         _pendingRequestCount.value = 0
         _pendingRequestPreviewName.value = null
         _outgoingPendingUids.value = emptySet()
+        _incomingChallengeCount.value = 0
     }
 
     override suspend fun ensureSignedIn(): Result<String> = unavailable()
@@ -169,6 +173,10 @@ class UnavailableSocialBackend(
     override suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?> = unavailable()
 
     override suspend fun loadMyChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> = unavailable()
+
+    override suspend fun loadIncomingChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> = unavailable()
+
+    override suspend fun deleteChallenge(challengeId: String): Result<Unit> = unavailable()
 
     override suspend fun createRematch(previous: ChallengeRecord): Result<ChallengeRecord> = unavailable()
 

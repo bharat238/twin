@@ -819,7 +819,14 @@ fun ChallengeScreen(
                                 scope.launch {
                                     container.socialBackend.createRematch(rec)
                                         .onSuccess { rematch ->
-                                            shareChallengeRecord(context, rematch)
+                                            if (rematch.toUid != null) {
+                                                val oppName = rec.fromName.takeIf { rec.fromUid == rematch.toUid }
+                                                    ?: rec.toName
+                                                    ?: "Friend"
+                                                actionNote = context.getString(R.string.challenge_sent_to, oppName)
+                                            } else {
+                                                shareChallengeRecord(context, rematch)
+                                            }
                                         }
                                         .onFailure { errorMsg = it.message }
                                 }

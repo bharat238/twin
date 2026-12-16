@@ -5,9 +5,11 @@ import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,7 +117,8 @@ sealed interface ChallengeCardState {
     data class RequestsWaiting(
         val pendingCount: Int,
         val previewName: String?,
-        val bestScore: Int
+        val bestScore: Int,
+        val incomingChallengesCount: Int = 0
     ) : ChallengeCardState
     data object Offline : ChallengeCardState
 }
@@ -149,18 +152,29 @@ fun buildChallengeCardState(
     bestScore: Int,
     pendingRequestCount: Int,
     pendingRequestPreviewName: String?,
-    minScore: Int = SocialConfig.CHALLENGE_MIN_SCORE
-): ChallengeCardState = when {
-    !isBackendAvailable -> ChallengeCardState.Offline
-    !hasProfile -> ChallengeCardState.NoProfile
-    bestScore < minScore -> ChallengeCardState.Locked(bestScore = bestScore, minScore = minScore)
-    isOffline -> ChallengeCardState.Offline
-    pendingRequestCount > 0 -> ChallengeCardState.RequestsWaiting(
-        pendingCount = pendingRequestCount,
-        previewName = pendingRequestPreviewName,
-        bestScore = bestScore
-    )
-    else -> ChallengeCardState.Ready(bestScore = bestScore)
+    minScore: Int = SocialConfig.CHALLENGE_MIN_SCORE,
+    incomingChallengeCount: Int = 0,
+    incomingChallengePreviewName: String? = null
+): ChallengeCardState {
+    val combinedCount = (pendingRequestCount + incomingChallengeCount).coerceAtLeast(0)
+    val effectivePreview = if (incomingChallengeCount > 0) {
+        incomingChallengePreviewName ?: pendingRequestPreviewName
+    } else {
+        pendingRequestPreviewName
+    }
+    return when {
+        !isBackendAvailable -> ChallengeCardState.Offline
+        !hasProfile -> ChallengeCardState.NoProfile
+        bestScore < minScore -> ChallengeCardState.Locked(bestScore = bestScore, minScore = minScore)
+        isOffline -> ChallengeCardState.Offline
+        combinedCount > 0 -> ChallengeCardState.RequestsWaiting(
+            pendingCount = combinedCount,
+            previewName = effectivePreview,
+            bestScore = bestScore,
+            incomingChallengesCount = incomingChallengeCount
+        )
+        else -> ChallengeCardState.Ready(bestScore = bestScore)
+    }
 }
 
 /**
@@ -467,6 +481,7 @@ fun RankHero(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChallengeFriendCard(
     state: ChallengeCardState,
@@ -474,7 +489,9 @@ fun ChallengeFriendCard(
     compact: Boolean,
     onCardClick: () -> Unit,
     onSendClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLongPress: (() -> Unit)? = null,
+    onChooseFriendClick: (() -> Unit)? = null
 ) {
     val colors = LocalTwinColors.current
     val shape = RoundedCornerShape(16.dp)
@@ -486,14 +503,27 @@ fun ChallengeFriendCard(
         is ChallengeCardState.Ready -> stringResource(R.string.menu_challenge_sub_ready, state.bestScore)
         is ChallengeCardState.RequestsWaiting -> {
             val preview = state.previewName
-            if (state.pendingCount == 1 && !preview.isNullOrBlank()) {
-                stringResource(R.string.menu_challenge_sub_request_single, preview.uppercase())
-            } else {
-                pluralStringResource(R.plurals.menu_challenge_sub_requests, state.pendingCount, state.pendingCount)
+            when {
+                state.incomingChallengesCount == 1 && state.pendingCount == 1 && !preview.isNullOrBlank() ->
+                    stringResource(R.string.menu_challenge_sub_incoming_single, preview.uppercase())
+                state.incomingChallengesCount == state.pendingCount && state.incomingChallengesCount > 0 ->
+                    pluralStringResource(R.plurals.menu_challenge_sub_incoming, state.incomingChallengesCount, state.incomingChallengesCount)
+                state.incomingChallengesCount == 0 && state.pendingCount == 1 && !preview.isNullOrBlank() ->
+                    stringResource(R.string.menu_challenge_sub_request_single, preview.uppercase())
+                state.incomingChallengesCount == 0 ->
+                    pluralStringResource(R.plurals.menu_challenge_sub_requests, state.pendingCount, state.pendingCount)
+                else ->
+                    pluralStringResource(R.plurals.menu_challenge_sub_waiting, state.pendingCount, state.pendingCount)
             }
         }
         ChallengeCardState.Offline -> stringResource(R.string.menu_challenge_sub_offline)
     }
+
+    val showChooseFriend = !compact &&
+        onChooseFriendClick != null &&
+        state !is ChallengeCardState.NoProfile &&
+        state !is ChallengeCardState.Locked &&
+        state != ChallengeCardState.Offline
 
     Row(
         modifier = modifier
@@ -503,8 +533,11 @@ fun ChallengeFriendCard(
             .clip(shape)
             .background(colors.card.copy(alpha = 0.85f))
             .border(2.dp, colors.ink, shape)
-            .clickable(onClick = onCardClick)
-            .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 10.dp)
+            .combinedClickable(
+                onClick = onCardClick,
+                onLongClick = onLongPress
+            )
+            .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 8.dp)
             .testTag("menu_challenge_card"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -536,6 +569,20 @@ fun ChallengeFriendCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("menu_challenge_subtitle")
                 )
+                if (showChooseFriend) {
+                    Text(
+                        text = stringResource(R.string.challenge_choose_friend),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.orbB,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClick = onChooseFriendClick!!)
+                            .padding(vertical = 2.dp)
+                            .testTag("menu_challenge_choose_friend")
+                    )
+                }
             }
         }
         Box(

@@ -364,6 +364,7 @@ fun TwinNavHost(
                     onOpenProfile = { safeNavigate(Routes.PROFILE) },
                     onOpenSquadDetail = { id -> safeNavigate(Routes.squadDetail(id)) },
                     onOpenChallenge = { code -> safeNavigate(Routes.challenge(code)) },
+                    onStartChallengeRun = { safeNavigate(Routes.GAME) },
                     onBack = { safePopBackStack() }
                 )
             }
@@ -387,6 +388,7 @@ fun TwinNavHost(
                     onOpenProfile = { safeNavigate(Routes.PROFILE) },
                     onOpenSquadDetail = { id -> safeNavigate(Routes.squadDetail(id)) },
                     onOpenChallenge = { code -> safeNavigate(Routes.challenge(code)) },
+                    onStartChallengeRun = { safeNavigate(Routes.GAME) },
                     onBack = { safePopBackStack() }
                 )
             }

@@ -422,6 +422,11 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                     attemptsObj.put(uid, JSONArray(list))
                 }
                 put("attempts", attemptsObj)
+                val attemptTimesObj = JSONObject()
+                c.attemptTimestampsByUid.forEach { (uid, list) ->
+                    attemptTimesObj.put(uid, JSONArray(list))
+                }
+                put("attemptTimes", attemptTimesObj)
             })
         }
         return arr.toString()
@@ -448,6 +453,20 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                             }
                         }
                     }
+                    val attemptTimesObj = o.optJSONObject("attemptTimes")
+                    val attemptTimesMap = mutableMapOf<String, List<Long>>()
+                    if (attemptTimesObj != null) {
+                        val keys = attemptTimesObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val listArr = attemptTimesObj.optJSONArray(k) ?: continue
+                            attemptTimesMap[k] = buildList {
+                                for (j in 0 until listArr.length()) {
+                                    add(listArr.optLong(j, 0L))
+                                }
+                            }
+                        }
+                    }
                     add(
                         ChallengeRecord(
                             id = o.getString("id"),
@@ -464,7 +483,8 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                             }.getOrDefault(ChallengeStatus.OPEN),
                             createdAtMs = o.optLong("createdAt", 0L),
                             expiresAtMs = o.optLong("expiresAt", 0L),
-                            attemptsByUid = attemptsMap
+                            attemptsByUid = attemptsMap,
+                            attemptTimestampsByUid = attemptTimesMap
                         )
                     )
                 }

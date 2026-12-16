@@ -55,7 +55,8 @@
 - [ ] Play a run `>= 10` on Phone A -> tap **Challenge a Friend** on Game Over or Home **SEND** -> share `TW-CH-XXXX` link to Phone B.
 - [ ] Phone B opens link -> **Challenge** screen shows challenger orb, `"Beat N"`, countdown, `"3 of 3 attempts left"`, and `"Also send <Name> a friend request"` checkbox -> tap **Play**.
 - [ ] During gameplay on Phone B: confirm HUD shows `"BEAT <NAME> N"` chip and board shows dashed target line until score > target, then flashes `"BEATEN!"` once.
-- [ ] Intentionally fail twice (< target), confirm Game Over shows `"X short — try again (2 left)"` & **Try Challenge Again**; beat target on 3rd try -> confirm `"YOU WIN"` banner and **Rematch** button.
+- [ ] Intentionally fail twice (< target), confirm Game Over shows `"%1$d short, 2 tries left"` & **Try Challenge Again**; beat target on 3rd try -> confirm `"YOU WIN"` banner and targeted **Rematch** button.
+- [ ] **Targeted Friend Challenge & Inbox (`v9`):** With Phone A and Phone B already mutual friends (`score >= 10` on A), open **Compete -> Friends** (or long-press / tap **Choose a friend** on Home Challenge card) on Phone A -> tap **Challenge** next to Phone B -> confirm `"Challenge sent to <B>"` banner appears with **Undo** and **Also share a link** -> test Undo removes it; send again and resume Phone B -> confirm Menu COMPETE tile badge & Challenge card update, open **Compete -> Friends -> Challenges -> Incoming**, tap **Play**, and verify both phones move the card to **Finished** once complete.
 - [ ] Win 5 distinct challenges -> confirm **Rival Slayer** unlocks cleanly on Game Over and is equippable in **Skins** without coins.
 
 ---

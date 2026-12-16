@@ -250,4 +250,58 @@ class TwinReminderWorkerTest {
         )
         assertFalse(store.current().lastNotificationOpenedConfirmed)
     }
+
+    @Test
+    fun `targeted incoming challenge copy includes challenger target tries and hours and result ready fires second`() {
+        val now = 1_797_000_000_000L
+        val incomingCh = ChallengeRecord(
+            id = "ch_in_1",
+            code = "TW-CH-IN01",
+            fromUid = "u_rahul",
+            fromName = "Rahul",
+            fromOrb = "orb_classic",
+            targetScore = 44,
+            toUid = "u_me",
+            status = ChallengeStatus.OPEN,
+            createdAtMs = now - 60_000L,
+            expiresAtMs = now + 5L * 3_600_000L
+        )
+        val doneSentCh = ChallengeRecord(
+            id = "ch_done_1",
+            code = "TW-CH-DN01",
+            fromUid = "u_me",
+            fromName = "Tester",
+            fromOrb = "orb_classic",
+            targetScore = 40,
+            toUid = "u_rahul",
+            toName = "Rahul",
+            status = ChallengeStatus.DONE,
+            createdAtMs = now - 3_600_000L,
+            expiresAtMs = now + 40L * 3_600_000L,
+            attemptsByUid = mapOf("u_rahul" to listOf(52)),
+            attemptTimestampsByUid = mapOf("u_rahul" to listOf(now - 60_000L))
+        )
+
+        val withIncoming = TwinReminderPolicy.evaluate(
+            baseState(now).copy(challengesCache = listOf(doneSentCh, incomingCh)),
+            localHour24 = 12,
+            nowMs = now,
+            cachedWorldRank = 500L
+        )
+        assertEquals(ReminderKind.CHALLENGE_EXPIRING, withIncoming.candidate?.kind)
+        assertEquals("Rahul challenged you: beat 44", withIncoming.candidate?.title)
+        assertTrue(withIncoming.candidate?.body.orEmpty().contains("3 tries left"))
+        assertEquals("twin://compete?tab=friends", withIncoming.candidate?.deepLinkUri)
+
+        val resultOnly = TwinReminderPolicy.evaluate(
+            baseState(now).copy(challengesCache = listOf(doneSentCh)),
+            localHour24 = 12,
+            nowMs = now,
+            cachedWorldRank = 500L
+        )
+        assertEquals(ReminderKind.CHALLENGE_RESULT_READY, resultOnly.candidate?.kind)
+        assertEquals("Rahul finished your challenge", resultOnly.candidate?.title)
+        assertEquals("twin://compete?tab=friends", resultOnly.candidate?.deepLinkUri)
+    }
 }
+

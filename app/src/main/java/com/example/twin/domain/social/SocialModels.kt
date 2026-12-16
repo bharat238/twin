@@ -21,6 +21,7 @@ enum class SocialErrorReason {
     RATE_LIMITED,
     EXPIRED,
     NO_ATTEMPTS_LEFT,
+    FRIEND_REQUIRED,
     PERMISSION_DENIED,
     NETWORK_ERROR
 }
@@ -188,14 +189,26 @@ data class ChallengeRecord(
     val status: ChallengeStatus = ChallengeStatus.OPEN,
     val createdAtMs: Long,
     val expiresAtMs: Long,
-    val attemptsByUid: Map<String, List<Int>> = emptyMap()
+    val attemptsByUid: Map<String, List<Int>> = emptyMap(),
+    val attemptTimestampsByUid: Map<String, List<Long>> = emptyMap()
 ) {
     fun attemptsFor(uid: String): List<Int> = attemptsByUid[uid].orEmpty()
+
+    fun attemptTimesFor(uid: String): List<Long> = attemptTimestampsByUid[uid].orEmpty()
 
     fun attemptsRemainingFor(uid: String): Int =
         (SocialConfig.CHALLENGE_MAX_ATTEMPTS - attemptsFor(uid).size).coerceAtLeast(0)
 
     fun bestAttemptFor(uid: String): Int? = attemptsFor(uid).maxOrNull()
+
+    fun bestAttemptTimeFor(uid: String): Long? {
+        val attempts = attemptsFor(uid)
+        val times = attemptTimesFor(uid)
+        if (attempts.isEmpty() || times.isEmpty()) return null
+        val best = attempts.maxOrNull() ?: return null
+        val idx = attempts.indexOfFirst { it == best }
+        return if (idx in times.indices) times[idx] else times.minOrNull()
+    }
 
     fun isParticipant(uid: String): Boolean = uid == fromUid || uid == toUid
 

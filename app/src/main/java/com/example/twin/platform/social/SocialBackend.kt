@@ -35,6 +35,7 @@ interface SocialBackend {
     val pendingRequestCount: StateFlow<Int>
     val pendingRequestPreviewName: StateFlow<String?>
     val outgoingPendingUids: StateFlow<Set<String>>
+    val incomingChallengeCount: StateFlow<Int>
     val activeChallenge: StateFlow<ActiveChallengeRun?>
     val lastChallengeOutcome: StateFlow<ChallengeAttemptOutcome?>
     val lastPassedRival: StateFlow<PassedRivalInfo?>
@@ -100,6 +101,8 @@ interface SocialBackend {
     fun clearActiveChallenge()
     suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?>
     suspend fun loadMyChallenges(forceRefresh: Boolean = false): Result<List<ChallengeRecord>>
+    suspend fun loadIncomingChallenges(forceRefresh: Boolean = false): Result<List<ChallengeRecord>>
+    suspend fun deleteChallenge(challengeId: String): Result<Unit>
     suspend fun createRematch(previous: ChallengeRecord): Result<ChallengeRecord>
     fun clearLastChallengeOutcome()
 

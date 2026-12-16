@@ -133,6 +133,10 @@ fun MenuScreen(
     val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
     val pendingRequestCount by container.socialBackend.pendingRequestCount.collectAsStateWithLifecycle()
     val pendingRequestPreviewName by container.socialBackend.pendingRequestPreviewName.collectAsStateWithLifecycle()
+    val incomingChallengeCount by container.socialBackend.incomingChallengeCount.collectAsStateWithLifecycle()
+    val socialLocalState by container.socialBackend.localState.collectAsStateWithLifecycle(
+        initialValue = com.example.twin.data.prefs.SocialLocalState()
+    )
 
     var rivalPrompt by remember { mutableStateOf<RivalPromptInfo?>(null) }
     var showExitConfirm by remember { mutableStateOf(false) }
@@ -152,6 +156,7 @@ fun MenuScreen(
         if (socialProfile != null && container.socialBackend.isAvailable) {
             scope.launch {
                 val res = container.socialBackend.loadFriendRequests(forceRefresh = false)
+                container.socialBackend.loadIncomingChallenges(forceRefresh = false)
                 challengeOffline = res.isFailure
             }
         }
@@ -160,6 +165,11 @@ fun MenuScreen(
         val nowDate = LocalDate.now()
         if (nowDate != todayDate) {
             todayDate = nowDate
+        }
+        if (socialProfile != null && container.socialBackend.isAvailable) {
+            scope.launch {
+                container.socialBackend.loadIncomingChallenges(forceRefresh = false)
+            }
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isStarted = false }
@@ -175,6 +185,7 @@ fun MenuScreen(
     LaunchedEffect(socialProfile?.uid, profile.bestScore) {
         if (socialProfile != null && container.socialBackend.isAvailable) {
             val reqRes = container.socialBackend.loadFriendRequests(forceRefresh = false)
+            container.socialBackend.loadIncomingChallenges(forceRefresh = false)
             challengeOffline = reqRes.isFailure
             rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
         } else {
@@ -295,12 +306,28 @@ fun MenuScreen(
         )
     }
 
+    val incomingChallengePreviewName = remember(socialLocalState.challengesCache, socialProfile?.uid) {
+        val myUid = socialProfile?.uid.orEmpty()
+        val now = System.currentTimeMillis()
+        socialLocalState.challengesCache.firstOrNull { ch ->
+            myUid.isNotEmpty() &&
+                ch.toUid == myUid &&
+                ch.fromUid != myUid &&
+                !ch.isExpiredAt(now) &&
+                ch.status != com.example.twin.domain.social.ChallengeStatus.DONE &&
+                ch.attemptsRemainingFor(myUid) > 0 &&
+                !ch.hasBeatenTarget(myUid)
+        }?.fromName
+    }
+
     val challengeCardState = remember(
         socialProfile,
         challengeOffline,
         effectiveBest,
         pendingRequestCount,
-        pendingRequestPreviewName
+        pendingRequestPreviewName,
+        incomingChallengeCount,
+        incomingChallengePreviewName
     ) {
         buildChallengeCardState(
             hasProfile = socialProfile != null,
@@ -308,7 +335,9 @@ fun MenuScreen(
             isOffline = challengeOffline,
             bestScore = effectiveBest,
             pendingRequestCount = pendingRequestCount,
-            pendingRequestPreviewName = pendingRequestPreviewName
+            pendingRequestPreviewName = pendingRequestPreviewName,
+            incomingChallengeCount = incomingChallengeCount,
+            incomingChallengePreviewName = incomingChallengePreviewName
         )
     }
 
@@ -351,6 +380,7 @@ fun MenuScreen(
                     challengeOffline = false
                     scope.launch {
                         val res = container.socialBackend.loadFriendRequests(forceRefresh = true)
+                        container.socialBackend.loadIncomingChallenges(forceRefresh = true)
                         challengeOffline = res.isFailure
                         if (res.isFailure) {
                             snackbarHostState.showSnackbar(
@@ -586,7 +616,7 @@ fun MenuScreen(
                             MenuActionTile(
                                 label = stringResource(R.string.menu_compete),
                                 icon = Icons.Default.Leaderboard,
-                                badgeCount = pendingRequestCount,
+                                badgeCount = pendingRequestCount + incomingChallengeCount,
                                 badgeTestTag = "menu_compete_badge",
                                 onClick = {
                                     container.audioEngine.playUiTap()
@@ -636,7 +666,9 @@ fun MenuScreen(
                             inFlight = challengeSendInFlight,
                             compact = true,
                             onCardClick = onChallengeCardBodyClick,
-                            onSendClick = onChallengeSendButtonClick
+                            onSendClick = onChallengeSendButtonClick,
+                            onLongPress = onOpenCompeteFriends,
+                            onChooseFriendClick = onOpenCompeteFriends
                         )
                     }
                 } else {
@@ -690,7 +722,9 @@ fun MenuScreen(
                                         inFlight = challengeSendInFlight,
                                         compact = compactChallengeCard,
                                         onCardClick = onChallengeCardBodyClick,
-                                        onSendClick = onChallengeSendButtonClick
+                                        onSendClick = onChallengeSendButtonClick,
+                                        onLongPress = onOpenCompeteFriends,
+                                        onChooseFriendClick = onOpenCompeteFriends
                                     )
                                     if (showStreakOrTip) {
                                         MenuStreakAndTipStrip(state = modules)

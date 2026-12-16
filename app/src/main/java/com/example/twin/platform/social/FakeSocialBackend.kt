@@ -9,6 +9,7 @@ import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.countActionableIncomingChallenges
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
 import com.example.twin.domain.social.FriendRequest
@@ -44,10 +45,46 @@ import java.util.UUID
  * challenge immutability, bounded subcollection attempts, squad memberCount +-1, directory limits)
  * so tests cannot pass where real Firebase would deny the operation.
  */
+/**
+ * Shared in-memory backend state so multiple [FakeSocialBackend] instances (e.g., two simulated
+ * players A and B) can interact through the same virtual Firestore database in unit tests.
+ */
+class FakeSocialWorld {
+    internal val mutex = Mutex()
+    internal val usersByUid = LinkedHashMap<String, RawSocialPlayer>()
+    internal val friendCodeToUid = LinkedHashMap<String, String>()
+    internal val friendEdges = LinkedHashMap<String, MutableSet<String>>()
+    internal val blockedEdges = LinkedHashMap<String, MutableSet<String>>()
+    internal val friendRequests = LinkedHashMap<String, FriendRequest>()
+    internal val squads = LinkedHashMap<String, FakeSquadData>()
+    internal val squadCodeToId = LinkedHashMap<String, String>()
+    internal val challenges = LinkedHashMap<String, ChallengeRecord>()
+    internal val challengeCodeToId = LinkedHashMap<String, String>()
+    internal val challengeAttempts = LinkedHashMap<String, LinkedHashMap<String, ChallengeAttemptEntry>>()
+    val submittedReports = mutableListOf<Triple<String, String, ReportReason>>()
+
+    internal data class ChallengeAttemptEntry(
+        val uid: String,
+        val score: Int,
+        val atMs: Long
+    )
+
+    internal data class FakeSquadData(
+        val squadId: String,
+        var name: String,
+        val code: String,
+        val ownerUid: String,
+        val createdAtMs: Long,
+        var memberCount: Int = 1,
+        val members: LinkedHashMap<String, RawSocialPlayer> = LinkedHashMap()
+    )
+}
+
 class FakeSocialBackend(
     private val store: SocialStore = InMemorySocialStore(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
-    private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null
+    private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null,
+    val world: FakeSocialWorld = FakeSocialWorld()
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = false
@@ -67,7 +104,7 @@ class FakeSocialBackend(
 
     private var lastBackendError: String? = null
 
-    private val mutex = Mutex()
+    private val mutex get() = world.mutex
 
     private val _profile = MutableStateFlow<SocialProfile?>(null)
     override val profile: StateFlow<SocialProfile?> = _profile.asStateFlow()
@@ -86,6 +123,9 @@ class FakeSocialBackend(
     private val _outgoingPendingUids = MutableStateFlow<Set<String>>(emptySet())
     override val outgoingPendingUids: StateFlow<Set<String>> = _outgoingPendingUids.asStateFlow()
 
+    private val _incomingChallengeCount = MutableStateFlow(0)
+    override val incomingChallengeCount: StateFlow<Int> = _incomingChallengeCount.asStateFlow()
+
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
 
@@ -95,18 +135,18 @@ class FakeSocialBackend(
     private val _lastPassedRival = MutableStateFlow<PassedRivalInfo?>(null)
     override val lastPassedRival: StateFlow<PassedRivalInfo?> = _lastPassedRival.asStateFlow()
 
-    // In-memory directory simulating Firestore collections
-    private val usersByUid = LinkedHashMap<String, RawSocialPlayer>()
-    private val friendCodeToUid = LinkedHashMap<String, String>()
-    private val friendEdges = LinkedHashMap<String, MutableSet<String>>()
-    private val blockedEdges = LinkedHashMap<String, MutableSet<String>>()
-    private val friendRequests = LinkedHashMap<String, FriendRequest>()
-    private val squads = LinkedHashMap<String, FakeSquadData>()
-    private val squadCodeToId = LinkedHashMap<String, String>()
-    private val challenges = LinkedHashMap<String, ChallengeRecord>()
-    private val challengeCodeToId = LinkedHashMap<String, String>()
-    private val challengeAttempts = LinkedHashMap<String, LinkedHashMap<String, ChallengeAttemptEntry>>()
-    val submittedReports = mutableListOf<Triple<String, String, ReportReason>>()
+    // Delegated in-memory directory simulating Firestore collections
+    private val usersByUid get() = world.usersByUid
+    private val friendCodeToUid get() = world.friendCodeToUid
+    private val friendEdges get() = world.friendEdges
+    private val blockedEdges get() = world.blockedEdges
+    private val friendRequests get() = world.friendRequests
+    private val squads get() = world.squads
+    private val squadCodeToId get() = world.squadCodeToId
+    private val challenges get() = world.challenges
+    private val challengeCodeToId get() = world.challengeCodeToId
+    private val challengeAttempts get() = world.challengeAttempts
+    val submittedReports: MutableList<Triple<String, String, ReportReason>> get() = world.submittedReports
 
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
     private var lastWriteAtMs: Long = 0L
@@ -119,21 +159,13 @@ class FakeSocialBackend(
     var friendQueryChunksRecorded: MutableList<List<String>> = mutableListOf()
     val recordedFriendEdgeMutations: MutableList<Pair<String, String>> = mutableListOf() // (actorUid, edgeOwnerUid)
 
-    private data class ChallengeAttemptEntry(
-        val uid: String,
-        val score: Int,
-        val atMs: Long
-    )
-
-    private data class FakeSquadData(
-        val squadId: String,
-        var name: String,
-        val code: String,
-        val ownerUid: String,
-        val createdAtMs: Long,
-        var memberCount: Int = 1,
-        val members: LinkedHashMap<String, RawSocialPlayer> = LinkedHashMap()
-    )
+    private fun refreshIncomingChallengeCount(
+        challengesList: List<ChallengeRecord>,
+        uid: String,
+        now: Long = nowMs()
+    ) {
+        _incomingChallengeCount.value = countActionableIncomingChallenges(challengesList, uid, now)
+    }
 
     // Rule-parity helpers mirroring firestore.rules
 
@@ -231,6 +263,7 @@ class FakeSocialBackend(
             if (cur.pendingInviteRaw.isNotBlank()) {
                 _pendingInvite.value = CodeUtils.parseInviteFromInput(cur.pendingInviteRaw)
             }
+            refreshIncomingChallengeCount(cur.challengesCache, cur.uid, nowMs())
             updateBackendStatus(uid = prof?.uid ?: cur.uid)
         }
     }
@@ -474,6 +507,7 @@ class FakeSocialBackend(
         _pendingRequestCount.value = 0
         _pendingRequestPreviewName.value = null
         _outgoingPendingUids.value = emptySet()
+        _incomingChallengeCount.value = 0
         store.clearIdentityAndCaches()
         updateBackendStatus(uid = null, clearError = true)
         Result.success(Unit)
@@ -1020,7 +1054,7 @@ class FakeSocialBackend(
             bestAtMs = cur.bestAtMs,
             bestDurationMs = cur.bestDurationMs
         )
-        val sq = FakeSquadData(sqId, cleanName, finalCode, cur.uid, now, memberCount = 1).apply {
+        val sq = FakeSocialWorld.FakeSquadData(sqId, cleanName, finalCode, cur.uid, now, memberCount = 1).apply {
             members[cur.uid] = mePlayer
         }
         squads[sqId] = sq
@@ -1187,7 +1221,7 @@ class FakeSocialBackend(
     }
 
     private fun buildSquadSummary(
-        sq: FakeSquadData,
+        sq: FakeSocialWorld.FakeSquadData,
         meUid: String,
         weekId: String,
         nowMs: Long
@@ -1258,7 +1292,7 @@ class FakeSocialBackend(
                 SocialException(SocialErrorReason.RATE_LIMITED, "Too many challenges. Try again later")
             )
         }
-        createChallengeLocked(cur, clamped, now)
+        createChallengeLocked(cur, clamped, now, toUid = null)
     }
 
     override suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> = mutex.withLock {
@@ -1273,13 +1307,42 @@ class FakeSocialBackend(
         if (clamped < SocialConfig.CHALLENGE_MIN_SCORE) {
             return@withLock Result.failure(SocialException(SocialErrorReason.INVALID_CODE, "Score must be at least ${SocialConfig.CHALLENGE_MIN_SCORE}"))
         }
-        createChallengeLocked(cur, clamped, nowMs())
+        val now = nowMs()
+        val targetUid = toUid?.takeIf { it.isNotBlank() }
+        if (targetUid != null) {
+            if (targetUid == cur.uid) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.SELF_ACTION, "Cannot challenge yourself"))
+            }
+            if (targetUid in cur.blockedUids || targetUid in blockedEdges[cur.uid].orEmpty()) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "User is blocked"))
+            }
+            if (targetUid !in friendEdges[cur.uid].orEmpty()) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.FRIEND_REQUIRED, "Add as friend first or share a link"))
+            }
+            // Mirror firestore.rules BF6: receiver must also list sender in their friends list
+            if (cur.uid !in friendEdges[targetUid].orEmpty()) {
+                return@withLock Result.failure(
+                    SocialException(
+                        SocialErrorReason.FRIEND_REQUIRED,
+                        "Friend hasn't added you yet — share a challenge link instead"
+                    )
+                )
+            }
+        }
+        val recentCreates = cur.challengeCreateTimestampsMs.filter { now - it < SocialConfig.CHALLENGE_RATE_LIMIT_WINDOW_MS }
+        if (recentCreates.size >= SocialConfig.CHALLENGE_CREATE_RATE_LIMIT_PER_HOUR) {
+            return@withLock Result.failure(
+                SocialException(SocialErrorReason.RATE_LIMITED, "Too many challenges. Try again later")
+            )
+        }
+        createChallengeLocked(cur, clamped, now, toUid = targetUid)
     }
 
     private suspend fun createChallengeLocked(
         cur: SocialLocalState,
         clampedScore: Int,
-        now: Long
+        now: Long,
+        toUid: String?
     ): Result<ChallengeRecord> {
         var code = CodeUtils.generateChallengeCode()
         repeat(SocialConfig.CODE_COLLISION_RETRIES) {
@@ -1294,13 +1357,14 @@ class FakeSocialBackend(
             fromName = cur.nickname,
             fromOrb = cur.avatarOrb,
             targetScore = clampedScore,
-            toUid = null,
+            toUid = toUid,
             toName = null,
             toOrb = null,
             status = ChallengeStatus.OPEN,
             createdAtMs = now,
             expiresAtMs = now + SocialConfig.CHALLENGE_TTL_MS,
-            attemptsByUid = emptyMap()
+            attemptsByUid = emptyMap(),
+            attemptTimestampsByUid = emptyMap()
         )
         challenges[id] = record
         challengeCodeToId[code] = id
@@ -1360,12 +1424,14 @@ class FakeSocialBackend(
             )
             challenges[challengeId] = updated
             val full = materializeWithAttempts(updated, now)
+            val updatedCache = listOf(full) + cur.challengesCache.filterNot { c -> c.id == challengeId }
             store.update {
                 it.copy(
                     challengesCache = listOf(full) + it.challengesCache.filterNot { c -> c.id == challengeId },
                     hasCompletedSocialAction = true
                 )
             }
+            refreshIncomingChallengeCount(updatedCache, cur.uid, now)
             Result.success(full)
         }
         val accepted = claimed.getOrElse { return Result.failure(it) }
@@ -1427,9 +1493,18 @@ class FakeSocialBackend(
             if (attemptsMap.containsKey(attemptDocId)) {
                 return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Attempt doc immutable"))
             }
-            attemptsMap[attemptDocId] = ChallengeAttemptEntry(uid = cur.uid, score = clamped, atMs = now)
+            attemptsMap[attemptDocId] = FakeSocialWorld.ChallengeAttemptEntry(uid = cur.uid, score = clamped, atMs = now)
 
-            val updatedRec = materializeWithAttempts(rawRec, now)
+            val receiverUpdated = if (cur.uid == rawRec.toUid) {
+                rawRec.copy(
+                    toName = cur.nickname,
+                    toOrb = cur.avatarOrb,
+                    status = ChallengeStatus.ACCEPTED
+                )
+            } else rawRec
+            val updatedRec = materializeWithAttempts(receiverUpdated, now)
+            challenges[rawRec.id] = updatedRec
+
             val nextAttempts = updatedRec.attemptsFor(cur.uid)
             val bestScore = nextAttempts.maxOrNull() ?: clamped
             val won = clamped > rec.targetScore || bestScore > rec.targetScore
@@ -1437,12 +1512,14 @@ class FakeSocialBackend(
             val firstWinForChallenge = won && (prevAttempts.maxOrNull() ?: -1) <= rec.targetScore
             val newWinsCount = if (firstWinForChallenge) cur.challengeWinsCount + 1 else cur.challengeWinsCount
 
+            val nextCache = listOf(updatedRec) + cur.challengesCache.filterNot { c -> c.id == updatedRec.id }
             store.update {
                 it.copy(
                     challengesCache = listOf(updatedRec) + it.challengesCache.filterNot { c -> c.id == updatedRec.id },
                     challengeWinsCount = newWinsCount
                 )
             }
+            refreshIncomingChallengeCount(nextCache, cur.uid, now)
             updatedOutcome = ChallengeAttemptOutcome(
                 challengeId = updatedRec.id,
                 code = updatedRec.code,
@@ -1475,12 +1552,15 @@ class FakeSocialBackend(
 
     private fun materializeWithAttempts(rec: ChallengeRecord, now: Long): ChallengeRecord {
         val entries = challengeAttempts[rec.id].orEmpty().values
-        val subMap = if (entries.isEmpty()) {
-            rec.attemptsByUid
+        val subMap: Map<String, List<Int>>
+        val timeMap: Map<String, List<Long>>
+        if (entries.isEmpty()) {
+            subMap = rec.attemptsByUid
+            timeMap = rec.attemptTimestampsByUid
         } else {
-            entries.groupBy { it.uid }.mapValues { (_, list) ->
-                list.sortedBy { it.atMs }.map { it.score }
-            }
+            val grouped = entries.groupBy { it.uid }.mapValues { (_, list) -> list.sortedBy { it.atMs } }
+            subMap = grouped.mapValues { (_, list) -> list.map { it.score } }
+            timeMap = grouped.mapValues { (_, list) -> list.map { it.atMs } }
         }
         val toUid = rec.toUid
         val receiverAttempts = if (toUid != null) subMap[toUid].orEmpty() else emptyList()
@@ -1489,15 +1569,45 @@ class FakeSocialBackend(
         val status = when {
             rec.status == ChallengeStatus.DONE || receiverDone -> ChallengeStatus.DONE
             now >= rec.expiresAtMs || rec.status == ChallengeStatus.EXPIRED -> ChallengeStatus.EXPIRED
-            toUid != null -> ChallengeStatus.ACCEPTED
+            toUid != null && (rec.status == ChallengeStatus.ACCEPTED || receiverAttempts.isNotEmpty()) -> ChallengeStatus.ACCEPTED
             else -> rec.status
         }
-        return rec.copy(attemptsByUid = subMap, status = status)
+        return rec.copy(
+            attemptsByUid = subMap,
+            attemptTimestampsByUid = timeMap,
+            status = status
+        )
+    }
+
+    override suspend fun loadIncomingChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> = mutex.withLock {
+        val cur = store.current()
+        if (simulateNetworkError) {
+            val cachedIncoming = cur.challengesCache.filter { it.toUid == cur.uid && it.fromUid != cur.uid }
+            refreshIncomingChallengeCount(cur.challengesCache, cur.uid, nowMs())
+            return@withLock Result.success(cachedIncoming)
+        }
+        val now = nowMs()
+        val incoming = challenges.values
+            .filter { it.toUid == cur.uid && it.fromUid != cur.uid }
+            .map { materializeWithAttempts(it, now) }
+            .sortedByDescending { it.createdAtMs }
+        val incomingIds = incoming.map { it.id }.toSet()
+        var mergedCache: List<ChallengeRecord> = incoming
+        store.update { state ->
+            val keptSent = state.challengesCache.filter { c ->
+                c.id !in incomingIds && !(c.toUid == cur.uid && c.fromUid != cur.uid)
+            }
+            mergedCache = (incoming + keptSent).sortedByDescending { it.createdAtMs }
+            state.copy(challengesCache = mergedCache)
+        }
+        refreshIncomingChallengeCount(mergedCache, cur.uid, now)
+        Result.success(incoming)
     }
 
     override suspend fun loadMyChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> = mutex.withLock {
         val cur = store.current()
         if (simulateNetworkError) {
+            refreshIncomingChallengeCount(cur.challengesCache, cur.uid, nowMs())
             return@withLock Result.success(cur.challengesCache)
         }
         val now = nowMs()
@@ -1506,15 +1616,43 @@ class FakeSocialBackend(
             .map { materializeWithAttempts(it, now) }
             .sortedByDescending { it.createdAtMs }
         store.update { it.copy(challengesCache = mine) }
+        refreshIncomingChallengeCount(mine, cur.uid, now)
         Result.success(mine)
+    }
+
+    override suspend fun deleteChallenge(challengeId: String): Result<Unit> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val existing = challenges[challengeId]
+        if (existing != null) {
+            if (existing.fromUid != cur.uid) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Only creator can delete challenge"))
+            }
+            challenges.remove(challengeId)
+            challengeCodeToId.remove(existing.code)
+            challengeAttempts.remove(challengeId)
+        }
+        var nextCache: List<ChallengeRecord> = emptyList()
+        store.update { state ->
+            nextCache = state.challengesCache.filterNot { it.id == challengeId }
+            state.copy(challengesCache = nextCache)
+        }
+        refreshIncomingChallengeCount(nextCache, cur.uid, nowMs())
+        Result.success(Unit)
     }
 
     override suspend fun createRematch(previous: ChallengeRecord): Result<ChallengeRecord> {
         val cur = store.current()
         val myBestAttempt = previous.bestAttemptFor(cur.uid) ?: cur.best
         val higherScore = maxOf(previous.targetScore, myBestAttempt).coerceAtLeast(SocialConfig.CHALLENGE_MIN_SCORE)
-        val opponentUid = if (cur.uid == previous.fromUid) previous.toUid else previous.fromUid
-        return createChallenge(higherScore, opponentUid)
+        val rawOpponentUid = if (cur.uid == previous.fromUid) previous.toUid else previous.fromUid
+        val targetUid = rawOpponentUid?.takeIf { it in cur.friendUids && it !in cur.blockedUids }
+        return createChallenge(higherScore, targetUid)
     }
 
     override fun clearLastChallengeOutcome() {

@@ -278,6 +278,16 @@
     </plurals>
     <string name="menu_challenge_sub_offline">Offline. Try again</string>
     <string name="menu_challenge_send">SEND</string>
+    <string name="challenge_choose_friend">Choose a friend</string>
+    <string name="menu_challenge_sub_incoming_single">%1$s challenged you</string>
+    <plurals name="menu_challenge_sub_incoming">
+        <item quantity="one">%1$d challenge waiting</item>
+        <item quantity="other">%1$d challenges waiting</item>
+    </plurals>
+    <plurals name="menu_challenge_sub_waiting">
+        <item quantity="one">%1$d waiting in Compete</item>
+        <item quantity="other">%1$d waiting in Compete</item>
+    </plurals>
     <string name="challenge_toast_need_score">Reach a score of 10 first</string>
     <string name="challenge_toast_rate_limit">Too many challenges. Try again later</string>
     <string name="challenge_accept_also_friend">Also send %1$s a friend request</string>
@@ -295,13 +305,31 @@
     <string name="challenge_hud_target">BEAT %1$s %2$d</string>
     <string name="challenge_milestone_beaten">BEATEN!</string>
     <string name="challenge_result_win">You %1$d vs %2$s %3$d — YOU WIN</string>
-    <string name="challenge_result_short">%1$d short — try again (%2$d left)</string>
+    <string name="challenge_result_short">%1$d short, %2$d tries left</string>
     <string name="challenge_result_lost">You %1$d vs %2$s %3$d — Out of attempts</string>
     <string name="challenge_rematch">Rematch</string>
     <string name="challenge_btn_friend">Challenge a Friend</string>
     <string name="challenge_share_message">I scored %1$d in Twin — can you beat it in 3 tries? Code %2$s: %3$s</string>
     <string name="challenge_section_title">Challenges</string>
     <string name="challenge_empty">No active challenges yet.</string>
+    <string name="friend_challenge_btn">Challenge</string>
+    <string name="challenge_sent_to">Challenge sent to %1$s</string>
+    <string name="challenge_sent_undo">Undo</string>
+    <string name="challenge_also_share_link">Also share a link</string>
+    <string name="challenge_friend_add_first">Add %1$s as a friend first or share a challenge link</string>
+    <string name="challenge_section_incoming">Incoming</string>
+    <string name="challenge_section_sent">Sent</string>
+    <string name="challenge_section_finished">Finished</string>
+    <string name="challenge_incoming_empty">No incoming challenges right now.</string>
+    <string name="challenge_sent_empty">Challenge a friend above or share a code.</string>
+    <string name="challenge_finished_empty">Completed challenges appear here.</string>
+    <string name="challenge_waiting_on_friend">Waiting on %1$s</string>
+    <string name="challenge_waiting_on_open">Waiting for someone to accept</string>
+    <string name="challenge_tries_left_short">%1$d tries left</string>
+    <string name="challenge_you_won">You won</string>
+    <string name="challenge_opponent_won">%1$s won</string>
+    <string name="challenge_tied">Tied</string>
+    <string name="challenge_offline_empty">Offline — pull to refresh when connected.</string>
     <string name="rival_slayer_unlocked">Rival Slayer unlocked!</string>
     <string name="rival_slayer_title">Rival Slayer</string>
     <string name="rival_slayer_unlock_req">Win 5 Challenges (%1$d/5)</string>

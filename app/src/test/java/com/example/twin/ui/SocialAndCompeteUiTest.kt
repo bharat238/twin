@@ -23,6 +23,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
+import com.example.twin.domain.model.RunSummary
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.FriendRequestSource
@@ -495,4 +496,131 @@ class SocialAndCompeteUiTest {
         pump(10)
         composeRule.onNodeWithTag("skin_card_orb_rival_slayer").assertIsDisplayed()
     }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `compete friends tab supports challenging friend with 5s undo and playing incoming challenge`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        var startedIncomingRun = false
+
+        val fake = app.container.socialBackend as FakeSocialBackend
+        var rahulUid = ""
+        var incomingId = ""
+        runBlocking {
+            app.container.twinRepository.applyRunSummary(
+                RunSummary(
+                    runId = "compete-challenge-test-run",
+                    seed = 7,
+                    score = 60,
+                    passes = 60,
+                    nearMisses = 2,
+                    perfects = 1,
+                    maxSync = 2,
+                    durationMs = 25_000L,
+                    continued = false,
+                    deathLane = 0,
+                    deathX = 10.0,
+                    requiredSlewAtDeath = 0.2,
+                    timestampUtcMs = System.currentTimeMillis()
+                )
+            )
+            fake.deleteProfile()
+            val me = fake.createProfile("Alice", "orb_classic", 60, 5).getOrThrow()
+            val otherBackend = FakeSocialBackend(world = fake.world)
+            val rahul = otherBackend.createProfile("Rahul", "orb_teal", 45, 4).getOrThrow()
+            rahulUid = rahul.uid
+            fake.sendFriendRequest(rahul.uid, FriendRequestSource.CODE).getOrThrow()
+            val reqs = otherBackend.loadFriendRequests(forceRefresh = true).getOrThrow()
+            otherBackend.respondToFriendRequest(reqs.incoming.first().id, accept = true, block = false).getOrThrow()
+            fake.loadFriendRequests(forceRefresh = true).getOrThrow()
+            incomingId = otherBackend.createChallenge(52, me.uid).getOrThrow().id
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                CompeteScreen(
+                    container = app.container,
+                    initialTab = 1,
+                    onOpenProfile = {},
+                    onOpenSquadDetail = {},
+                    onOpenChallenge = {},
+                    onStartChallengeRun = { startedIncomingRun = true },
+                    onBack = {}
+                )
+            }
+        }
+        awaitTag("friend_challenge_$rahulUid")
+
+        // Tap CHALLENGE on Rahul's row -> creates targeted challenge and shows Undo banner
+        composeRule.onNodeWithTag("friend_challenge_$rahulUid").performClick()
+        awaitTag("challenge_sent_banner")
+        composeRule.onNodeWithTag("challenge_sent_undo").assertIsDisplayed()
+        assertTrue(runBlocking { fake.loadMyChallenges(forceRefresh = true).getOrThrow().any { it.toUid == rahulUid } })
+
+        // Tap Undo -> deletes the newly created sent challenge
+        composeRule.onNodeWithTag("challenge_sent_undo").performClick()
+        pump(10)
+        assertTrue(runBlocking { fake.loadMyChallenges(forceRefresh = true).getOrThrow().none { it.toUid == rahulUid } })
+
+        // Incoming challenge section shows PLAY button; tapping starts challenge run
+        awaitTag("challenge_incoming_play_$incomingId")
+        composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performClick()
+        pump(10)
+        assertTrue(startedIncomingRun)
+        assertEquals(incomingId, fake.activeChallenge.value?.challengeId)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `menu shows combined compete badge for requests plus incoming challenges and Choose a friend opens friends`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        var openedFriends = false
+
+        runBlocking {
+            fake.deleteProfile()
+            val me = fake.createProfile("Alice", "orb_classic", 60, 5).getOrThrow()
+
+            val friendBackend = FakeSocialBackend(world = fake.world)
+            val rahul = friendBackend.createProfile("Rahul", "orb_teal", 45, 4).getOrThrow()
+            fake.sendFriendRequest(rahul.uid, FriendRequestSource.CODE).getOrThrow()
+            val reqs = friendBackend.loadFriendRequests(forceRefresh = true).getOrThrow()
+            friendBackend.respondToFriendRequest(reqs.incoming.first().id, accept = true, block = false).getOrThrow()
+            fake.loadFriendRequests(forceRefresh = true).getOrThrow()
+            friendBackend.createChallenge(52, me.uid).getOrThrow()
+
+            val requesterBackend = FakeSocialBackend(world = fake.world)
+            requesterBackend.createProfile("Maya", "orb_teal", 30, 2).getOrThrow()
+            requesterBackend.sendFriendRequest(me.uid, FriendRequestSource.CODE).getOrThrow()
+            fake.loadFriendRequests(forceRefresh = true).getOrThrow()
+            fake.loadIncomingChallenges(forceRefresh = true).getOrThrow()
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                MenuScreen(
+                    container = app.container,
+                    profile = PlayerProfile(bestScore = 60, coins = 25),
+                    settings = GameSettings(),
+                    onPlay = {},
+                    onOpenRanking = {},
+                    onOpenSkins = {},
+                    onOpenSettings = {},
+                    onOpenPremium = {},
+                    onOpenCompeteFriends = { openedFriends = true },
+                    onExitApp = {}
+                )
+            }
+        }
+        awaitTag("menu_compete_badge")
+        composeRule.onNodeWithText("2").assertIsDisplayed()
+        awaitTag("menu_challenge_choose_friend")
+        composeRule.onNodeWithTag("menu_challenge_choose_friend").performClick()
+        pump(4)
+        assertTrue(openedFriends)
+    }
 }
+
+

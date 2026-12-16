@@ -9,6 +9,7 @@ import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.countActionableIncomingChallenges
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
 import com.example.twin.domain.social.FriendRequest
@@ -89,6 +90,9 @@ class FirebaseSocialBackend(
 
     private val _outgoingPendingUids = MutableStateFlow<Set<String>>(emptySet())
     override val outgoingPendingUids: StateFlow<Set<String>> = _outgoingPendingUids.asStateFlow()
+
+    private val _incomingChallengeCount = MutableStateFlow(0)
+    override val incomingChallengeCount: StateFlow<Int> = _incomingChallengeCount.asStateFlow()
 
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
@@ -172,6 +176,7 @@ class FirebaseSocialBackend(
             activeChallengeState = _activeChallenge,
             lastChallengeOutcomeState = _lastChallengeOutcome,
             lastPassedRivalState = _lastPassedRival,
+            incomingChallengeCountState = _incomingChallengeCount,
             onChallengeWinMilestone = onChallengeWinMilestone,
             crashReporter = crashReporter,
             onError = { recordBackendError(it) },
@@ -190,6 +195,7 @@ class FirebaseSocialBackend(
                     _pendingRequestCount.value = 0
                     _pendingRequestPreviewName.value = null
                     _outgoingPendingUids.value = emptySet()
+                    _incomingChallengeCount.value = 0
                     return@withContext
                 }
                 if (cur.hasProfile() && authUser != null) {
@@ -198,6 +204,11 @@ class FirebaseSocialBackend(
             }
             _profile.value = cur.toSocialProfile(isLocalOnly = false)
             _pendingRequestCount.value = cur.pendingRequestCount
+            _incomingChallengeCount.value = countActionableIncomingChallenges(
+                challenges = cur.challengesCache,
+                myUid = cur.uid,
+                nowMs = System.currentTimeMillis()
+            )
             if (cur.pendingInviteRaw.isNotBlank()) {
                 _pendingInvite.value = CodeUtils.parseInviteFromInput(cur.pendingInviteRaw)
             }
@@ -500,6 +511,7 @@ class FirebaseSocialBackend(
                 _pendingRequestCount.value = 0
                 _pendingRequestPreviewName.value = null
                 _outgoingPendingUids.value = emptySet()
+                _incomingChallengeCount.value = 0
                 return@withLock Result.success(Unit)
             }
             val uid = auth().currentUser?.uid ?: cur.uid
@@ -544,6 +556,7 @@ class FirebaseSocialBackend(
                 _pendingRequestCount.value = 0
                 _pendingRequestPreviewName.value = null
                 _outgoingPendingUids.value = emptySet()
+                _incomingChallengeCount.value = 0
                 store.clearIdentityAndCaches()
                 refreshBackendStatus(uidOverride = null, clearError = true)
             }.onFailure {
@@ -1125,6 +1138,12 @@ class FirebaseSocialBackend(
 
     override suspend fun loadMyChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> =
         squadsAndChallenges.loadMyChallenges(forceRefresh)
+
+    override suspend fun loadIncomingChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> =
+        squadsAndChallenges.loadIncomingChallenges(forceRefresh)
+
+    override suspend fun deleteChallenge(challengeId: String): Result<Unit> =
+        squadsAndChallenges.deleteChallenge(challengeId)
 
     override suspend fun createRematch(previous: ChallengeRecord): Result<ChallengeRecord> =
         squadsAndChallenges.createRematch(previous)

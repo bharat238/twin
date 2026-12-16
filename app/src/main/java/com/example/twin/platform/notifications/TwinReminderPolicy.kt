@@ -3,14 +3,18 @@ package com.example.twin.platform.notifications
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.ChallengeStatus
+import com.example.twin.domain.social.ChallengeWaitingFor
+import com.example.twin.domain.social.ChallengeWinner
 import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.social.WeekClock
+import com.example.twin.domain.social.challengeView
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
 enum class ReminderKind {
     CHALLENGE_EXPIRING,
+    CHALLENGE_RESULT_READY,
     FRIEND_PASSED,
     SQUAD_SUNDAY_FINALE,
     WORLD_RANK,
@@ -108,25 +112,38 @@ object TwinReminderPolicy {
         bestFriendAheadScore: Int?,
         pendingRequestCount: Int
     ): ReminderCandidate? {
-        // Priority 1: Challenge expiring or active
+        // Priority 1: Incoming challenge with tries left (expiring soonest first)
         if (state.notifyChallenges && state.hasProfile()) {
             val activeChallenge = findPriorityChallenge(state.challengesCache, state.uid, nowMs)
             if (activeChallenge != null) {
                 val msLeft = (activeChallenge.expiresAtMs - nowMs).coerceAtLeast(0L)
-                val isExpiring = msLeft <= SocialConfig.REMINDER_EXPIRING_SOON_MS
-                val challengerName = if (activeChallenge.fromUid == state.uid) {
-                    activeChallenge.toName ?: "your friend"
-                } else {
-                    activeChallenge.fromName
-                }
-                val title = if (isExpiring) "Challenge expiring soon" else "Challenge waiting"
-                val body = "Beat $challengerName's ${activeChallenge.targetScore} before time runs out."
+                val hoursLeft = (msLeft / 3_600_000L).coerceAtLeast(1L)
+                val triesLeft = activeChallenge.attemptsRemainingFor(state.uid)
                 return ReminderCandidate(
                     kind = ReminderKind.CHALLENGE_EXPIRING,
                     channel = ReminderChannel.CHALLENGES,
-                    title = title,
-                    body = body,
-                    deepLinkUri = "twin://join?c=${activeChallenge.code}"
+                    title = "${activeChallenge.fromName} challenged you: beat ${activeChallenge.targetScore}",
+                    body = "$triesLeft tries left · ${hoursLeft}h remaining.",
+                    deepLinkUri = "twin://compete?tab=friends"
+                )
+            }
+
+            val finishedSent = findFinishedSentChallenge(state.challengesCache, state.uid, nowMs)
+            if (finishedSent != null) {
+                val (ch, view) = finishedSent
+                val oppName = ch.toName ?: "Your friend"
+                val detail = when (view.winner) {
+                    ChallengeWinner.ME -> "You won (${view.myBest ?: ch.targetScore} vs ${view.theirBest ?: 0})."
+                    ChallengeWinner.THEM -> "$oppName beat your ${view.myBest ?: ch.targetScore} with ${view.theirBest ?: 0}."
+                    ChallengeWinner.TIE -> "Tied at ${view.myBest ?: ch.targetScore}."
+                    ChallengeWinner.NONE -> "Tap to view the challenge result."
+                }
+                return ReminderCandidate(
+                    kind = ReminderKind.CHALLENGE_RESULT_READY,
+                    channel = ReminderChannel.CHALLENGES,
+                    title = "$oppName finished your challenge",
+                    body = detail,
+                    deepLinkUri = "twin://compete?tab=friends"
                 )
             }
         }
@@ -226,8 +243,28 @@ object TwinReminderPolicy {
                 !ch.isExpiredAt(nowMs) &&
                     ch.status != ChallengeStatus.DONE &&
                     ch.fromUid != myUid &&
-                    ch.attemptsRemainingFor(myUid) > 0
+                    ch.attemptsRemainingFor(myUid) > 0 &&
+                    !ch.hasBeatenTarget(myUid)
             }
             .minByOrNull { it.expiresAtMs }
+    }
+
+    private fun findFinishedSentChallenge(
+        challenges: List<ChallengeRecord>,
+        myUid: String,
+        nowMs: Long
+    ): Pair<ChallengeRecord, com.example.twin.domain.social.ChallengeView>? {
+        return challenges
+            .asSequence()
+            .filter { ch ->
+                ch.fromUid == myUid &&
+                    ch.toUid != null &&
+                    nowMs - ch.createdAtMs <= SocialConfig.CHALLENGE_TTL_MS + SocialConfig.REMINDER_STALE_DATA_MS
+            }
+            .map { ch -> ch to challengeView(ch, myUid, nowMs) }
+            .firstOrNull { (_, view) ->
+                view.waitingFor == ChallengeWaitingFor.DONE &&
+                    view.winner != ChallengeWinner.NONE
+            }
     }
 }

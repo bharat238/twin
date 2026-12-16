@@ -19,6 +19,7 @@ import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.WeekClock
 import com.example.twin.engine.Config as EngineConfig
 import com.example.twin.platform.social.FakeSocialBackend
+import com.example.twin.platform.social.FakeSocialWorld
 import com.example.twin.platform.social.RawSocialPlayer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -26,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -423,4 +425,68 @@ class FriendsSquadsChallengesTest {
         assertEquals("Slower", standings[1].name)
         assertEquals(420_000L, standings[1].bestDurationMs)
     }
+
+    @Test
+    fun `targeted friend challenge full flow across two players sharing FakeSocialWorld`() = runTest {
+        var now = 1_796_200_000_000L
+        val world = FakeSocialWorld()
+        val backendA = FakeSocialBackend(store = InMemorySocialStore(), nowMs = { now }, world = world)
+        val backendB = FakeSocialBackend(store = InMemorySocialStore(), nowMs = { now }, world = world)
+
+        val profA = backendA.createProfile("Alice", "orb_classic", 65, 5).getOrThrow()
+        val profB = backendB.createProfile("Rahul", "orb_teal", 42, 3).getOrThrow()
+
+        // 1. Self & non-friend targeted challenges must fail
+        val selfErr = backendA.createChallenge(65, profA.uid).exceptionOrNull() as SocialException
+        assertEquals(SocialErrorReason.SELF_ACTION, selfErr.reason)
+
+        val nonFriendErr = backendA.createChallenge(65, profB.uid).exceptionOrNull() as SocialException
+        assertEquals(SocialErrorReason.FRIEND_REQUIRED, nonFriendErr.reason)
+
+        // 2. Establish mutual friendship via consent flow
+        backendA.sendFriendRequest(profB.uid, FriendRequestSource.CODE).getOrThrow()
+        val bReqs = backendB.loadFriendRequests(forceRefresh = true).getOrThrow()
+        assertEquals(1, bReqs.incoming.size)
+        backendB.respondToFriendRequest(bReqs.incoming.first().id, accept = true, block = false).getOrThrow()
+        backendA.loadFriendRequests(forceRefresh = true).getOrThrow()
+
+        // 3. A sends targeted challenge to B
+        val sent = backendA.createChallenge(65, profB.uid).getOrThrow()
+        assertEquals(profB.uid, sent.toUid)
+        assertNull(sent.toName)
+        assertEquals(ChallengeStatus.OPEN, sent.status)
+
+        // Non-creator B cannot delete A's challenge
+        val nonOwnerDel = backendB.deleteChallenge(sent.id).exceptionOrNull() as SocialException
+        assertEquals(SocialErrorReason.PERMISSION_DENIED, nonOwnerDel.reason)
+
+        // 4. B loads inbox -> badge = 1, plays & beats target -> badge drops to 0
+        val bInbox = backendB.loadIncomingChallenges(forceRefresh = true).getOrThrow()
+        assertEquals(1, bInbox.size)
+        assertEquals(sent.id, bInbox.first().id)
+        assertEquals(1, backendB.incomingChallengeCount.value)
+
+        backendB.startChallengeRun(bInbox.first())
+        val outcome = backendB.recordChallengeAttempt(72).getOrThrow()!!
+        assertTrue(outcome.won)
+        assertEquals(0, backendB.incomingChallengeCount.value)
+
+        // 5. A refreshes and sees DONE + Rahul's winning attempt
+        val aAll = backendA.loadMyChallenges(forceRefresh = true).getOrThrow()
+        val finishedForA = aAll.first { it.id == sent.id }
+        assertEquals(ChallengeStatus.DONE, finishedForA.status)
+        assertEquals("Rahul", finishedForA.toName)
+        assertEquals(listOf(72), finishedForA.attemptsFor(profB.uid))
+
+        // 6. Rematch while friends is targeted; rematch after removing friend falls back to open
+        val targetedRematch = backendA.createRematch(finishedForA).getOrThrow()
+        assertEquals(profB.uid, targetedRematch.toUid)
+        backendA.deleteChallenge(targetedRematch.id).getOrThrow()
+        assertTrue(backendA.loadMyChallenges(forceRefresh = true).getOrThrow().none { it.id == targetedRematch.id })
+
+        backendA.removeFriend(profB.uid).getOrThrow()
+        val openRematch = backendA.createRematch(finishedForA).getOrThrow()
+        assertNull(openRematch.toUid)
+    }
 }
+

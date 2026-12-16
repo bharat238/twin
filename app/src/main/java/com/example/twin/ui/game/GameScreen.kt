@@ -334,7 +334,14 @@ fun GameScreen(
                             if (rec != null) {
                                 container.socialBackend.createRematch(rec)
                                     .onSuccess { rematch ->
-                                        shareChallengeRecord(context, rematch)
+                                        if (rematch.toUid != null) {
+                                            val oppName = rec.fromName.takeIf { rec.fromUid == rematch.toUid }
+                                                ?: rec.toName
+                                                ?: "Friend"
+                                            challengeActionError = context.getString(R.string.challenge_sent_to, oppName)
+                                        } else {
+                                            shareChallengeRecord(context, rematch)
+                                        }
                                     }
                                     .onFailure { err ->
                                         challengeActionError = err.message

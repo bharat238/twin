@@ -99,7 +99,7 @@ test('P2: friendRequests enforce sender identity, reqId format, and recipient-on
   await assertSucceeds(bob.doc(`friendRequests/${reqId}`).update({ status: 'ACCEPTED' }));
 });
 
-test('BF3: challenge immutability, attempt bounds (0..400, max 3), and expiry', async () => {
+test('BF3: challenge immutability, attempt bounds (0..1000, max 3), and expiry', async () => {
   const futureExp = Date.now() + 3_600_000;
   const pastExp = 1_000_000;
 
@@ -165,12 +165,12 @@ test('BF3: challenge immutability, attempt bounds (0..400, max 3), and expiry', 
     bob.doc('challenges/ch1/attempts/alice_1').set({ uid: 'bob', score: 30, atMs: Date.now() })
   );
 
-  // Score 401 rejected
+  // Score 1001 rejected, 1000 accepted
   await assertFails(
-    bob.doc('challenges/ch1/attempts/bob_1').set({ uid: 'bob', score: 401, atMs: Date.now() })
+    bob.doc('challenges/ch1/attempts/bob_1').set({ uid: 'bob', score: 1001, atMs: Date.now() })
   );
 
-  // 3 valid attempts succeed, 4th rejected
+  // 3 valid attempts succeed (including 1000 cap), 4th rejected
   await assertSucceeds(
     bob.doc('challenges/ch1/attempts/bob_1').set({ uid: 'bob', score: 20, atMs: Date.now() })
   );
@@ -178,7 +178,7 @@ test('BF3: challenge immutability, attempt bounds (0..400, max 3), and expiry', 
     bob.doc('challenges/ch1/attempts/bob_2').set({ uid: 'bob', score: 28, atMs: Date.now() })
   );
   await assertSucceeds(
-    bob.doc('challenges/ch1/attempts/bob_3').set({ uid: 'bob', score: 35, atMs: Date.now() })
+    bob.doc('challenges/ch1/attempts/bob_3').set({ uid: 'bob', score: 1000, atMs: Date.now() })
   );
   await assertFails(
     bob.doc('challenges/ch1/attempts/bob_4').set({ uid: 'bob', score: 40, atMs: Date.now() })
@@ -260,3 +260,126 @@ test('BF5: directory scraping list queries without tight limit fail', async () =
   await assertSucceeds(bob.collection('users').limit(10).get());
   await assertFails(bob.collection('friendCodes').limit(5).get());
 });
+
+test('BF6: targeted challenges require mutual friend edge, valid timestamps, and block 3rd party attempts', async () => {
+  const nowMs = Date.now();
+  const validExpMs = nowMs + 172_800_000;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc('users/bob/friends/alice').set({ uid: 'alice', sinceMs: nowMs - 1000 });
+    await db.doc('challenges/chExpiredTargeted').set({
+      code: 'TW-CH-EXPD',
+      fromUid: 'alice',
+      fromName: 'Alice',
+      fromOrb: 'orb_classic',
+      targetScore: 30,
+      toUid: 'bob',
+      status: 'OPEN',
+      createdAtMs: 1000,
+      expiresAtMs: 1000 + 172_800_000
+    });
+  });
+
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+  const charlie = authedDb('charlie');
+
+  // 1. Targeted create succeeds when receiver lists sender as friend
+  await assertSucceeds(
+    alice.doc('challenges/targeted_ok').set({
+      code: 'TW-CH-TARG',
+      fromUid: 'alice',
+      fromName: 'Alice',
+      fromOrb: 'orb_classic',
+      targetScore: 42,
+      toUid: 'bob',
+      status: 'OPEN',
+      createdAtMs: nowMs,
+      expiresAtMs: validExpMs
+    })
+  );
+
+  // 2. Targeted create fails when receiver does NOT list sender as friend
+  await assertFails(
+    alice.doc('challenges/targeted_nonfriend').set({
+      code: 'TW-CH-NOFR',
+      fromUid: 'alice',
+      fromName: 'Alice',
+      fromOrb: 'orb_classic',
+      targetScore: 42,
+      toUid: 'charlie',
+      status: 'OPEN',
+      createdAtMs: nowMs,
+      expiresAtMs: validExpMs
+    })
+  );
+
+  // 3. Targeted create fails if sender sets toName or toOrb at creation
+  await assertFails(
+    alice.doc('challenges/targeted_with_toname').set({
+      code: 'TW-CH-NAME',
+      fromUid: 'alice',
+      fromName: 'Alice',
+      fromOrb: 'orb_classic',
+      targetScore: 42,
+      toUid: 'bob',
+      toName: 'Bob',
+      status: 'OPEN',
+      createdAtMs: nowMs,
+      expiresAtMs: validExpMs
+    })
+  );
+
+  // 4. Self-challenge and invalid expiry rejected
+  await assertFails(
+    alice.doc('challenges/targeted_self').set({
+      code: 'TW-CH-SELF',
+      fromUid: 'alice',
+      fromName: 'Alice',
+      fromOrb: 'orb_classic',
+      targetScore: 42,
+      toUid: 'alice',
+      status: 'OPEN',
+      createdAtMs: nowMs,
+      expiresAtMs: validExpMs
+    })
+  );
+  await assertFails(
+    alice.doc('challenges/targeted_bad_exp').set({
+      code: 'TW-CH-BEXP',
+      fromUid: 'alice',
+      fromName: 'Alice',
+      fromOrb: 'orb_classic',
+      targetScore: 42,
+      toUid: 'bob',
+      status: 'OPEN',
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + 60_000
+    })
+  );
+
+  // 5. Third party cannot attempt targeted challenge, target can attempt directly, expired rejected
+  await assertFails(
+    charlie.doc('challenges/targeted_ok/attempts/charlie_1').set({
+      uid: 'charlie',
+      score: 50,
+      atMs: Date.now()
+    })
+  );
+  await assertSucceeds(
+    bob.doc('challenges/targeted_ok/attempts/bob_1').set({
+      uid: 'bob',
+      score: 45,
+      atMs: Date.now()
+    })
+  );
+  await assertFails(
+    bob.doc('challenges/chExpiredTargeted/attempts/bob_1').set({
+      uid: 'bob',
+      score: 45,
+      atMs: Date.now()
+    })
+  );
+});
+

@@ -182,22 +182,43 @@ service cloud.firestore {
         && request.resource.data.fromUid == request.auth.uid
         && validScore(request.resource.data.targetScore)
         && request.resource.data.targetScore >= 10
-        && request.resource.data.toUid == null
+        && (
+          request.resource.data.toUid == null
+          || (
+            request.resource.data.toUid is string
+            && request.resource.data.toUid != request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(request.resource.data.toUid)/friends/$(request.auth.uid))
+          )
+        )
         && request.resource.data.status == "OPEN"
         && request.resource.data.createdAtMs is int
+        && request.resource.data.createdAtMs >= request.time.toMillis() - 600000
+        && request.resource.data.createdAtMs <= request.time.toMillis() + 600000
         && request.resource.data.expiresAtMs is int
+        && request.resource.data.expiresAtMs == request.resource.data.createdAtMs + 172800000
         && request.resource.data.keys().hasOnly([
           "code", "fromUid", "fromName", "fromOrb", "targetScore", "toUid", "status", "createdAtMs", "expiresAtMs"
         ]);
       allow update: if signedIn()
-        && resource.data.toUid == null
         && resource.data.fromUid != request.auth.uid
         && request.time.toMillis() < resource.data.expiresAtMs
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          "toUid", "toName", "toOrb", "status"
-        ])
-        && request.resource.data.toUid == request.auth.uid
-        && request.resource.data.status == "ACCEPTED";
+        && (
+          (
+            resource.data.toUid == null
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              "toUid", "toName", "toOrb", "status"
+            ])
+            && request.resource.data.toUid == request.auth.uid
+            && request.resource.data.status == "ACCEPTED"
+          )
+          || (
+            resource.data.toUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              "toName", "toOrb", "status"
+            ])
+            && request.resource.data.status in ["ACCEPTED", "DONE"]
+          )
+        );
       allow delete: if signedIn() && resource.data.fromUid == request.auth.uid;
 
       match /attempts/{attemptDocId} {
