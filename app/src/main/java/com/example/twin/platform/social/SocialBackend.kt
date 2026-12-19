@@ -5,18 +5,23 @@ import com.example.twin.domain.social.ActiveChallengeRun
 import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
+import com.example.twin.domain.social.CountryUtils
 import com.example.twin.domain.social.FriendLookupResult
 import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GoogleSignInResult
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.PassedRivalInfo
 import com.example.twin.domain.social.PendingInvite
+import com.example.twin.domain.social.PlayerPublicProfile
+import com.example.twin.domain.social.PlayerSearchResult
 import com.example.twin.domain.social.ReportReason
 import com.example.twin.domain.social.RivalPromptInfo
 import com.example.twin.domain.social.SocialProfile
 import com.example.twin.domain.social.SquadDetail
 import com.example.twin.domain.social.SquadSummary
+import com.example.twin.domain.social.WorldLeaderboardSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -47,20 +52,33 @@ interface SocialBackend {
         nickname: String,
         avatarOrb: String,
         localBestScore: Int,
-        lifetimeRuns: Int
+        lifetimeRuns: Int,
+        country: String = CountryUtils.defaultCountryCode(),
+        discoverable: Boolean = true
     ): Result<SocialProfile>
 
-    suspend fun updateProfile(nickname: String, avatarOrb: String): Result<SocialProfile>
+    suspend fun updateProfile(
+        nickname: String,
+        avatarOrb: String,
+        discoverable: Boolean? = null,
+        country: String? = null
+    ): Result<SocialProfile>
+    suspend fun setDiscoverable(discoverable: Boolean): Result<SocialProfile>
     suspend fun submitBest(score: Int, lifetimeRuns: Int? = null, durationMs: Long = 0L): Result<Unit>
     suspend fun flushPendingBest(): Result<Unit>
     suspend fun deleteProfile(): Result<Unit>
+    suspend fun reauthenticateWithGoogleAndDelete(idToken: String): Result<Unit>
+    suspend fun signInOrLinkWithGoogle(idToken: String, confirmSwitch: Boolean = false): Result<GoogleSignInResult>
+    suspend fun signOutSocial(clearDeviceCredentialState: (suspend () -> Unit)? = null): Result<Unit>
+    suspend fun getPlayerPublicProfile(targetUid: String): Result<PlayerPublicProfile>
 
     suspend fun markLocalProfileNoticeSeen()
     suspend fun queuePendingInvite(raw: String)
     suspend fun clearPendingInvite()
 
-    // P2: Friends (consent-based request flow)
+    // P2 / M1: Friends (code + name search + consent-based request flow)
     suspend fun findPlayerByCode(rawCode: String): Result<FriendLookupResult>
+    suspend fun searchPlayersByName(query: String): Result<List<PlayerSearchResult>>
     suspend fun sendFriendRequest(
         targetUid: String,
         source: FriendRequestSource = FriendRequestSource.CODE
@@ -75,6 +93,11 @@ interface SocialBackend {
         metric: LeaderboardMetric,
         forceRefresh: Boolean = false
     ): Result<FriendsLeaderboardSnapshot>
+    suspend fun loadWorldLeaderboard(
+        metric: LeaderboardMetric,
+        countryCode: String? = null,
+        forceRefresh: Boolean = false
+    ): Result<WorldLeaderboardSnapshot>
     suspend fun removeFriend(targetUid: String): Result<Unit>
     suspend fun blockUser(targetUid: String): Result<Unit>
     suspend fun reportUser(targetUid: String, reason: ReportReason): Result<Unit>
@@ -108,6 +131,10 @@ interface SocialBackend {
 
     // P5/P6 Helpers
     suspend fun bestFriendRival(myBest: Int): RivalPromptInfo?
-    suspend fun checkAndRecordRankImprovement(newScore: Int): PassedRivalInfo?
+    suspend fun checkAndRecordRankImprovement(newScore: Int, previousBest: Int? = null): PassedRivalInfo?
     fun clearPassedRival()
+
+    // M5: Optional FCM push token (owner-only users/{uid}/private/fcm)
+    suspend fun syncFcmToken(token: String? = null): Result<Unit>
+    suspend fun clearFcmToken(): Result<Unit>
 }

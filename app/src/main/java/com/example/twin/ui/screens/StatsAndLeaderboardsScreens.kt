@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.twin.di.AppContainer
+import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.platform.games.GamesIds
 import com.example.twin.platform.games.LeaderboardSpan
 import com.example.twin.platform.games.LeaderboardView
@@ -69,7 +70,10 @@ import kotlinx.coroutines.launch
 fun WorldLeaderboardBody(
     container: AppContainer,
     refreshNonce: Int,
-    onRefreshRequested: () -> Unit
+    onRefreshRequested: () -> Unit,
+    showCommunityWorldBoard: Boolean = false,
+    onOpenProfile: () -> Unit = {},
+    onChallengeSent: (ChallengeRecord, String) -> Unit = { _, _ -> }
 ) {
     val colors = LocalTwinColors.current
     val context = LocalContext.current
@@ -122,6 +126,17 @@ fun WorldLeaderboardBody(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (showCommunityWorldBoard) {
+            CommunityWorldBoardSection(
+                container = container,
+                refreshNonce = refreshNonce,
+                myBestScore = localBest,
+                onOpenProfile = onOpenProfile,
+                onChallengeSent = onChallengeSent
+            )
+        }
+
+        if (!showCommunityWorldBoard || GamesIds.isConfigured()) {
         TwinSegmentedControl(
             options = listOf(
                 LeaderboardSpan.ALL_TIME to stringResource(R.string.lb_tab_all_time),
@@ -334,6 +349,7 @@ fun WorldLeaderboardBody(
                     }
                 }
             }
+        }
         }
 
         TwinCard {

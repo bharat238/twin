@@ -183,11 +183,17 @@ object CodeUtils {
         val uri = runCatching { Uri.parse(raw) }.getOrNull()
         val refParam = runCatching { uri?.getQueryParameter("referrer") }.getOrNull()
         if (!refParam.isNullOrBlank()) return refParam
-        val lastSeg = uri?.lastPathSegment
+        val codeParam = runCatching { uri?.getQueryParameter("code") }.getOrNull()
+        if (!codeParam.isNullOrBlank()) return codeParam
+        val lastSeg = runCatching { uri?.lastPathSegment }.getOrNull()
         if (!lastSeg.isNullOrBlank()) return lastSeg
         val idx = raw.indexOf("referrer=")
         if (idx >= 0) {
             return raw.substring(idx + "referrer=".length).substringBefore('&')
+        }
+        val codeMatch = Regex("[?&]code=([^&]+)").find(raw)
+        if (codeMatch != null) {
+            return codeMatch.groupValues[1]
         }
         return raw.substringAfterLast('/')
     }
@@ -310,5 +316,56 @@ object NicknameValidator {
             }
         }
         return false
+    }
+
+    fun normalizeSearchQuery(raw: String): String? {
+        val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+        if (cleaned.length < SocialConfig.NAME_SEARCH_MIN_CHARS) return null
+        if (cleaned.length > SocialConfig.NICKNAME_MAX_LENGTH) {
+            return cleaned.take(SocialConfig.NICKNAME_MAX_LENGTH).lowercase()
+        }
+        val allowed = cleaned.all { ch ->
+            ch.isLetterOrDigit() || ch == ' ' || ch == '_' || ch == '-' || ch == '.'
+        }
+        if (!allowed) return null
+        val nonSpace = cleaned.filter { !it.isWhitespace() }
+        if (nonSpace.length < SocialConfig.NAME_SEARCH_MIN_CHARS) return null
+        return cleaned.lowercase()
+    }
+}
+
+object CountryUtils {
+    private val isoRegex = Regex("^[A-Z]{2}$")
+
+    fun defaultCountryCode(locale: java.util.Locale = java.util.Locale.getDefault()): String {
+        val code = locale.country.trim().uppercase()
+        return if (isoRegex.matches(code)) code else SocialConfig.DEFAULT_COUNTRY_CODE
+    }
+
+    fun normalizeCountryCode(raw: String?): String {
+        val code = raw?.trim()?.uppercase().orEmpty()
+        return if (isoRegex.matches(code)) code else defaultCountryCode()
+    }
+
+    fun flagEmoji(countryCode: String): String {
+        val code = normalizeCountryCode(countryCode)
+        val first = Character.codePointAt(code, 0) - 'A'.code + 0x1F1E6
+        val second = Character.codePointAt(code, 1) - 'A'.code + 0x1F1E6
+        return String(Character.toChars(first)) + String(Character.toChars(second))
+    }
+
+    fun displayName(countryCode: String): String {
+        val norm = normalizeCountryCode(countryCode)
+        return runCatching {
+            java.util.Locale("", norm).getDisplayCountry(java.util.Locale.ENGLISH)
+                .takeIf { it.isNotBlank() } ?: norm
+        }.getOrDefault(norm)
+    }
+
+    fun selectableCountries(): List<Pair<String, String>> {
+        val featured = listOf("IN", "US", "GB", "CA", "AU", "SG", "DE", "FR", "JP", "KR", "BR", "ID", "PH", "AE", "ZA")
+        val allIso = java.util.Locale.getISOCountries().toList()
+        val ordered = (featured + allIso.filterNot { it in featured }).distinct()
+        return ordered.map { code -> code to displayName(code) }
     }
 }

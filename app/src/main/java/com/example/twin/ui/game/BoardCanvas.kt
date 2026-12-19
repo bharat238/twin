@@ -253,6 +253,10 @@ fun BoardCanvas(
         val showChallengeLine = snap.phase == Phase.PLAYING &&
             uiStateSnapshot.activeChallengeTargetScore != null &&
             snap.score < uiStateSnapshot.activeChallengeTargetScore
+        val showRivalLine = snap.phase == Phase.PLAYING &&
+            uiStateSnapshot.activeChallengeTargetScore == null &&
+            uiStateSnapshot.rivalTargetScore != null &&
+            snap.score < uiStateSnapshot.rivalTargetScore
 
         translate(left = offsetX, top = 0f) {
             scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero) {
@@ -274,6 +278,7 @@ fun BoardCanvas(
                                 hasSideGutters = offsetX > 1f,
                                 showBestLine = showBestLine,
                                 showChallengeLine = showChallengeLine,
+                                showRivalLine = showRivalLine,
                                 bestDashEffect = bestDashEffect,
                                 settings = settings,
                                 trailStyle = trailStyle,
@@ -296,6 +301,7 @@ fun BoardCanvas(
                         hasSideGutters = offsetX > 1f,
                         showBestLine = showBestLine,
                         showChallengeLine = showChallengeLine,
+                        showRivalLine = showRivalLine,
                         bestDashEffect = bestDashEffect,
                         settings = settings,
                         trailStyle = trailStyle,
@@ -327,6 +333,7 @@ private fun DrawScope.drawBoardContent(
     hasSideGutters: Boolean,
     showBestLine: Boolean,
     showChallengeLine: Boolean,
+    showRivalLine: Boolean,
     bestDashEffect: PathEffect,
     settings: GameSettings,
     trailStyle: OrbTrailStyle,
@@ -387,6 +394,15 @@ private fun DrawScope.drawBoardContent(
             start = Offset(2f, chY),
             end = Offset(98f, chY),
             strokeWidth = 0.65f,
+            pathEffect = bestDashEffect
+        )
+    } else if (showRivalLine) {
+        val rivalY = (orbScreenY * 0.34f).coerceAtLeast(24f)
+        drawLine(
+            color = pal.orbB.copy(alpha = 0.42f),
+            start = Offset(2f, rivalY),
+            end = Offset(98f, rivalY),
+            strokeWidth = 0.55f,
             pathEffect = bestDashEffect
         )
     }

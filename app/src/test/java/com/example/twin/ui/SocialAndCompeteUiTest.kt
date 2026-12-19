@@ -30,7 +30,11 @@ import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.social.WeekClock
+import android.content.Context
+import com.example.twin.platform.social.CredentialManagerGoogleIdTokenProvider
 import com.example.twin.platform.social.FakeSocialBackend
+import com.example.twin.platform.social.GoogleIdTokenOutcome
+import com.example.twin.platform.social.GoogleIdTokenProvider
 import com.example.twin.platform.social.RawSocialPlayer
 import com.example.twin.ui.nav.TwinNavHost
 import com.example.twin.ui.screens.ChallengeScreen
@@ -63,8 +67,12 @@ class SocialAndCompeteUiTest {
     fun tearDown() {
         runBlocking {
             val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+            app.container.googleIdTokenProvider = CredentialManagerGoogleIdTokenProvider()
             app.container.settingsRepository.resetAll()
-            (app.container.socialBackend as? FakeSocialBackend)?.deleteProfile()
+            (app.container.socialBackend as? FakeSocialBackend)?.let {
+                it.forceNextDeleteRequiresReauth = false
+                it.deleteProfile()
+            }
         }
     }
 
@@ -131,10 +139,10 @@ class SocialAndCompeteUiTest {
         composeRule.onNodeWithTag("profile_create_submit_button").assertIsEnabled()
         composeRule.onNodeWithTag("profile_create_submit_button").performClick()
 
-        awaitTag("profile_friend_code_text")
-        awaitTag("profile_local_notice")
-        composeRule.onNodeWithTag("profile_friend_code_text").assertIsDisplayed()
-        composeRule.onNodeWithTag("profile_local_notice").assertIsDisplayed()
+        awaitTag("profile_post_create_code_card")
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("profile_friend_code_text").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_local_notice").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -172,6 +180,7 @@ class SocialAndCompeteUiTest {
 
         composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithTag("compete_challenges_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("SQUADS").performScrollTo()
 
         composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithText("SQUADS").performClick()
@@ -554,6 +563,9 @@ class SocialAndCompeteUiTest {
         awaitTag("friend_challenge_$rahulUid")
 
         // Tap CHALLENGE on Rahul's row -> creates targeted challenge and shows Undo banner
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("friend_challenge_$rahulUid").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("friend_challenge_$rahulUid").performClick()
         awaitTag("challenge_sent_banner")
         composeRule.onNodeWithTag("challenge_sent_undo").assertIsDisplayed()
@@ -566,7 +578,9 @@ class SocialAndCompeteUiTest {
 
         // Incoming challenge section shows PLAY button; tapping starts challenge run
         awaitTag("challenge_incoming_play_$incomingId")
+        composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performClick()
         val playWaitStart = System.currentTimeMillis()
         while (!startedIncomingRun && System.currentTimeMillis() - playWaitStart < 5_000L) {
@@ -683,6 +697,258 @@ class SocialAndCompeteUiTest {
         awaitTag("profile_unavailable_card")
         composeRule.onNodeWithText("Online features unavailable").assertIsDisplayed()
     }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `friends name search debounces, shows results and empty state, and sends NAME_SEARCH request`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val peer = FakeSocialBackend(world = fake.world)
+        var targetUid = ""
+        runBlocking {
+            fake.deleteProfile()
+            fake.createProfile("PlayerMe", "orb_classic", 60, 4).getOrThrow()
+            targetUid = peer.createProfile("Rahul", "orb_teal", 85, 5, country = "IN", discoverable = true)
+                .getOrThrow().uid
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                CompeteScreen(
+                    container = app.container,
+                    initialTab = 1,
+                    onOpenProfile = {},
+                    onOpenSquadDetail = {},
+                    onOpenChallenge = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        awaitTag("friends_search")
+        composeRule.onNodeWithTag("friends_search").performTextInput("ra")
+        awaitTag("friends_search_min_chars")
+
+        composeRule.onNodeWithTag("friends_search").performTextInput("h")
+        pump(35, stepMs = 20L)
+        awaitTag("friends_search_row_$targetUid")
+        composeRule.onNodeWithTag("friends_search_add_$targetUid").performClick()
+        awaitTag("friends_search_requested_$targetUid")
+        assertEquals(
+            FriendRequestSource.NAME_SEARCH,
+            fake.getAllFriendRequests().firstOrNull { it.toUid == targetUid }?.source
+        )
+
+        composeRule.onNodeWithTag("friends_search").performTextInput("zzzz")
+        pump(35, stepMs = 20L)
+        awaitTag("friends_search_empty")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `profile screen post-create code prompt, country picker, and discoverable toggle work end to end`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val friend = FakeSocialBackend(world = fake.world)
+        var friendCode = ""
+        runBlocking {
+            fake.deleteProfile()
+            friendCode = friend.createProfile("Neha", "orb_teal", 75, 4).getOrThrow().friendCode
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                ProfileScreen(container = app.container, onBack = {})
+            }
+        }
+
+        awaitTag("profile_nickname_input")
+        composeRule.onNodeWithTag("profile_nickname_input").performTextInput("Bharat")
+        pump(4)
+        composeRule.onNodeWithTag("profile_country_button").performClick()
+        pump(4)
+        awaitTag("profile_country_dialog")
+        composeRule.onNodeWithTag("profile_country_option_US").performClick()
+        pump(6)
+        awaitTag("profile_discoverable_toggle")
+        composeRule.onNodeWithTag("profile_create_submit_button").performClick()
+        pump(6)
+
+        awaitTag("profile_post_create_code_card")
+        assertEquals("US", fake.profile.value?.country)
+
+        composeRule.onNodeWithTag("profile_post_create_code_input").performTextInput(friendCode)
+        pump(4)
+        composeRule.onNodeWithTag("profile_post_create_find_button").performClick()
+        awaitTag("profile_post_create_confirm_button")
+        composeRule.onNodeWithTag("profile_post_create_confirm_button").performClick()
+        awaitTagGone("profile_post_create_confirm_button")
+        assertTrue(friend.profile.value!!.uid in fake.outgoingPendingUids.value)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `google sign-in restores cloud profile, displays coins notice and visibility preview, and signs out`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val peerCloud = FakeSocialBackend(world = fake.world)
+        runBlocking {
+            fake.deleteProfile()
+            peerCloud.signInOrLinkWithGoogle("tok_restored_user").getOrThrow()
+            peerCloud.createProfile("CloudHero", "orb_teal", 140, 10, country = "IN").getOrThrow()
+        }
+        var cleared = false
+        app.container.googleIdTokenProvider = object : GoogleIdTokenProvider {
+            override suspend fun requestGoogleIdToken(context: Context): GoogleIdTokenOutcome =
+                GoogleIdTokenOutcome.Success("tok_restored_user")
+            override suspend fun clearCredentialState(context: Context) {
+                cleared = true
+            }
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                ProfileScreen(container = app.container, onBack = {})
+            }
+        }
+
+        awaitTag("profile_google_signin_button")
+        composeRule.onNodeWithTag("profile_coins_local_notice").assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_google_signin_button").performClick()
+
+        awaitTag("profile_restored_banner")
+        composeRule.onNodeWithTag("profile_display_name").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("profile_post_create_code_card").fetchSemanticsNodes().size)
+
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("profile_public_preview_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_signout_button").performScrollTo().assertIsDisplayed()
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("profile_signout_button").performClick()
+        awaitTag("profile_google_signin_button")
+        assertTrue(cleared)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `google collision shows switch dialog, confirms switch, and reauth delete completes`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val otherCloud = FakeSocialBackend(world = fake.world)
+        runBlocking {
+            fake.deleteProfile()
+            otherCloud.signInOrLinkWithGoogle("tok_existing_cloud").getOrThrow()
+            otherCloud.createProfile("RealCloud", "orb_ember", 180, 15).getOrThrow()
+            fake.createProfile("LocalAnon", "orb_classic", 20, 2).getOrThrow()
+        }
+        app.container.googleIdTokenProvider = object : GoogleIdTokenProvider {
+            override suspend fun requestGoogleIdToken(context: Context): GoogleIdTokenOutcome =
+                GoogleIdTokenOutcome.Success("tok_existing_cloud")
+            override suspend fun clearCredentialState(context: Context) = Unit
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                ProfileScreen(container = app.container, onBack = {})
+            }
+        }
+
+        awaitTag("profile_link_google_button")
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("profile_link_google_button").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("profile_link_google_button").performClick()
+
+        awaitTag("google_collision_dialog")
+        composeRule.onNodeWithTag("google_collision_confirm").performClick()
+        awaitTag("profile_restored_banner")
+        assertEquals("RealCloud", fake.profile.value?.name)
+
+        // Now force REAUTH_REQUIRED on delete and complete two-step + reauth confirmation
+        fake.forceNextDeleteRequiresReauth = true
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("profile_delete_button").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("profile_delete_button").performClick()
+        pump(4)
+        composeRule.onNodeWithText("CONFIRM", ignoreCase = true).performClick()
+        pump(4)
+        composeRule.onNodeWithText("DELETE FOREVER", ignoreCase = true).performClick()
+
+        awaitTag("profile_reauth_delete_dialog")
+        composeRule.onNodeWithTag("profile_reauth_delete_confirm").performClick()
+        awaitTag("profile_google_signin_button")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `google sign-in shows readable config error without crashing when web client id missing`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        runBlocking { app.container.socialBackend.deleteProfile() }
+        app.container.googleIdTokenProvider = CredentialManagerGoogleIdTokenProvider()
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                ProfileScreen(container = app.container, onBack = {})
+            }
+        }
+
+        awaitTag("profile_google_signin_button")
+        composeRule.onNodeWithTag("profile_google_signin_button").performClick()
+        awaitTag("profile_google_error")
+        composeRule.onNodeWithTag("profile_google_retry_button").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun `tapping friend row or squad member opens View player modal sheet with stats and actions`() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        val fake = app.container.socialBackend as FakeSocialBackend
+        val week = WeekClock.weekId(System.currentTimeMillis())
+        runBlocking {
+            fake.deleteProfile()
+            val me = fake.createProfile("MePlayer", "orb_classic", 50, 3).getOrThrow()
+            fake.seedTestPlayer(
+                RawSocialPlayer("u_inspect", "Sonia", "orb_teal", "TW-SONIA1", 112, week, 88, 100L, country = "IN")
+            )
+            fake.seedMutualFriendship(me.uid, "u_inspect")
+        }
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            TwinTheme {
+                CompeteScreen(
+                    container = app.container,
+                    initialTab = 1,
+                    onOpenProfile = {},
+                    onOpenSquadDetail = {},
+                    onOpenChallenge = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        awaitTag("friend_row_u_inspect")
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("friend_row_u_inspect").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("friend_row_u_inspect").performClick()
+
+        awaitTag("player_detail_sheet")
+        awaitTag("player_detail_name")
+        composeRule.onNodeWithTag("player_detail_code").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_detail_scores").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_detail_challenge_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_detail_report_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_detail_block_button").assertIsDisplayed()
+    }
 }
+
 
 

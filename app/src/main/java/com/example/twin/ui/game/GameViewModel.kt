@@ -61,6 +61,7 @@ data class GameUiState(
     val savedOfflineForSync: Boolean = false,
     val milestoneBannerText: String? = null,
     val milestoneBannerRes: Int? = null,
+    val milestoneBannerArg: String? = null,
     val calloutText: String? = null,
     val passedBestThisRun: Boolean = false,
     val showFirstDeathTip: Boolean = false,
@@ -73,7 +74,14 @@ data class GameUiState(
     val activeChallengeTargetScore: Int? = null,
     val challengeBeatenThisRun: Boolean = false,
     val challengeOutcome: ChallengeAttemptOutcome? = null,
-    val passedSquadRival: PassedRivalInfo? = null
+    val challengeRecordFailed: Boolean = false,
+    val pendingChallengeSyncScore: Int? = null,
+    val challengeRetryInFlight: Boolean = false,
+    val passedSquadRival: PassedRivalInfo? = null,
+    val rivalTargetUid: String? = null,
+    val rivalTargetName: String? = null,
+    val rivalTargetScore: Int? = null,
+    val rivalBeatenThisRun: Boolean = false
 )
 
 class GameViewModel(
@@ -107,8 +115,10 @@ class GameViewModel(
     private var lastSyncLevelObserved: Int = 0
     private var passedBestTriggeredThisRun: Boolean = false
     private var passedChallengeTriggeredThisRun: Boolean = false
+    private var passedRivalTriggeredThisRun: Boolean = false
     private var calloutJob: Job? = null
     private var milestoneJob: Job? = null
+    private var rivalLookupJob: Job? = null
 
     private var initSessionJob: Job? = null
     private var fpsCounter = 0
@@ -147,6 +157,7 @@ class GameViewModel(
         val savedPriorPerfects = savedStateHandle.get<Int>(KEY_PRIOR_PERFECTS) ?: 0
         val savedPriorDurationMs = savedStateHandle.get<Long>(KEY_PRIOR_DURATION_MS) ?: 0L
         val savedPriorBonusPaid = savedStateHandle.get<Boolean>(KEY_PRIOR_BONUS_PAID) ?: false
+        val savedIsChallenge = savedStateHandle.get<Boolean>(KEY_IS_CHALLENGE) ?: false
 
         // Only restore mid-run with progress or Game Over state; READY/0-score resets cleanly.
         val shouldSettleOrShowDead = savedPhase == Phase.DEAD ||
@@ -200,6 +211,7 @@ class GameViewModel(
         val continuePossible = savedPhase == Phase.DEAD &&
             !savedMastered &&
             !savedContinued &&
+            !savedIsChallenge &&
             savedScore >= AdPolicy.MIN_SCORE_FOR_CONTINUE
 
         _uiState.value = GameUiState(
@@ -265,6 +277,7 @@ class GameViewModel(
         savedStateHandle[KEY_DURATION_MS] = (snap.elapsedPlaySec * 1000.0).roundToInt().toLong()
         savedStateHandle[KEY_CONTINUED] = usedContinueThisRun
         savedStateHandle[KEY_WATCHED_REWARDED] = watchedRewardedThisRun
+        savedStateHandle[KEY_IS_CHALLENGE] = container.socialBackend.activeChallenge.value != null
         savedStateHandle[KEY_MASTERED] = snap.endReason == EndReason.MASTERED
         savedStateHandle[KEY_PRIOR_BONUS_PAID] = firstDeathPaidNewBestBonus
         firstDeathSummary?.let { prior ->
@@ -313,6 +326,9 @@ class GameViewModel(
         initSessionJob = viewModelScope.launch {
             val best = container.twinRepository.observeBestScore().first()
             _uiState.update { it.copy(bestScore = best) }
+            if (challenge == null) {
+                refreshRivalTarget(best)
+            }
         }
     }
 
@@ -323,7 +339,8 @@ class GameViewModel(
     }
 
     fun restartRun() {
-        if (_uiState.value.challengeOutcome != null) {
+        val st = _uiState.value
+        if (st.challengeOutcome != null || st.challengeRecordFailed) {
             container.socialBackend.clearActiveChallenge()
         }
         startRun(reuseSeed = false, overrideSeed = Engine.freshSeed())
@@ -389,6 +406,7 @@ class GameViewModel(
                 savedOfflineForSync = false,
                 milestoneBannerText = null,
                 milestoneBannerRes = null,
+                milestoneBannerArg = null,
                 calloutText = null,
                 passedBestThisRun = false,
                 showFirstDeathTip = false,
@@ -399,14 +417,49 @@ class GameViewModel(
                 activeChallengeTargetScore = challenge?.targetScore,
                 challengeBeatenThisRun = false,
                 challengeOutcome = null,
-                passedSquadRival = null
+                challengeRecordFailed = false,
+                pendingChallengeSyncScore = null,
+                challengeRetryInFlight = false,
+                passedSquadRival = null,
+                rivalTargetUid = if (challenge == null) it.rivalTargetUid else null,
+                rivalTargetName = if (challenge == null) it.rivalTargetName else null,
+                rivalTargetScore = if (challenge == null) it.rivalTargetScore else null,
+                rivalBeatenThisRun = false
             )
         }
         syncedRunId = null
         lastSyncLevelObserved = 0
         passedBestTriggeredThisRun = false
         passedChallengeTriggeredThisRun = false
+        passedRivalTriggeredThisRun = false
+        if (challenge == null) {
+            rivalLookupJob?.cancel()
+            rivalLookupJob = viewModelScope.launch {
+                val bestNow = maxOf(_uiState.value.bestScore, profile.value.bestScore)
+                refreshRivalTarget(bestNow)
+            }
+        }
         container.analytics.logEvent("run_start")
+    }
+
+    private suspend fun refreshRivalTarget(localBest: Int) {
+        if (container.socialBackend.activeChallenge.value != null || !container.socialBackend.isAvailable) {
+            _uiState.update {
+                it.copy(rivalTargetUid = null, rivalTargetName = null, rivalTargetScore = null)
+            }
+            return
+        }
+        val effectiveBest = maxOf(localBest, container.socialBackend.profile.value?.best ?: 0)
+        val rival = runCatching { container.socialBackend.bestFriendRival(effectiveBest) }.getOrNull()
+        if (container.socialBackend.activeChallenge.value == null) {
+            _uiState.update {
+                it.copy(
+                    rivalTargetUid = rival?.rivalUid,
+                    rivalTargetName = rival?.rivalName,
+                    rivalTargetScore = rival?.rivalScore
+                )
+            }
+        }
     }
 
     fun onPointerDown(normX: Double) {
@@ -514,8 +567,10 @@ class GameViewModel(
                 val curState = _uiState.value
                 val best = curState.bestScore
                 val chTarget = curState.activeChallengeTargetScore
+                val rivalTarget = curState.rivalTargetScore
                 var justPassedBest = false
                 var justBeatChallenge = false
+                var justPassedRival = false
                 if (!passedChallengeTriggeredThisRun && chTarget != null && event.score > chTarget) {
                     passedChallengeTriggeredThisRun = true
                     justBeatChallenge = true
@@ -526,6 +581,14 @@ class GameViewModel(
                     justPassedBest = true
                     container.audioEngine.playNewBest()
                     triggerMilestone(label = "NEW BEST!")
+                } else if (!passedRivalTriggeredThisRun && chTarget == null && rivalTarget != null && event.score > rivalTarget) {
+                    passedRivalTriggeredThisRun = true
+                    justPassedRival = true
+                    container.audioEngine.playNewBest()
+                    val rivalArg = curState.rivalTargetName?.uppercase()
+                    if (rivalArg != null) {
+                        triggerMilestone(label = null, resId = R.string.rival_milestone_passed, resArg = rivalArg)
+                    }
                 } else when (event.score) {
                     Config.OVERDRIVE_START -> triggerMilestone(label = null, resId = R.string.milestone_overdrive)
                     500 -> triggerMilestone(label = null, resId = R.string.milestone_hyper)
@@ -539,7 +602,8 @@ class GameViewModel(
                         score = event.score.coerceIn(0, Config.SCORE_CAP),
                         syncLevel = event.syncLevel,
                         passedBestThisRun = it.passedBestThisRun || justPassedBest,
-                        challengeBeatenThisRun = it.challengeBeatenThisRun || justBeatChallenge
+                        challengeBeatenThisRun = it.challengeBeatenThisRun || justBeatChallenge,
+                        rivalBeatenThisRun = it.rivalBeatenThisRun || justPassedRival
                     )
                 }
             }
@@ -594,9 +658,12 @@ class GameViewModel(
             mastered = isMastered
         )
         val hint = if (isMastered) "" else DeathHintEngine.pickHint(summary)
-        val canContinue = !isMastered && !usedContinueThisRun && safeScore >= AdPolicy.MIN_SCORE_FOR_CONTINUE
+        val isActiveChallenge = container.socialBackend.activeChallenge.value != null
+        val canContinue = !isMastered && !usedContinueThisRun && !isActiveChallenge &&
+            safeScore >= AdPolicy.MIN_SCORE_FOR_CONTINUE
 
         savedStateHandle[KEY_PHASE] = Phase.DEAD.name
+        savedStateHandle[KEY_IS_CHALLENGE] = isActiveChallenge
         savedStateHandle[KEY_RUN_ID] = summary.runId
         savedStateHandle[KEY_SEED] = summary.seed
         savedStateHandle[KEY_SCORE] = summary.score
@@ -698,9 +765,15 @@ class GameViewModel(
                 runCatching { container.crashReporter.recordNonFatal(t) }
             }
 
-            val challengeOutcome = if (container.socialBackend.activeChallenge.value != null) {
-                runCatching { container.socialBackend.recordChallengeAttempt(safeScore).getOrNull() }.getOrNull()
-            } else null
+            var challengeOutcome: ChallengeAttemptOutcome? = null
+            var challengeFailed = false
+            if (isActiveChallenge) {
+                val res = runCatching { container.socialBackend.recordChallengeAttempt(safeScore) }.getOrNull()
+                challengeOutcome = res?.getOrNull()
+                if (res == null || res.isFailure) {
+                    challengeFailed = true
+                }
+            }
 
             slowMoJob.join()
             if (engine.phase != Phase.DEAD || activeRunId != summary.runId) return@launch
@@ -713,19 +786,52 @@ class GameViewModel(
                     lastDeathSummary = summary,
                     deathHint = hint,
                     continueAvailable = canContinue,
-                    challengeOutcome = challengeOutcome ?: cur.challengeOutcome
+                    challengeOutcome = challengeOutcome ?: cur.challengeOutcome,
+                    challengeRecordFailed = challengeFailed,
+                    pendingChallengeSyncScore = if (challengeFailed) safeScore else null
                 )
             }
             scheduleButtonUnlock()
         }
     }
 
-    private fun triggerMilestone(label: String? = null, resId: Int? = null) {
+    fun retryPendingChallengeRecord() {
+        val st = _uiState.value
+        val pendingScore = st.pendingChallengeSyncScore ?: return
+        if (st.challengeRetryInFlight) return
+        _uiState.update { it.copy(challengeRetryInFlight = true) }
+        viewModelScope.launch {
+            val res = runCatching { container.socialBackend.recordChallengeAttempt(pendingScore) }.getOrNull()
+            val outcome = res?.getOrNull()
+            if (res != null && res.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        challengeRetryInFlight = false,
+                        challengeRecordFailed = false,
+                        pendingChallengeSyncScore = null,
+                        challengeOutcome = outcome ?: it.challengeOutcome
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(challengeRetryInFlight = false) }
+            }
+        }
+    }
+
+    private fun triggerMilestone(label: String? = null, resId: Int? = null, resArg: String? = null) {
         milestoneJob?.cancel()
-        _uiState.update { it.copy(milestoneBannerText = label, milestoneBannerRes = resId) }
+        _uiState.update {
+            it.copy(
+                milestoneBannerText = label,
+                milestoneBannerRes = resId,
+                milestoneBannerArg = resArg
+            )
+        }
         milestoneJob = viewModelScope.launch {
             delay(1_150L)
-            _uiState.update { it.copy(milestoneBannerText = null, milestoneBannerRes = null) }
+            _uiState.update {
+                it.copy(milestoneBannerText = null, milestoneBannerRes = null, milestoneBannerArg = null)
+            }
         }
     }
 
@@ -755,9 +861,9 @@ class GameViewModel(
                         durationMs = summary.durationMs
                     )
                 }
-                if (result.newBest) {
+                if (result.newBest || (container.socialBackend.profile.value != null && summary.score > 0)) {
                     val passed = runCatching {
-                        container.socialBackend.checkAndRecordRankImprovement(summary.score)
+                        container.socialBackend.checkAndRecordRankImprovement(summary.score, result.previousBest)
                     }.getOrNull()
                     if (passed != null) {
                         _uiState.update { it.copy(passedSquadRival = passed) }
@@ -941,5 +1047,6 @@ class GameViewModel(
         const val KEY_PRIOR_PERFECTS = "twin_vm_prior_perfects"
         const val KEY_PRIOR_DURATION_MS = "twin_vm_prior_duration_ms"
         const val KEY_PRIOR_BONUS_PAID = "twin_vm_prior_bonus_paid"
+        const val KEY_IS_CHALLENGE = "twin_vm_is_challenge"
     }
 }

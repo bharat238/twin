@@ -75,6 +75,7 @@ import com.example.twin.domain.social.ChallengeView
 import com.example.twin.domain.social.ChallengeWaitingFor
 import com.example.twin.domain.social.ChallengeWinner
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.CountryUtils
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
 import com.example.twin.domain.social.FriendRequest
@@ -84,6 +85,7 @@ import com.example.twin.domain.social.FriendsLeaderboardSnapshot
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
+import com.example.twin.domain.social.PlayerSearchResult
 import com.example.twin.domain.social.ReportReason
 import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.social.SocialErrorReason
@@ -131,6 +133,20 @@ fun CompeteScreen(
     var showCreateProfileSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     var sentChallengeUndoPair by remember { mutableStateOf<Pair<ChallengeRecord, String>?>(null) }
+
+    val pendingRequestCount by container.socialBackend.pendingRequestCount.collectAsStateWithLifecycle()
+    val incomingChallengeCount by container.socialBackend.incomingChallengeCount.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingRequestCount) {
+        if (pendingRequestCount == 0) {
+            com.example.twin.platform.notifications.TwinNotificationHelper.cancelFriendNotification(context)
+        }
+    }
+    LaunchedEffect(incomingChallengeCount) {
+        if (incomingChallengeCount == 0) {
+            com.example.twin.platform.notifications.TwinNotificationHelper.cancelChallengeNotification(context)
+        }
+    }
 
     LaunchedEffect(initialTab) {
         selectedTab = initialTab.coerceIn(0, 2)
@@ -235,13 +251,19 @@ fun CompeteScreen(
                     0 -> WorldLeaderboardBody(
                         container = container,
                         refreshNonce = refreshNonce,
-                        onRefreshRequested = { refreshNonce++ }
+                        onRefreshRequested = { refreshNonce++ },
+                        showCommunityWorldBoard = true,
+                        onOpenProfile = onOpenProfile,
+                        onChallengeSent = { rec, targetName ->
+                            sentChallengeUndoPair = rec to targetName
+                        }
                     )
 
                     1 -> FriendsTabBody(
                         container = container,
                         hasProfile = socialProfile != null,
                         myUid = socialProfile?.uid.orEmpty(),
+                        myName = socialProfile?.name.orEmpty(),
                         myFriendCode = socialProfile?.friendCode,
                         myBestScore = maxOf(localProfile.bestScore, socialProfile?.best ?: 0),
                         initialFriendCode = initialFriendCode,
@@ -369,6 +391,7 @@ private fun FriendsTabBody(
     container: AppContainer,
     hasProfile: Boolean,
     myUid: String,
+    myName: String,
     myFriendCode: String?,
     myBestScore: Int,
     initialFriendCode: String?,
@@ -439,10 +462,19 @@ private fun FriendsTabBody(
     var challenges by remember { mutableStateOf<List<ChallengeRecord>>(emptyList()) }
     var challengesLoadFailed by remember { mutableStateOf(false) }
     var challengeBusyUid by remember { mutableStateOf<String?>(null) }
+    var nameQuery by remember { mutableStateOf("") }
+    var searchNonce by remember { mutableIntStateOf(0) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchTooShort by remember { mutableStateOf(false) }
+    var searchOffline by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var searchResults by remember { mutableStateOf<List<PlayerSearchResult>>(emptyList()) }
+    var searchAddBusyUid by remember { mutableStateOf<String?>(null) }
     var confirmRemoveEntry by remember { mutableStateOf<FriendEntry?>(null) }
     var confirmBlockEntry by remember { mutableStateOf<FriendEntry?>(null) }
     var reportTargetEntry by remember { mutableStateOf<FriendEntry?>(null) }
     var reportTargetRequest by remember { mutableStateOf<FriendRequest?>(null) }
+    var detailTarget by remember { mutableStateOf<Pair<String, FriendRequestSource>?>(null) }
 
     fun mapSocialError(err: Throwable): String {
         return when ((err as? SocialException)?.reason) {
@@ -519,6 +551,58 @@ private fun FriendsTabBody(
         }
     }
 
+    var lastCompletedQuery by remember { mutableStateOf("") }
+
+    LaunchedEffect(nameQuery, refreshNonce, searchNonce, hasProfile) {
+        if (!hasProfile) return@LaunchedEffect
+        val trimmed = nameQuery.trim().replace(Regex("\\s+"), " ")
+        if (trimmed.isEmpty()) {
+            lastCompletedQuery = ""
+            searchTooShort = false
+            searchLoading = false
+            searchOffline = false
+            searchError = null
+            searchResults = emptyList()
+            return@LaunchedEffect
+        }
+        if (trimmed.length < SocialConfig.NAME_SEARCH_MIN_CHARS) {
+            lastCompletedQuery = ""
+            searchTooShort = true
+            searchLoading = false
+            searchOffline = false
+            searchError = null
+            searchResults = emptyList()
+            return@LaunchedEffect
+        }
+        val queryChanged = trimmed != lastCompletedQuery
+        searchTooShort = false
+        searchOffline = false
+        searchError = null
+        if (queryChanged) {
+            searchLoading = true
+            delay(SocialConfig.NAME_SEARCH_DEBOUNCE_MS)
+        }
+        container.socialBackend.searchPlayersByName(trimmed)
+            .onSuccess { list ->
+                lastCompletedQuery = trimmed
+                searchResults = list
+                searchOffline = false
+                searchError = null
+            }
+            .onFailure { err ->
+                searchResults = emptyList()
+                val reason = (err as? SocialException)?.reason
+                if (reason == SocialErrorReason.NETWORK_ERROR) {
+                    searchOffline = true
+                    searchError = null
+                } else {
+                    searchOffline = false
+                    searchError = err.message ?: context.getString(R.string.friends_search_error)
+                }
+            }
+        searchLoading = false
+    }
+
     val incomingRequests = requestsSnapshot?.incoming.orEmpty()
     if (incomingRequests.isNotEmpty()) {
         TwinCard(
@@ -552,6 +636,7 @@ private fun FriendsTabBody(
                         FriendRequestRow(
                             request = req,
                             busy = busyRequestId == req.id,
+                            onInspect = { detailTarget = req.fromUid to FriendRequestSource.CODE },
                             onAccept = {
                                 busyRequestId = req.id
                                 actionError = null
@@ -590,6 +675,205 @@ private fun FriendsTabBody(
                             },
                             onReport = { reportTargetRequest = req }
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    TwinCard(modifier = Modifier.testTag("friends_search_card")) {
+        Text(
+            text = stringResource(R.string.friends_search_title).uppercase(),
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.ink
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = nameQuery,
+            onValueChange = { if (it.length <= 24) nameQuery = it },
+            label = { Text(stringResource(R.string.friends_search_hint)) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("friends_search")
+        )
+        when {
+            searchTooShort -> {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.friends_search_min_chars),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    modifier = Modifier.testTag("friends_search_min_chars")
+                )
+            }
+            searchLoading -> {
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("friends_search_loading"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(28.dp))
+                }
+            }
+            searchOffline -> {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.friends_search_offline),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("friends_search_offline")
+                    )
+                    TextButton(
+                        onClick = { searchNonce++ },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("friends_search_retry")
+                    ) {
+                        Text(stringResource(R.string.friends_search_retry).uppercase(), color = colors.orbA)
+                    }
+                }
+            }
+            searchError != null -> {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = searchError.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.orbA,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("friends_search_error")
+                    )
+                    TextButton(
+                        onClick = { searchNonce++ },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("friends_search_retry")
+                    ) {
+                        Text(stringResource(R.string.friends_search_retry).uppercase(), color = colors.orbA)
+                    }
+                }
+            }
+            nameQuery.trim().length >= SocialConfig.NAME_SEARCH_MIN_CHARS && searchResults.isEmpty() -> {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.friends_search_empty, nameQuery.trim()),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    modifier = Modifier.testTag("friends_search_empty")
+                )
+            }
+            searchResults.isNotEmpty() -> {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    searchResults.forEach { item ->
+                        val isPending = item.isPendingOutgoing || item.uid in outgoingPendingUids
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.bg)
+                                .border(1.dp, colors.ink.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("friends_search_row_${item.uid}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        container.audioEngine.playUiTap()
+                                        detailTarget = item.uid to FriendRequestSource.NAME_SEARCH
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OrbAvatarCircle(
+                                    orbId = item.avatarOrb,
+                                    label = item.name,
+                                    size = 36.dp,
+                                    desc = item.name
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${item.name} #${item.codeSuffix}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${CountryUtils.flagEmoji(item.country)} ${item.country} · ${stringResource(R.string.best_label, item.best)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.muted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            when {
+                                item.isFriend -> {
+                                    TwinChip(
+                                        text = stringResource(R.string.friends_search_badge_friends),
+                                        containerColor = colors.laneB,
+                                        modifier = Modifier.testTag("friends_search_friends_${item.uid}")
+                                    )
+                                }
+                                isPending -> {
+                                    TwinChip(
+                                        text = stringResource(R.string.friends_search_badge_requested),
+                                        containerColor = colors.laneA,
+                                        modifier = Modifier.testTag("friends_search_requested_${item.uid}")
+                                    )
+                                }
+                                else -> {
+                                    TwinButton(
+                                        text = stringResource(R.string.friends_search_add_btn),
+                                        onClick = {
+                                            if (searchAddBusyUid != null) return@TwinButton
+                                            searchAddBusyUid = item.uid
+                                            actionError = null
+                                            actionFeedback = null
+                                            scope.launch {
+                                                container.socialBackend.sendFriendRequest(
+                                                    targetUid = item.uid,
+                                                    source = FriendRequestSource.NAME_SEARCH
+                                                ).onSuccess {
+                                                    actionFeedback = context.getString(R.string.friend_request_sent, item.name)
+                                                    onRefresh()
+                                                }.onFailure { err ->
+                                                    actionError = mapSocialError(err)
+                                                }
+                                                searchAddBusyUid = null
+                                            }
+                                        },
+                                        enabled = searchAddBusyUid != item.uid,
+                                        style = TwinButtonStyle.SECONDARY,
+                                        minHeight = 48.dp,
+                                        modifier = Modifier.width(96.dp),
+                                        testTag = "friends_search_add_${item.uid}"
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -638,7 +922,11 @@ private fun FriendsTabBody(
                 onClick = {
                     val code = myFriendCode.orEmpty()
                     val link = CodeUtils.buildFriendShareLink(BuildConfig.APPLICATION_ID, code)
-                    val msg = context.getString(R.string.friend_share_message, code, link)
+                    val msg = if (myName.isNotBlank()) {
+                        context.getString(R.string.friend_share_message_with_score, myBestScore, code, link, myName)
+                    } else {
+                        context.getString(R.string.friend_share_message, code, link)
+                    }
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, msg)
@@ -797,6 +1085,10 @@ private fun FriendsTabBody(
                         rank = index + 1,
                         entry = entry,
                         challengeBusy = challengeBusyUid == entry.uid,
+                        onInspect = {
+                            container.audioEngine.playUiTap()
+                            detailTarget = entry.uid to FriendRequestSource.CODE
+                        },
                         onChallenge = { triggerFriendChallenge(entry) },
                         onRemove = { confirmRemoveEntry = entry },
                         onBlock = { confirmBlockEntry = entry },
@@ -1010,12 +1302,25 @@ private fun FriendsTabBody(
             onDismiss = { reportTargetRequest = null }
         )
     }
+
+    detailTarget?.let { (targetUid, source) ->
+        PlayerDetailBottomSheet(
+            container = container,
+            targetUid = targetUid,
+            myBestScore = myBestScore,
+            requestSource = source,
+            onDismiss = { detailTarget = null },
+            onChallengeSent = onChallengeSent,
+            onBlockedOrUpdated = onRefresh
+        )
+    }
 }
 
 @Composable
 private fun FriendRequestRow(
     request: FriendRequest,
     busy: Boolean,
+    onInspect: () -> Unit,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
     onBlock: () -> Unit,
@@ -1025,6 +1330,7 @@ private fun FriendRequestRow(
     var menuExpanded by remember { mutableStateOf(false) }
     val sourceLabel = when (request.source) {
         FriendRequestSource.CODE -> stringResource(R.string.friend_request_source_code)
+        FriendRequestSource.NAME_SEARCH -> stringResource(R.string.friend_request_source_name_search)
         FriendRequestSource.CHALLENGE -> stringResource(R.string.friend_request_source_challenge)
         FriendRequestSource.SQUAD -> stringResource(R.string.friend_request_source_squad)
     }
@@ -1034,6 +1340,7 @@ private fun FriendRequestRow(
             .clip(RoundedCornerShape(12.dp))
             .background(colors.card)
             .border(1.5.dp, colors.ink, RoundedCornerShape(12.dp))
+            .clickable(onClick = onInspect)
             .padding(10.dp)
             .testTag("friend_request_row_${request.fromUid}"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1129,6 +1436,7 @@ private fun FriendStandingRow(
     rank: Int,
     entry: FriendEntry,
     challengeBusy: Boolean,
+    onInspect: () -> Unit,
     onChallenge: () -> Unit,
     onRemove: () -> Unit,
     onBlock: () -> Unit,
@@ -1149,6 +1457,7 @@ private fun FriendStandingRow(
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
             .border(1.5.dp, colors.ink, RoundedCornerShape(12.dp))
+            .clickable(onClick = onInspect)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("friend_row_${entry.uid}"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1420,56 +1729,6 @@ private fun ChallengeSummaryRow(
             }
         }
     }
-}
-
-@Composable
-private fun ReportReasonDialog(
-    targetName: String,
-    onSelectReason: (ReportReason) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = LocalTwinColors.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.card,
-        title = {
-            Text(
-                text = stringResource(R.string.friends_report_title).uppercase(),
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.ink
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = targetName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted
-                )
-                TwinButton(
-                    text = stringResource(R.string.friends_report_name),
-                    onClick = { onSelectReason(ReportReason.OFFENSIVE_NAME) },
-                    style = TwinButtonStyle.GHOST
-                )
-                TwinButton(
-                    text = stringResource(R.string.friends_report_score),
-                    onClick = { onSelectReason(ReportReason.CHEATING_SCORE) },
-                    style = TwinButtonStyle.GHOST
-                )
-                TwinButton(
-                    text = stringResource(R.string.friends_report_spam),
-                    onClick = { onSelectReason(ReportReason.SPAM) },
-                    style = TwinButtonStyle.GHOST
-                )
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.btn_cancel).uppercase(), color = colors.ink)
-            }
-        }
-    )
 }
 
 @Composable

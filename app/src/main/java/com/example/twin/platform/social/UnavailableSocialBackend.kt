@@ -10,9 +10,12 @@ import com.example.twin.domain.social.FriendLookupResult
 import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GoogleSignInResult
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.PassedRivalInfo
 import com.example.twin.domain.social.PendingInvite
+import com.example.twin.domain.social.PlayerPublicProfile
+import com.example.twin.domain.social.PlayerSearchResult
 import com.example.twin.domain.social.ReportReason
 import com.example.twin.domain.social.RivalPromptInfo
 import com.example.twin.domain.social.SocialErrorReason
@@ -20,6 +23,7 @@ import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.SocialProfile
 import com.example.twin.domain.social.SquadDetail
 import com.example.twin.domain.social.SquadSummary
+import com.example.twin.domain.social.WorldLeaderboardSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,16 +99,36 @@ class UnavailableSocialBackend(
         nickname: String,
         avatarOrb: String,
         localBestScore: Int,
-        lifetimeRuns: Int
+        lifetimeRuns: Int,
+        country: String,
+        discoverable: Boolean
     ): Result<SocialProfile> = unavailable()
 
-    override suspend fun updateProfile(nickname: String, avatarOrb: String): Result<SocialProfile> = unavailable()
+    override suspend fun updateProfile(
+        nickname: String,
+        avatarOrb: String,
+        discoverable: Boolean?,
+        country: String?
+    ): Result<SocialProfile> = unavailable()
+
+    override suspend fun setDiscoverable(discoverable: Boolean): Result<SocialProfile> = unavailable()
 
     override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = unavailable()
 
     override suspend fun flushPendingBest(): Result<Unit> = unavailable()
 
     override suspend fun deleteProfile(): Result<Unit> = unavailable()
+
+    override suspend fun reauthenticateWithGoogleAndDelete(idToken: String): Result<Unit> = unavailable()
+
+    override suspend fun signInOrLinkWithGoogle(idToken: String, confirmSwitch: Boolean): Result<GoogleSignInResult> =
+        unavailable()
+
+    override suspend fun signOutSocial(clearDeviceCredentialState: (suspend () -> Unit)?): Result<Unit> =
+        unavailable()
+
+    override suspend fun getPlayerPublicProfile(targetUid: String): Result<PlayerPublicProfile> =
+        unavailable()
 
     override suspend fun markLocalProfileNoticeSeen() {
         store.update { it.copy(seenLocalProfileNotice = true) }
@@ -119,6 +143,8 @@ class UnavailableSocialBackend(
 
     override suspend fun findPlayerByCode(rawCode: String): Result<FriendLookupResult> = unavailable()
 
+    override suspend fun searchPlayersByName(query: String): Result<List<PlayerSearchResult>> = unavailable()
+
     override suspend fun sendFriendRequest(targetUid: String, source: FriendRequestSource): Result<Unit> = unavailable()
 
     override suspend fun loadFriendRequests(forceRefresh: Boolean): Result<FriendRequestsSnapshot> = unavailable()
@@ -130,6 +156,12 @@ class UnavailableSocialBackend(
         metric: LeaderboardMetric,
         forceRefresh: Boolean
     ): Result<FriendsLeaderboardSnapshot> = unavailable()
+
+    override suspend fun loadWorldLeaderboard(
+        metric: LeaderboardMetric,
+        countryCode: String?,
+        forceRefresh: Boolean
+    ): Result<WorldLeaderboardSnapshot> = unavailable()
 
     override suspend fun removeFriend(targetUid: String): Result<Unit> = unavailable()
 
@@ -186,9 +218,13 @@ class UnavailableSocialBackend(
 
     override suspend fun bestFriendRival(myBest: Int): RivalPromptInfo? = null
 
-    override suspend fun checkAndRecordRankImprovement(newScore: Int): PassedRivalInfo? = null
+    override suspend fun checkAndRecordRankImprovement(newScore: Int, previousBest: Int?): PassedRivalInfo? = null
 
     override fun clearPassedRival() {
         _lastPassedRival.value = null
     }
+
+    override suspend fun syncFcmToken(token: String?): Result<Unit> = unavailable()
+
+    override suspend fun clearFcmToken(): Result<Unit> = unavailable()
 }

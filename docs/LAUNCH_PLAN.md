@@ -1,6 +1,6 @@
 # Twin Google Play Launch Plan (Personal Developer Account)
 
-> Decision baseline: **D1** (13+ general audience), **D2** (no location/country field), **D3** (Monthly = ad-free only for v1), **D4** (Personal Play developer account — 12 opted-in testers x 14 consecutive days closed test), **D5** (single-source `TWIN_APPLICATION_ID` in `gradle.properties`).
+> Decision baseline: **D1** (13+ general audience), **D2** (no GPS location permission; user-editable 2-letter country flag code for World Board), **D3** (Monthly = ad-free only for v1), **D4** (Personal Play developer account — 12 opted-in testers x 14 consecutive days closed test), **D5** (single-source `TWIN_APPLICATION_ID` in `gradle.properties`).
 
 ---
 
@@ -15,6 +15,8 @@
 | Play Games Services v2 + Leaderboard | **Free ($0)** | Setup in Play Console (`Grow -> Play Games Services`) |
 | Google Play Billing (`ad_free_monthly`, `ad_free_lifetime`) | **$0 upfront** | Google takes 15% service fee on the first USD 1M/yr revenue |
 | Google AdMob + UMP Consent SDK | **Free ($0)** | Monetization + EEA/UK GDPR consent messaging |
+| Firebase Auth + Cloud Firestore + App Check | **Free ($0) on Spark quota** | ~50k reads/day, ~20k writes/day free. Set budget alerts if upgrading to Blaze. |
+| *Optional:* Firebase Blaze (FCM push triggers / L5 replay) | **Pay-as-you-go** | Not required for launch; inbox badge + local daily WorkManager reminders work on Spark. |
 | Firebase Crashlytics (optional post-launch) | **Free ($0)** | Included on Spark plan once `google-services.json` is added |
 | *Optional:* Custom Domain (instead of `github.io`) | **~INR 600–1,200 / year** | Strictly optional; `https://<user>.github.io/twin/privacy` is valid |
 | *Optional:* D-U-N-S Number (only if converting to Organization) | **Free ($0)** | Not needed for a Personal Play Developer account |
@@ -51,9 +53,17 @@ Do **NOT** pay Fiverr, Telegram groups, Reddit vendors, or "tester exchange bots
 ### Phase C — Day 16+: Production Access Application & Staged Rollout
 1. Apply for **Production access** in Play Console (answer the Closed Testing review questions honestly: how you recruited testers, what feedback they gave, and what bugs/tuning changed). Review typically takes **3–7 days** (sometimes longer).
 2. Launch to **Production using Staged Rollout**:
-   - **10%** (2–3 days): Verify ANRs, crash-free sessions, Billing receipts, AdMob fill, and Play Games score submissions.
-   - **50%** (3–4 days): Confirm stable vitals and user reviews.
+   - **10%** (2–3 days): Watch crash-free sessions, ANR rate, D1/D7 retention, **Firestore reads/writes & budget**, Billing receipts, AdMob fill, and Play Games score submissions.
+   - **50%** (3–4 days): Confirm stable vitals, Firestore quota headroom, and user reviews.
    - **100%**: Full availability.
+
+### Closed Testing Tester Roster Template (12+ Continuous for 14 Days)
+Keep this list privately (do **not** commit real classmates' emails to a public git repo):
+
+| # | Name / Handle | Email (private) | Opted-In Date | Device / Android Version | Feedback Logged? |
+|---|---|---|---|---|---|
+| 1 | `[Tester 1]` | `[private]` | `[YYYY-MM-DD]` | `[device]` | no |
+| ... | `[Invite 15–20 total for buffer above 12]` | — | — | — | — |
 
 ### Phase D — First 60 to 90 Days: Measure Before Scaling
 - Monitor key KPIs (proposed evaluation benchmarks, not guarantees):

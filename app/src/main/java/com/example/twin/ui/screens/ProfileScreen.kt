@@ -19,19 +19,24 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -51,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -59,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
@@ -66,16 +74,26 @@ import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.CosmeticCatalog
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.CountryUtils
+import com.example.twin.domain.social.FriendLookupResult
+import com.example.twin.domain.social.FriendRequestSource
+import com.example.twin.domain.social.GoogleSignInResult
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
+import com.example.twin.domain.social.SocialErrorReason
+import com.example.twin.domain.social.SocialException
+import com.example.twin.domain.social.WeekClock
+import com.example.twin.platform.social.GoogleIdTokenOutcome
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinButton
 import com.example.twin.ui.theme.TwinButtonStyle
 import com.example.twin.ui.theme.TwinCard
 import com.example.twin.ui.theme.TwinChip
 import com.example.twin.ui.theme.TwinConfirmDialog
+import com.example.twin.ui.theme.TwinToggleRow
 import com.example.twin.ui.theme.TwinTokens
 import com.example.twin.ui.theme.TwinTopBar
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -125,6 +143,7 @@ fun CreateProfileBottomSheet(
     onCreated: () -> Unit
 ) {
     val colors = LocalTwinColors.current
+    val scope = rememberCoroutineScope()
     val unlockedIds by container.twinRepository.observeUnlockedIds()
         .collectAsStateWithLifecycle(initialValue = setOf("orb_classic"))
     val playerProfile by container.twinRepository.observeProfile()
@@ -141,6 +160,8 @@ fun CreateProfileBottomSheet(
             lifetimeRuns = playerProfile.lifetimeRuns,
             defaultOrb = playerProfile.equippedOrbId,
             onCreated = onCreated,
+            onRestored = { _ -> onCreated() },
+            actionScope = scope,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
         )
     }
@@ -154,20 +175,74 @@ fun CreateProfileForm(
     lifetimeRuns: Int,
     defaultOrb: String,
     onCreated: () -> Unit,
+    onRestored: ((String) -> Unit)? = null,
+    actionScope: CoroutineScope? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val ownScope = rememberCoroutineScope()
+    val scope = actionScope ?: ownScope
     val blockedWords = remember(context) { NicknameValidator.loadBlockedWords(context) }
 
     var nickname by remember { mutableStateOf("") }
     var selectedOrb by remember(defaultOrb) { mutableStateOf(defaultOrb) }
+    var selectedCountry by remember { mutableStateOf(CountryUtils.defaultCountryCode()) }
+    var discoverable by remember { mutableStateOf(true) }
+    var showCountryPicker by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var googleBusy by remember { mutableStateOf(false) }
+    var googleError by remember { mutableStateOf<String?>(null) }
+    var googleConnectedNeedsProfile by remember { mutableStateOf(false) }
+    var collisionPrompt by remember { mutableStateOf<GoogleSignInResult.CollisionNeedsSwitch?>(null) }
 
     val validation = remember(nickname, blockedWords) { NicknameValidator.validate(nickname, blockedWords) }
     val avatarOptions = remember(unlockedIds) { CosmeticCatalog.unlockedAvatarOptions(unlockedIds) }
+
+    fun launchGoogleSignIn() {
+        focusManager.clearFocus()
+        googleBusy = true
+        googleError = null
+        scope.launch {
+            when (val tokenOutcome = container.googleIdTokenProvider.requestGoogleIdToken(context)) {
+                GoogleIdTokenOutcome.Cancelled -> {
+                    googleBusy = false
+                }
+                is GoogleIdTokenOutcome.Failure -> {
+                    googleBusy = false
+                    googleError = tokenOutcome.message
+                }
+                is GoogleIdTokenOutcome.Success -> {
+                    container.socialBackend.signInOrLinkWithGoogle(tokenOutcome.idToken, confirmSwitch = false)
+                        .onSuccess { res ->
+                            googleBusy = false
+                            when (res) {
+                                is GoogleSignInResult.LinkedExistingProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    onRestored?.invoke(res.profile.name) ?: onCreated()
+                                }
+                                is GoogleSignInResult.RestoredProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    onRestored?.invoke(res.profile.name) ?: onCreated()
+                                }
+                                is GoogleSignInResult.NeedsNewProfile -> {
+                                    googleConnectedNeedsProfile = true
+                                }
+                                is GoogleSignInResult.CollisionNeedsSwitch -> {
+                                    collisionPrompt = res
+                                }
+                            }
+                        }
+                        .onFailure { err ->
+                            googleBusy = false
+                            googleError = err.message ?: context.getString(R.string.google_signin_failed)
+                        }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -183,6 +258,82 @@ fun CreateProfileForm(
             style = MaterialTheme.typography.bodyMedium,
             color = colors.muted
         )
+        TwinCard(
+            containerColor = colors.laneA,
+            modifier = Modifier.testTag("profile_google_onboarding_card")
+        ) {
+            Text(
+                text = stringResource(R.string.google_signin_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.ink
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.google_signin_coins_local),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+                modifier = Modifier.testTag("profile_coins_local_notice")
+            )
+            Spacer(Modifier.height(8.dp))
+            if (googleConnectedNeedsProfile) {
+                TwinChip(
+                    text = stringResource(R.string.google_signin_connected_badge),
+                    containerColor = colors.laneB,
+                    modifier = Modifier.testTag("profile_google_linked_badge")
+                )
+            } else {
+                TwinButton(
+                    text = stringResource(R.string.google_signin_btn),
+                    onClick = { launchGoogleSignIn() },
+                    enabled = !submitting && !googleBusy,
+                    style = TwinButtonStyle.SECONDARY,
+                    testTag = "profile_google_signin_button"
+                )
+            }
+            if (googleBusy) {
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_google_loading"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(24.dp))
+                }
+            }
+            googleError?.let { err ->
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.orbA,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("profile_google_error")
+                    )
+                    TextButton(
+                        onClick = { launchGoogleSignIn() },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("profile_google_retry_button")
+                    ) {
+                        Text(stringResource(R.string.lb_retry).uppercase(), color = colors.orbA)
+                    }
+                }
+            }
+        }
+        if (!googleConnectedNeedsProfile) {
+            Text(
+                text = stringResource(R.string.google_signin_or_without),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.muted
+            )
+        }
         OutlinedTextField(
             value = nickname,
             onValueChange = { if (it.length <= 20) nickname = it },
@@ -245,6 +396,21 @@ fun CreateProfileForm(
                 }
             }
         }
+        TwinButton(
+            text = "${stringResource(R.string.profile_country_label)}: ${CountryUtils.flagEmoji(selectedCountry)} ${CountryUtils.displayName(selectedCountry)}",
+            onClick = {
+                focusManager.clearFocus()
+                showCountryPicker = true
+            },
+            style = TwinButtonStyle.SECONDARY,
+            testTag = "profile_country_button"
+        )
+        TwinToggleRow(
+            title = stringResource(R.string.profile_discoverable_toggle),
+            checked = discoverable,
+            onCheckedChange = { discoverable = it },
+            testTag = "profile_discoverable_toggle"
+        )
         errorMessage?.let {
             Text(text = it, style = MaterialTheme.typography.bodyMedium, color = colors.orbA)
         }
@@ -258,7 +424,9 @@ fun CreateProfileForm(
                         nickname = nickname,
                         avatarOrb = selectedOrb,
                         localBestScore = localBestScore,
-                        lifetimeRuns = lifetimeRuns
+                        lifetimeRuns = lifetimeRuns,
+                        country = selectedCountry,
+                        discoverable = discoverable
                     )
                     submitting = false
                     res.onSuccess {
@@ -274,6 +442,53 @@ fun CreateProfileForm(
         )
         Spacer(Modifier.height(8.dp))
     }
+
+    if (showCountryPicker) {
+        CountryPickerDialog(
+            selectedCode = selectedCountry,
+            onSelect = {
+                selectedCountry = it
+                showCountryPicker = false
+            },
+            onDismiss = { showCountryPicker = false }
+        )
+    }
+
+    collisionPrompt?.let { col ->
+        GoogleCollisionSwitchDialog(
+            collision = col,
+            onConfirm = {
+                collisionPrompt = null
+                googleBusy = true
+                googleError = null
+                scope.launch {
+                    container.socialBackend.signInOrLinkWithGoogle(col.pendingIdToken, confirmSwitch = true)
+                        .onSuccess { res ->
+                            googleBusy = false
+                            when (res) {
+                                is GoogleSignInResult.RestoredProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    onRestored?.invoke(res.profile.name) ?: onCreated()
+                                }
+                                is GoogleSignInResult.LinkedExistingProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    onRestored?.invoke(res.profile.name) ?: onCreated()
+                                }
+                                is GoogleSignInResult.NeedsNewProfile -> {
+                                    googleConnectedNeedsProfile = true
+                                }
+                                is GoogleSignInResult.CollisionNeedsSwitch -> Unit
+                            }
+                        }
+                        .onFailure { err ->
+                            googleBusy = false
+                            googleError = err.message ?: context.getString(R.string.google_signin_failed)
+                        }
+                }
+            },
+            onDismiss = { collisionPrompt = null }
+        )
+    }
 }
 
 @Composable
@@ -283,6 +498,7 @@ fun ProfileScreen(
 ) {
     val colors = LocalTwinColors.current
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
     val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
@@ -296,9 +512,70 @@ fun ProfileScreen(
 
     var editName by remember(socialProfile?.name) { mutableStateOf(socialProfile?.name ?: "") }
     var editOrb by remember(socialProfile?.avatarOrb) { mutableStateOf(socialProfile?.avatarOrb ?: playerProfile.equippedOrbId) }
+    var editCountry by remember(socialProfile?.country) {
+        mutableStateOf(socialProfile?.country ?: CountryUtils.defaultCountryCode())
+    }
+    var editDiscoverable by remember(socialProfile?.discoverable) {
+        mutableStateOf(socialProfile?.discoverable ?: true)
+    }
+    var showEditCountryPicker by remember { mutableStateOf(false) }
+    var showPostCreateCodePrompt by remember { mutableStateOf(false) }
+    var postCreateCodeInput by remember { mutableStateOf("") }
+    var postCreateLookup by remember { mutableStateOf<FriendLookupResult?>(null) }
+    var postCreateFeedback by remember { mutableStateOf<String?>(null) }
+    var postCreateError by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf(false) }
     var saveFeedback by remember { mutableStateOf<String?>(null) }
     var deleteConfirmStep by remember { mutableIntStateOf(0) }
+    var showReauthDeleteDialog by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    var googleBusy by remember { mutableStateOf(false) }
+    var googleError by remember { mutableStateOf<String?>(null) }
+    var googleNotice by remember { mutableStateOf<String?>(null) }
+    var restoredBannerMessage by remember { mutableStateOf<String?>(null) }
+    var collisionPrompt by remember { mutableStateOf<GoogleSignInResult.CollisionNeedsSwitch?>(null) }
+
+    fun launchLinkOrSwitchGoogle() {
+        focusManager.clearFocus()
+        googleBusy = true
+        googleError = null
+        googleNotice = null
+        scope.launch {
+            when (val tokenOutcome = container.googleIdTokenProvider.requestGoogleIdToken(context)) {
+                GoogleIdTokenOutcome.Cancelled -> {
+                    googleBusy = false
+                }
+                is GoogleIdTokenOutcome.Failure -> {
+                    googleBusy = false
+                    googleError = tokenOutcome.message
+                }
+                is GoogleIdTokenOutcome.Success -> {
+                    container.socialBackend.signInOrLinkWithGoogle(tokenOutcome.idToken, confirmSwitch = false)
+                        .onSuccess { res ->
+                            googleBusy = false
+                            when (res) {
+                                is GoogleSignInResult.LinkedExistingProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    googleNotice = context.getString(R.string.google_account_linked_success, res.profile.name)
+                                }
+                                is GoogleSignInResult.RestoredProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    restoredBannerMessage = context.getString(R.string.google_account_restored_banner, res.profile.name)
+                                }
+                                is GoogleSignInResult.CollisionNeedsSwitch -> {
+                                    collisionPrompt = res
+                                }
+                                is GoogleSignInResult.NeedsNewProfile -> Unit
+                            }
+                        }
+                        .onFailure { err ->
+                            googleBusy = false
+                            googleError = err.message ?: context.getString(R.string.google_signin_failed)
+                        }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(socialProfile?.uid) {
         if (socialProfile != null && !localState.seenLocalProfileNotice) {
@@ -341,10 +618,27 @@ fun ProfileScreen(
                         localBestScore = playerProfile.bestScore,
                         lifetimeRuns = playerProfile.lifetimeRuns,
                         defaultOrb = playerProfile.equippedOrbId,
-                        onCreated = {}
+                        onCreated = { showPostCreateCodePrompt = true },
+                        onRestored = { restoredName ->
+                            showPostCreateCodePrompt = false
+                            restoredBannerMessage = context.getString(R.string.google_account_restored_banner, restoredName)
+                        },
+                        actionScope = scope
                     )
                 }
             } else {
+                restoredBannerMessage?.let { banner ->
+                    TwinCard(
+                        containerColor = colors.laneA,
+                        modifier = Modifier.testTag("profile_restored_banner")
+                    ) {
+                        Text(
+                            text = banner,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.ink
+                        )
+                    }
+                }
                 TwinCard(containerColor = colors.laneA) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -359,7 +653,7 @@ fun ProfileScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = prof.name,
+                                text = "${prof.name} ${CountryUtils.flagEmoji(prof.country)}",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = colors.ink,
                                 maxLines = 1,
@@ -371,6 +665,92 @@ fun ProfileScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.muted
                             )
+                        }
+                    }
+                }
+
+                if (showPostCreateCodePrompt) {
+                    TwinCard(
+                        containerColor = colors.laneB,
+                        modifier = Modifier.testTag("profile_post_create_code_card")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.profile_got_friend_code_title).uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = postCreateCodeInput,
+                            onValueChange = {
+                                postCreateCodeInput = it.uppercase()
+                                postCreateError = null
+                            },
+                            label = { Text(stringResource(R.string.profile_got_friend_code_hint)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_post_create_code_input")
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TwinButton(
+                                text = stringResource(R.string.friends_find_btn),
+                                onClick = {
+                                    postCreateError = null
+                                    postCreateFeedback = null
+                                    scope.launch {
+                                        container.socialBackend.findPlayerByCode(postCreateCodeInput)
+                                            .onSuccess { postCreateLookup = it }
+                                            .onFailure { err ->
+                                                postCreateLookup = null
+                                                postCreateError = err.message ?: context.getString(R.string.friends_player_gone)
+                                            }
+                                    }
+                                },
+                                enabled = postCreateCodeInput.trim().length >= 6,
+                                modifier = Modifier.weight(1f),
+                                testTag = "profile_post_create_find_button"
+                            )
+                            TwinButton(
+                                text = stringResource(R.string.btn_skip),
+                                onClick = { showPostCreateCodePrompt = false },
+                                style = TwinButtonStyle.GHOST,
+                                modifier = Modifier.weight(0.7f),
+                                testTag = "profile_post_create_skip_button"
+                            )
+                        }
+                        postCreateLookup?.let { found ->
+                            Spacer(Modifier.height(8.dp))
+                            TwinButton(
+                                text = stringResource(R.string.friends_confirm_add, found.name, found.best),
+                                onClick = {
+                                    postCreateError = null
+                                    scope.launch {
+                                        container.socialBackend.sendFriendRequest(found.uid, FriendRequestSource.CODE)
+                                            .onSuccess {
+                                                postCreateFeedback = context.getString(R.string.friend_request_sent, found.name)
+                                                postCreateLookup = null
+                                                postCreateCodeInput = ""
+                                            }
+                                            .onFailure { err ->
+                                                postCreateError = err.message ?: context.getString(R.string.menu_challenge_sub_offline)
+                                            }
+                                    }
+                                },
+                                testTag = "profile_post_create_confirm_button"
+                            )
+                        }
+                        postCreateError?.let { err ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(text = err, style = MaterialTheme.typography.labelSmall, color = colors.orbA)
+                        }
+                        postCreateFeedback?.let { msg ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(text = msg, style = MaterialTheme.typography.labelSmall, color = colors.orbB)
                         }
                     }
                 }
@@ -415,7 +795,14 @@ fun ProfileScreen(
                             text = stringResource(R.string.profile_share_invite),
                             onClick = {
                                 val link = CodeUtils.buildFriendShareLink(BuildConfig.APPLICATION_ID, prof.friendCode)
-                                val msg = context.getString(R.string.friend_share_message, prof.friendCode, link)
+                                val shareScore = maxOf(prof.best, playerProfile.bestScore)
+                                val msg = context.getString(
+                                    R.string.friend_share_message_with_score,
+                                    shareScore,
+                                    prof.friendCode,
+                                    link,
+                                    prof.name
+                                )
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, msg)
@@ -465,6 +852,28 @@ fun ProfileScreen(
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    TwinButton(
+                        text = "${stringResource(R.string.profile_country_label)}: ${CountryUtils.flagEmoji(editCountry)} ${CountryUtils.displayName(editCountry)}",
+                        onClick = {
+                            focusManager.clearFocus()
+                            showEditCountryPicker = true
+                        },
+                        style = TwinButtonStyle.SECONDARY,
+                        testTag = "profile_country_button"
+                    )
+                    TwinToggleRow(
+                        title = stringResource(R.string.profile_discoverable_toggle),
+                        checked = editDiscoverable,
+                        onCheckedChange = { next ->
+                            editDiscoverable = next
+                            scope.launch {
+                                val res = container.socialBackend.setDiscoverable(next)
+                                saveFeedback = if (res.isSuccess) "Saved!" else (res.exceptionOrNull()?.message ?: "Save failed")
+                            }
+                        },
+                        testTag = "profile_discoverable_toggle"
+                    )
                     saveFeedback?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(text = it, style = MaterialTheme.typography.labelSmall, color = colors.orbB)
@@ -474,7 +883,12 @@ fun ProfileScreen(
                         text = stringResource(R.string.profile_save_btn),
                         onClick = {
                             scope.launch {
-                                val res = container.socialBackend.updateProfile(editName, editOrb)
+                                val res = container.socialBackend.updateProfile(
+                                    nickname = editName,
+                                    avatarOrb = editOrb,
+                                    discoverable = editDiscoverable,
+                                    country = editCountry
+                                )
                                 saveFeedback = if (res.isSuccess) "Saved!" else (res.exceptionOrNull()?.message ?: "Save failed")
                             }
                         },
@@ -484,16 +898,198 @@ fun ProfileScreen(
                     )
                 }
 
+                TwinCard(
+                    containerColor = colors.bg,
+                    modifier = Modifier.testTag("profile_public_preview_card")
+                ) {
+                    val effectiveBest = maxOf(prof.best, playerProfile.bestScore)
+                    val curWeekId = remember(prof.weekId) { WeekClock.weekId() }
+                    val effectiveWeekBest = if (prof.weekId == curWeekId) prof.weekBest else 0
+                    Text(
+                        text = stringResource(R.string.profile_public_preview_title).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.profile_public_preview_line,
+                            prof.name,
+                            effectiveBest,
+                            effectiveWeekBest,
+                            prof.friendCode
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        modifier = Modifier.testTag("profile_public_preview_text")
+                    )
+                }
+
+                TwinCard(
+                    containerColor = colors.laneA,
+                    modifier = Modifier.testTag("profile_google_account_card")
+                ) {
+                    Text(
+                        text = stringResource(R.string.google_account_section_title).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.google_signin_coins_local),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        modifier = Modifier.testTag("profile_coins_local_notice")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (prof.isGoogleLinked) {
+                        TwinChip(
+                            text = stringResource(R.string.google_account_linked_status),
+                            containerColor = colors.laneB,
+                            modifier = Modifier.testTag("profile_google_linked_badge")
+                        )
+                        googleNotice?.let { msg ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(text = msg, style = MaterialTheme.typography.labelSmall, color = colors.orbB)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        TwinButton(
+                            text = stringResource(R.string.google_account_signout_btn),
+                            onClick = {
+                                googleBusy = true
+                                googleError = null
+                                scope.launch {
+                                    container.socialBackend.signOutSocial {
+                                        container.googleIdTokenProvider.clearCredentialState(context)
+                                    }
+                                    restoredBannerMessage = null
+                                    googleNotice = null
+                                    googleBusy = false
+                                }
+                            },
+                            enabled = !googleBusy,
+                            style = TwinButtonStyle.SECONDARY,
+                            testTag = "profile_signout_button"
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.google_account_link_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.ink
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TwinButton(
+                            text = stringResource(R.string.google_account_link_btn),
+                            onClick = { launchLinkOrSwitchGoogle() },
+                            enabled = !googleBusy,
+                            style = TwinButtonStyle.SECONDARY,
+                            testTag = "profile_link_google_button"
+                        )
+                    }
+                    if (googleBusy) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_google_loading"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(24.dp))
+                        }
+                    }
+                    googleError?.let { err ->
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.orbA,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_google_error")
+                            )
+                            TextButton(
+                                onClick = { launchLinkOrSwitchGoogle() },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("profile_google_retry_button")
+                            ) {
+                                Text(stringResource(R.string.lb_retry).uppercase(), color = colors.orbA)
+                            }
+                        }
+                    }
+                }
+
                 TwinCard {
+                    deleteError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.orbA,
+                            modifier = Modifier.testTag("profile_delete_error")
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                     TwinButton(
                         text = stringResource(R.string.profile_delete_btn),
-                        onClick = { deleteConfirmStep = 1 },
+                        onClick = {
+                            deleteError = null
+                            deleteConfirmStep = 1
+                        },
                         style = TwinButtonStyle.GHOST,
                         testTag = "profile_delete_button"
                     )
                 }
             }
         }
+    }
+
+    if (showEditCountryPicker) {
+        CountryPickerDialog(
+            selectedCode = editCountry,
+            onSelect = {
+                editCountry = it
+                showEditCountryPicker = false
+            },
+            onDismiss = { showEditCountryPicker = false }
+        )
+    }
+
+    collisionPrompt?.let { col ->
+        GoogleCollisionSwitchDialog(
+            collision = col,
+            onConfirm = {
+                collisionPrompt = null
+                googleBusy = true
+                googleError = null
+                scope.launch {
+                    container.socialBackend.signInOrLinkWithGoogle(col.pendingIdToken, confirmSwitch = true)
+                        .onSuccess { res ->
+                            googleBusy = false
+                            when (res) {
+                                is GoogleSignInResult.RestoredProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    restoredBannerMessage = context.getString(R.string.google_account_restored_banner, res.profile.name)
+                                }
+                                is GoogleSignInResult.LinkedExistingProfile -> {
+                                    container.audioEngine.playUnlock()
+                                    googleNotice = context.getString(R.string.google_account_linked_success, res.profile.name)
+                                }
+                                else -> Unit
+                            }
+                        }
+                        .onFailure { err ->
+                            googleBusy = false
+                            googleError = err.message ?: context.getString(R.string.google_signin_failed)
+                        }
+                }
+            },
+            onDismiss = { collisionPrompt = null }
+        )
     }
 
     if (deleteConfirmStep == 1) {
@@ -513,11 +1109,132 @@ fun ProfileScreen(
             dismissText = stringResource(R.string.btn_cancel),
             onConfirm = {
                 deleteConfirmStep = 0
-                scope.launch { container.socialBackend.deleteProfile() }
+                scope.launch {
+                    container.socialBackend.deleteProfile()
+                        .onSuccess {
+                            restoredBannerMessage = null
+                            googleNotice = null
+                            runCatching { container.googleIdTokenProvider.clearCredentialState(context) }
+                        }
+                        .onFailure { err ->
+                            if ((err as? SocialException)?.reason == SocialErrorReason.REAUTH_REQUIRED) {
+                                showReauthDeleteDialog = true
+                            } else {
+                                deleteError = err.message ?: context.getString(R.string.google_signin_failed)
+                            }
+                        }
+                }
             },
             onDismiss = { deleteConfirmStep = 0 }
         )
     }
+
+    if (showReauthDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showReauthDeleteDialog = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = stringResource(R.string.profile_reauth_delete_title).uppercase(),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.profile_reauth_delete_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showReauthDeleteDialog = false
+                        googleBusy = true
+                        deleteError = null
+                        scope.launch {
+                            when (val tokenOutcome = container.googleIdTokenProvider.requestGoogleIdToken(context)) {
+                                GoogleIdTokenOutcome.Cancelled -> {
+                                    googleBusy = false
+                                }
+                                is GoogleIdTokenOutcome.Failure -> {
+                                    googleBusy = false
+                                    deleteError = tokenOutcome.message
+                                }
+                                is GoogleIdTokenOutcome.Success -> {
+                                    container.socialBackend.reauthenticateWithGoogleAndDelete(tokenOutcome.idToken)
+                                        .onSuccess {
+                                            restoredBannerMessage = null
+                                            googleNotice = null
+                                            runCatching { container.googleIdTokenProvider.clearCredentialState(context) }
+                                        }
+                                        .onFailure { err ->
+                                            deleteError = err.message ?: context.getString(R.string.google_signin_failed)
+                                        }
+                                    googleBusy = false
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("profile_reauth_delete_confirm")
+                ) {
+                    Text(stringResource(R.string.profile_reauth_delete_confirm).uppercase(), color = colors.orbA)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReauthDeleteDialog = false }) {
+                    Text(stringResource(R.string.btn_cancel).uppercase(), color = colors.ink)
+                }
+            },
+            modifier = Modifier.testTag("profile_reauth_delete_dialog")
+        )
+    }
+}
+
+@Composable
+private fun GoogleCollisionSwitchDialog(
+    collision: GoogleSignInResult.CollisionNeedsSwitch,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalTwinColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = {
+            Text(
+                text = stringResource(R.string.google_collision_title).uppercase(),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(
+                    R.string.google_collision_body,
+                    collision.currentBest,
+                    collision.currentFriendsCount
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.muted
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("google_collision_confirm")
+            ) {
+                Text(stringResource(R.string.google_collision_confirm).uppercase(), color = colors.orbA)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.btn_cancel).uppercase(), color = colors.ink)
+            }
+        },
+        modifier = Modifier.testTag("google_collision_dialog")
+    )
 }
 
 @Composable
@@ -528,6 +1245,10 @@ fun NotificationExplainerDialog(
     val colors = LocalTwinColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val socialLocal by container.socialBackend.localState
+        .collectAsStateWithLifecycle(initialValue = com.example.twin.data.prefs.SocialLocalState())
+    val deniedTwice = socialLocal.notificationDeniedCount >=
+        com.example.twin.platform.notifications.TwinNotificationHelper.MAX_DENIALS_BEFORE_SETTINGS_ONLY
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -536,10 +1257,14 @@ fun NotificationExplainerDialog(
             container.socialStore.update {
                 it.copy(
                     notificationExplainerShown = true,
-                    notificationsEnabled = granted || it.notificationsEnabled
+                    notificationsEnabled = granted,
+                    notificationDeniedCount = if (granted) 0 else it.notificationDeniedCount + 1
                 )
             }
             container.syncReminderSchedule(granted)
+            if (granted) {
+                runCatching { container.socialBackend.syncFcmToken() }
+            }
             onDone()
         }
     }
@@ -561,7 +1286,9 @@ fun NotificationExplainerDialog(
         },
         text = {
             Text(
-                text = stringResource(R.string.notif_explainer_body),
+                text = stringResource(
+                    if (deniedTwice) R.string.notif_explainer_denied_body else R.string.notif_explainer_body
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.muted
             )
@@ -569,21 +1296,48 @@ fun NotificationExplainerDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val canPrompt = com.example.twin.platform.notifications.TwinNotificationHelper
+                        .shouldShowSystemPermissionPrompt(
+                            deniedCount = socialLocal.notificationDeniedCount,
+                            hasPermission = com.example.twin.platform.notifications.TwinNotificationHelper
+                                .hasNotificationPermission(context)
+                        )
+                    if (deniedTwice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        scope.launch {
+                            container.socialStore.update { it.copy(notificationExplainerShown = true) }
+                            com.example.twin.platform.notifications.TwinNotificationHelper
+                                .openAppNotificationSettings(context)
+                            onDone()
+                        }
+                    } else if (canPrompt) {
                         permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
                         scope.launch {
                             container.socialStore.update {
-                                it.copy(notificationExplainerShown = true, notificationsEnabled = true)
+                                it.copy(
+                                    notificationExplainerShown = true,
+                                    notificationsEnabled = true,
+                                    notificationDeniedCount = 0
+                                )
                             }
                             container.syncReminderSchedule(true)
+                            runCatching { container.socialBackend.syncFcmToken() }
                             onDone()
                         }
                     }
                 },
                 modifier = Modifier.testTag("notif_explainer_allow_button")
             ) {
-                Text(stringResource(R.string.notif_explainer_allow).uppercase(), color = colors.orbA)
+                Text(
+                    stringResource(
+                        if (deniedTwice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            R.string.notif_explainer_open_settings
+                        } else {
+                            R.string.notif_explainer_allow
+                        }
+                    ).uppercase(),
+                    color = colors.orbA
+                )
             }
         },
         dismissButton = {
@@ -601,4 +1355,92 @@ fun NotificationExplainerDialog(
         },
         modifier = Modifier.testTag("notification_explainer_dialog")
     )
+}
+
+@Composable
+private fun CountryPickerDialog(
+    selectedCode: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalTwinColors.current
+    var filter by remember { mutableStateOf("") }
+    val allCountries = remember { CountryUtils.selectableCountries() }
+    val filtered = remember(filter, allCountries) {
+        val q = filter.trim().lowercase()
+        if (q.isEmpty()) allCountries
+        else allCountries.filter { (code, name) ->
+            code.lowercase().contains(q) || name.lowercase().contains(q)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        TwinCard(
+            containerColor = colors.card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .testTag("profile_country_dialog")
+        ) {
+            Text(
+                text = stringResource(R.string.profile_country_picker_title).uppercase(),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = filter,
+                onValueChange = { filter = it },
+                label = { Text(stringResource(R.string.profile_country_search_hint)) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_country_search_input")
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+            ) {
+                items(filtered, key = { it.first }) { (code, name) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .background(if (code == selectedCode) colors.laneA else Color.Transparent)
+                            .clickable { onSelect(code) }
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                            .testTag("profile_country_option_$code"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(text = CountryUtils.flagEmoji(code), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "$name ($code)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(stringResource(R.string.btn_cancel).uppercase(), color = colors.ink)
+                }
+            }
+        }
+    }
 }

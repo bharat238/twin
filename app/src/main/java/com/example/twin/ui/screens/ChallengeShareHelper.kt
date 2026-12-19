@@ -14,12 +14,22 @@ import kotlinx.coroutines.withTimeout
 
 fun shareChallengeRecord(context: Context, record: ChallengeRecord) {
     val link = CodeUtils.buildChallengeShareLink(BuildConfig.APPLICATION_ID, record.code)
-    val msg = context.getString(
-        R.string.challenge_share_message,
-        record.targetScore,
-        record.code,
-        link
-    )
+    val msg = if (record.fromName.isNotBlank()) {
+        context.getString(
+            R.string.friend_share_message_with_score,
+            record.targetScore,
+            record.code,
+            link,
+            record.fromName
+        )
+    } else {
+        context.getString(
+            R.string.challenge_share_message,
+            record.targetScore,
+            record.code,
+            link
+        )
+    }
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, msg)

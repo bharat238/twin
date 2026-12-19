@@ -3,6 +3,7 @@ package com.example.twin.ui.screens
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,7 +62,9 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.social.ChallengeRecord
+import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
@@ -93,10 +96,14 @@ fun SquadDetailScreen(
     val blockedWords = remember(context) { NicknameValidator.loadBlockedWords(context) }
 
     val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
+    val playerProfile by container.twinRepository.observeProfile()
+        .collectAsStateWithLifecycle(initialValue = com.example.twin.domain.model.PlayerProfile())
     val myUid = socialProfile?.uid.orEmpty()
 
     var metric by rememberSaveable { mutableStateOf(LeaderboardMetric.THIS_WEEK) }
     var refreshNonce by remember { mutableIntStateOf(0) }
+    var detailTargetUid by remember { mutableStateOf<String?>(null) }
+    var detailFeedback by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<SquadDetail?>(null) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -331,6 +338,7 @@ fun SquadDetailScreen(
                             SquadMemberListRow(
                                 row = myRow,
                                 isOwnerViewing = false,
+                                onInspect = { detailTargetUid = myRow.uid },
                                 onRemove = {}
                             )
                             val pts = curDetail.pointsToAbove
@@ -348,11 +356,23 @@ fun SquadDetailScreen(
                     }
                 }
 
+                detailFeedback?.let { msg ->
+                    item {
+                        TwinCard(containerColor = colors.laneA) {
+                            Text(text = msg, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
+                        }
+                    }
+                }
+
                 val isOwner = curDetail.ownerUid == myUid
                 items(curDetail.members, key = { it.uid }) { member ->
                     SquadMemberListRow(
                         row = member,
                         isOwnerViewing = isOwner && !member.isMe,
+                        onInspect = {
+                            container.audioEngine.playUiTap()
+                            detailTargetUid = member.uid
+                        },
                         onRemove = { removeTarget = member }
                     )
                 }
@@ -450,12 +470,27 @@ fun SquadDetailScreen(
             }
         )
     }
+
+    detailTargetUid?.let { targetUid ->
+        PlayerDetailBottomSheet(
+            container = container,
+            targetUid = targetUid,
+            myBestScore = maxOf(playerProfile.bestScore, socialProfile?.best ?: 0),
+            requestSource = FriendRequestSource.SQUAD,
+            onDismiss = { detailTargetUid = null },
+            onChallengeSent = { _, targetName ->
+                detailFeedback = context.getString(R.string.challenge_sent_to, targetName)
+            },
+            onBlockedOrUpdated = { refreshNonce++ }
+        )
+    }
 }
 
 @Composable
 private fun SquadMemberListRow(
     row: SquadMemberRow,
     isOwnerViewing: Boolean,
+    onInspect: () -> Unit,
     onRemove: () -> Unit
 ) {
     val colors = LocalTwinColors.current
@@ -471,6 +506,7 @@ private fun SquadMemberListRow(
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(1.5.dp, colors.ink, RoundedCornerShape(12.dp))
+            .clickable(onClick = onInspect)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("squad_member_${row.uid}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -572,8 +608,13 @@ fun ChallengeScreen(
 
     fun launchAcceptedChallenge(record: ChallengeRecord) {
         scope.launch {
-            val isSelf = socialProfile?.uid == record.fromUid
-            val accepted = if (!isSelf && record.toUid == null) {
+            val myUid = socialProfile?.uid
+            val isSelf = myUid == record.fromUid
+            val needsAccept = !isSelf && (
+                record.toUid == null ||
+                    (record.toUid == myUid && record.status == ChallengeStatus.OPEN)
+                )
+            val accepted = if (needsAccept) {
                 container.socialBackend.acceptChallenge(record.id, alsoAddFriend = alsoAddFriend)
                     .getOrElse {
                         errorMsg = it.message

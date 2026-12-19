@@ -23,6 +23,9 @@ enum class SocialErrorReason {
     NO_ATTEMPTS_LEFT,
     FRIEND_REQUIRED,
     PERMISSION_DENIED,
+    REAUTH_REQUIRED,
+    AUTH_CANCELLED,
+    MISSING_CONFIG,
     NETWORK_ERROR
 }
 
@@ -43,7 +46,43 @@ data class SocialProfile(
     val createdAtMs: Long = 0L,
     val bestAtMs: Long = 0L,
     val bestDurationMs: Long = 0L,
-    val isLocalOnly: Boolean = false
+    val isLocalOnly: Boolean = false,
+    val nameLower: String = name.trim().lowercase(),
+    val discoverable: Boolean = true,
+    val country: String = SocialConfig.DEFAULT_COUNTRY_CODE,
+    val isGoogleLinked: Boolean = false
+)
+
+sealed interface GoogleSignInResult {
+    data class LinkedExistingProfile(val profile: SocialProfile) : GoogleSignInResult
+    data class RestoredProfile(
+        val profile: SocialProfile,
+        val friendsCount: Int,
+        val squadsCount: Int
+    ) : GoogleSignInResult
+    data class NeedsNewProfile(val uid: String) : GoogleSignInResult
+    data class CollisionNeedsSwitch(
+        val pendingIdToken: String,
+        val currentName: String,
+        val currentBest: Int,
+        val currentFriendsCount: Int
+    ) : GoogleSignInResult
+}
+
+data class PlayerPublicProfile(
+    val uid: String,
+    val name: String,
+    val avatarOrb: String,
+    val friendCode: String,
+    val best: Int,
+    val weekBest: Int,
+    val weekId: String,
+    val bestDurationMs: Long = 0L,
+    val country: String = SocialConfig.DEFAULT_COUNTRY_CODE,
+    val isFriend: Boolean = false,
+    val isPendingOutgoing: Boolean = false,
+    val isBlocked: Boolean = false,
+    val isMe: Boolean = false
 )
 
 sealed interface PendingInvite {
@@ -57,7 +96,8 @@ sealed interface PendingInvite {
 enum class FriendRequestSource {
     CODE,
     CHALLENGE,
-    SQUAD
+    SQUAD,
+    NAME_SEARCH
 }
 
 enum class FriendRequestStatus {
@@ -94,7 +134,19 @@ data class FriendLookupResult(
     val best: Int,
     val weekBest: Int,
     val weekId: String,
-    val bestDurationMs: Long = 0L
+    val bestDurationMs: Long = 0L,
+    val country: String = SocialConfig.DEFAULT_COUNTRY_CODE
+)
+
+data class PlayerSearchResult(
+    val uid: String,
+    val name: String,
+    val avatarOrb: String,
+    val codeSuffix: String,
+    val country: String,
+    val best: Int,
+    val isFriend: Boolean = false,
+    val isPendingOutgoing: Boolean = false
 )
 
 data class FriendEntry(
@@ -107,7 +159,8 @@ data class FriendEntry(
     val deltaToMe: Int,
     val bestAtMs: Long,
     val updatedAtMs: Long = 0L,
-    val bestDurationMs: Long = 0L
+    val bestDurationMs: Long = 0L,
+    val country: String = SocialConfig.DEFAULT_COUNTRY_CODE
 )
 
 data class FriendsLeaderboardSnapshot(
@@ -115,6 +168,36 @@ data class FriendsLeaderboardSnapshot(
     val updatedAtMs: Long,
     val fromCache: Boolean,
     val metric: LeaderboardMetric
+)
+
+enum class WorldScope {
+    GLOBAL,
+    COUNTRY
+}
+
+data class WorldBoardEntry(
+    val uid: String,
+    val rank: Int,
+    val name: String,
+    val avatarOrb: String,
+    val friendCode: String,
+    val country: String,
+    val score: Int,
+    val bestDurationMs: Long = 0L,
+    val bestAtMs: Long = 0L,
+    val isMe: Boolean = false
+)
+
+data class WorldLeaderboardSnapshot(
+    val entries: List<WorldBoardEntry>,
+    val scope: WorldScope,
+    val countryCode: String?,
+    val metric: LeaderboardMetric,
+    val myRow: WorldBoardEntry? = null,
+    val pointsToTop50: Int? = null,
+    val myDiscoverable: Boolean = true,
+    val updatedAtMs: Long = 0L,
+    val fromCache: Boolean = false
 )
 
 enum class ReportReason {
@@ -249,13 +332,18 @@ data class RivalPromptInfo(
     val rivalName: String,
     val rivalScore: Int,
     val pointsNeeded: Int,
-    val sourceLabel: String
+    val sourceLabel: String,
+    val rivalUid: String? = null,
+    val rivalOrb: String? = null
 )
 
 data class PassedRivalInfo(
     val passedName: String,
     val placesGained: Int,
-    val squadName: String
+    val squadName: String,
+    val passedUid: String? = null,
+    val passedScore: Int = 0,
+    val isFriend: Boolean = false
 )
 
 data class BackendStatusInfo(

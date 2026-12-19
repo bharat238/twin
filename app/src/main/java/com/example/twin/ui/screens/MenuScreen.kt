@@ -155,9 +155,11 @@ fun MenuScreen(
         }
         if (socialProfile != null && container.socialBackend.isAvailable) {
             scope.launch {
+                container.socialBackend.flushPendingBest()
                 val res = container.socialBackend.loadFriendRequests(forceRefresh = false)
                 container.socialBackend.loadIncomingChallenges(forceRefresh = false)
                 challengeOffline = res.isFailure
+                rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
             }
         }
     }
@@ -169,6 +171,7 @@ fun MenuScreen(
         if (socialProfile != null && container.socialBackend.isAvailable) {
             scope.launch {
                 container.socialBackend.loadIncomingChallenges(forceRefresh = false)
+                rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
             }
         }
     }

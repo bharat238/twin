@@ -9,6 +9,7 @@ import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.CountryUtils
 import com.example.twin.domain.social.countActionableIncomingChallenges
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
@@ -17,11 +18,14 @@ import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestStatus
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GoogleSignInResult
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
 import com.example.twin.domain.social.PassedRivalInfo
 import com.example.twin.domain.social.PendingInvite
+import com.example.twin.domain.social.PlayerPublicProfile
+import com.example.twin.domain.social.PlayerSearchResult
 import com.example.twin.domain.social.ReportReason
 import com.example.twin.domain.social.RivalPromptInfo
 import com.example.twin.domain.social.SocialConfig
@@ -31,12 +35,17 @@ import com.example.twin.domain.social.SocialProfile
 import com.example.twin.domain.social.SquadDetail
 import com.example.twin.domain.social.SquadSummary
 import com.example.twin.domain.social.WeekClock
+import com.example.twin.domain.social.WorldLeaderboardSnapshot
+import com.example.twin.domain.social.WorldScope
+import com.example.twin.platform.notifications.TwinNotificationHelper
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -61,7 +70,20 @@ class FakeSocialWorld {
     internal val challenges = LinkedHashMap<String, ChallengeRecord>()
     internal val challengeCodeToId = LinkedHashMap<String, String>()
     internal val challengeAttempts = LinkedHashMap<String, LinkedHashMap<String, ChallengeAttemptEntry>>()
+    internal val googleTokenToUid = LinkedHashMap<String, String>()
+    internal val uidToGoogleToken = LinkedHashMap<String, String>()
+    internal val privateFcmByUid = LinkedHashMap<String, FakeFcmDoc>()
     val submittedReports = mutableListOf<Triple<String, String, ReportReason>>()
+
+    internal data class FakeFcmDoc(
+        val token: String,
+        val tzOffsetMinutes: Int,
+        val notificationsEnabled: Boolean,
+        val notifyFriendsSquads: Boolean,
+        val notifyChallenges: Boolean,
+        val notifyWorldRank: Boolean,
+        val updatedAtMs: Long
+    )
 
     internal data class ChallengeAttemptEntry(
         val uid: String,
@@ -150,13 +172,16 @@ class FakeSocialBackend(
     val submittedReports: MutableList<Triple<String, String, ReportReason>> get() = world.submittedReports
 
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
+    private val memoryWorldCache = LinkedHashMap<String, WorldLeaderboardSnapshot>()
     private var lastWriteAtMs: Long = 0L
+    private val searchTimestampsMs = ArrayDeque<Long>()
 
     // Test hooks & rule-audit log
     var simulateNetworkError: Boolean = false
     var nextCodeOverrideQueue: ArrayDeque<String> = ArrayDeque()
     var forcedCodeCollisionsRemaining: Int = 0
     var enforceRateLimit: Boolean = false
+    var forceNextDeleteRequiresReauth: Boolean = false
     var friendQueryChunksRecorded: MutableList<List<String>> = mutableListOf()
     val recordedFriendEdgeMutations: MutableList<Pair<String, String>> = mutableListOf() // (actorUid, edgeOwnerUid)
 
@@ -250,7 +275,11 @@ class FakeSocialBackend(
                         weekId = prof.weekId,
                         weekBest = prof.weekBest,
                         bestAtMs = prof.bestAtMs,
-                        bestDurationMs = prof.bestDurationMs
+                        bestDurationMs = prof.bestDurationMs,
+                        nameLower = prof.nameLower,
+                        discoverable = prof.discoverable,
+                        country = prof.country,
+                        squadIds = cur.squadIds
                     )
                     friendCodeToUid[prof.friendCode] = prof.uid
                     friendEdges.getOrPut(prof.uid) { LinkedHashSet() }.addAll(cur.friendUids)
@@ -295,7 +324,9 @@ class FakeSocialBackend(
         nickname: String,
         avatarOrb: String,
         localBestScore: Int,
-        lifetimeRuns: Int
+        lifetimeRuns: Int,
+        country: String,
+        discoverable: Boolean
     ): Result<SocialProfile> = mutex.withLock {
         if (simulateNetworkError) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
@@ -306,6 +337,8 @@ class FakeSocialBackend(
                 SocialException(SocialErrorReason.INVALID_NICKNAME, "Invalid nickname")
             )
         }
+        val cleanNameLower = cleanName.lowercase()
+        val cleanCountry = CountryUtils.normalizeCountryCode(country)
         val cur = store.current()
         val uid = cur.uid.ifBlank { "fake_${UUID.randomUUID().toString().replace("-", "").take(12)}" }
         val code = allocateUniqueFriendCode()
@@ -316,6 +349,8 @@ class FakeSocialBackend(
         val now = nowMs()
         val week = WeekClock.weekId(now)
         val clampedBest = localBestScore.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+        val preservedSquads = cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX)
+        val isLinked = cur.isGoogleLinked || world.uidToGoogleToken.containsKey(uid)
         val profile = SocialProfile(
             uid = uid,
             name = cleanName,
@@ -327,7 +362,11 @@ class FakeSocialBackend(
             lifetimeRuns = lifetimeRuns,
             createdAtMs = now,
             bestAtMs = now,
-            isLocalOnly = true
+            isLocalOnly = true,
+            nameLower = cleanNameLower,
+            discoverable = discoverable,
+            country = cleanCountry,
+            isGoogleLinked = isLinked
         )
         usersByUid[uid] = RawSocialPlayer(
             uid = uid,
@@ -337,7 +376,11 @@ class FakeSocialBackend(
             best = clampedBest,
             weekId = week,
             weekBest = clampedBest,
-            bestAtMs = now
+            bestAtMs = now,
+            nameLower = cleanNameLower,
+            discoverable = discoverable,
+            country = cleanCountry,
+            squadIds = preservedSquads
         )
         friendCodeToUid[code] = uid
         store.update {
@@ -352,7 +395,10 @@ class FakeSocialBackend(
                 lifetimeRuns = lifetimeRuns,
                 createdAtMs = now,
                 bestAtMs = now,
-                pendingBestScore = 0
+                pendingBestScore = 0,
+                discoverable = discoverable,
+                country = cleanCountry,
+                isGoogleLinked = isLinked
             )
         }
         _profile.value = profile
@@ -378,7 +424,12 @@ class FakeSocialBackend(
         return null
     }
 
-    override suspend fun updateProfile(nickname: String, avatarOrb: String): Result<SocialProfile> = mutex.withLock {
+    override suspend fun updateProfile(
+        nickname: String,
+        avatarOrb: String,
+        discoverable: Boolean?,
+        country: String?
+    ): Result<SocialProfile> = mutex.withLock {
         if (simulateNetworkError) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
@@ -392,19 +443,56 @@ class FakeSocialBackend(
         if (!cur.hasProfile()) {
             return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create a profile first"))
         }
-        val next = cur.toSocialProfile(isLocalOnly = true)!!.copy(name = cleanName, avatarOrb = avatarOrb)
+        val cleanNameLower = cleanName.lowercase()
+        val nextDiscoverable = discoverable ?: cur.discoverable
+        val nextCountry = CountryUtils.normalizeCountryCode(country ?: cur.country)
+        val next = cur.toSocialProfile(isLocalOnly = true)!!.copy(
+            name = cleanName,
+            nameLower = cleanNameLower,
+            avatarOrb = avatarOrb,
+            discoverable = nextDiscoverable,
+            country = nextCountry
+        )
         usersByUid[next.uid]?.let { existing ->
-            usersByUid[next.uid] = existing.copy(name = cleanName, avatarOrb = avatarOrb)
+            usersByUid[next.uid] = existing.copy(
+                name = cleanName,
+                nameLower = cleanNameLower,
+                avatarOrb = avatarOrb,
+                discoverable = nextDiscoverable,
+                country = nextCountry
+            )
         }
         squads.values.forEach { sq ->
             sq.members[next.uid]?.let { m ->
                 sq.members[next.uid] = m.copy(name = cleanName, avatarOrb = avatarOrb)
             }
         }
-        store.update { it.copy(nickname = cleanName, avatarOrb = avatarOrb) }
+        store.update {
+            it.copy(
+                nickname = cleanName,
+                avatarOrb = avatarOrb,
+                discoverable = nextDiscoverable,
+                country = nextCountry
+            )
+        }
         _profile.value = next
         memoryFriendsCache = null
+        memoryWorldCache.clear()
         Result.success(next)
+    }
+
+    override suspend fun setDiscoverable(discoverable: Boolean): Result<SocialProfile> {
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            store.update { it.copy(discoverable = discoverable) }
+            return Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create a profile first"))
+        }
+        return updateProfile(
+            nickname = cur.nickname,
+            avatarOrb = cur.avatarOrb,
+            discoverable = discoverable,
+            country = cur.country
+        )
     }
 
     override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = mutex.withLock {
@@ -412,6 +500,11 @@ class FakeSocialBackend(
         if (!cur.hasProfile()) return@withLock Result.success(Unit)
         val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
         val cleanDur = durationMs.coerceAtLeast(0L)
+        if (!com.example.twin.domain.anticheat.ScorePlausibility.isPlausible(clamped, cleanDur)) {
+            return@withLock Result.failure(
+                SocialException(SocialErrorReason.RATE_LIMITED, "Score pending check")
+            )
+        }
         val now = nowMs()
         if (simulateNetworkError || (enforceRateLimit && now - lastWriteAtMs < SocialConfig.WRITE_COOLDOWN_MS)) {
             store.update { st ->
@@ -444,6 +537,7 @@ class FakeSocialBackend(
             else -> cur.bestDurationMs
         }
 
+        val existingHidden = usersByUid[cur.uid]?.hidden ?: false
         val updatedPlayer = RawSocialPlayer(
             uid = cur.uid,
             name = cur.nickname,
@@ -453,7 +547,12 @@ class FakeSocialBackend(
             weekId = week,
             weekBest = nextWeekBest,
             bestAtMs = nextBestAt,
-            bestDurationMs = nextBestDurationMs
+            bestDurationMs = nextBestDurationMs,
+            nameLower = cur.nickname.trim().lowercase(),
+            discoverable = cur.discoverable,
+            country = CountryUtils.normalizeCountryCode(cur.country),
+            squadIds = cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX),
+            hidden = existingHidden
         )
         usersByUid[cur.uid] = updatedPlayer
         cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { sqId ->
@@ -473,6 +572,7 @@ class FakeSocialBackend(
         }
         _profile.value = store.current().toSocialProfile(isLocalOnly = true)
         memoryFriendsCache = null
+        memoryWorldCache.clear()
         updateBackendStatus(uid = cur.uid, clearError = true)
         Result.success(Unit)
     }
@@ -489,35 +589,281 @@ class FakeSocialBackend(
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
         val cur = store.current()
-        if (cur.uid.isNotBlank()) {
-            usersByUid.remove(cur.uid)
-            friendCodeToUid.remove(cur.friendCode)
+        val isLinked = cur.isGoogleLinked || (cur.uid.isNotBlank() && world.uidToGoogleToken.containsKey(cur.uid))
+        if (isLinked && forceNextDeleteRequiresReauth) {
+            return@withLock Result.failure(
+                SocialException(
+                    SocialErrorReason.REAUTH_REQUIRED,
+                    "Please confirm with Google to finish deleting your account"
+                )
+            )
+        }
+        deleteWorldAndLocalProfileLocked(cur.uid, cur.friendCode, cur.squadIds)
+        Result.success(Unit)
+    }
+
+    override suspend fun reauthenticateWithGoogleAndDelete(idToken: String): Result<Unit> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        if (idToken.isBlank()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Could not re-authenticate account"))
+        }
+        forceNextDeleteRequiresReauth = false
+        val cur = store.current()
+        val resolvedUid = cur.uid.ifBlank { world.googleTokenToUid[idToken].orEmpty() }
+        val resolvedPlayer = if (resolvedUid.isNotBlank()) usersByUid[resolvedUid] else null
+        val resolvedCode = cur.friendCode.ifBlank { resolvedPlayer?.friendCode.orEmpty() }
+        val resolvedSquads = (cur.squadIds + resolvedPlayer?.squadIds.orEmpty()).distinct()
+        deleteWorldAndLocalProfileLocked(resolvedUid, resolvedCode, resolvedSquads)
+        Result.success(Unit)
+    }
+
+    private suspend fun deleteWorldAndLocalProfileLocked(
+        uid: String,
+        friendCode: String,
+        squadIds: List<String>
+    ) {
+        if (uid.isNotBlank()) {
+            usersByUid.remove(uid)
+            if (friendCode.isNotBlank()) {
+                friendCodeToUid.remove(friendCode)
+            }
+            val linkedToken = world.uidToGoogleToken.remove(uid)
+            if (linkedToken != null && world.googleTokenToUid[linkedToken] == uid) {
+                world.googleTokenToUid.remove(linkedToken)
+            }
             // Owner-only deletes (BF1/BF2): never mutate other users' friendEdges here!
-            friendEdges.remove(cur.uid)
-            blockedEdges.remove(cur.uid)
+            friendEdges.remove(uid)
+            blockedEdges.remove(uid)
+            world.privateFcmByUid.remove(uid)
             val toDeleteReqs = friendRequests.entries
-                .filter { it.value.fromUid == cur.uid }
+                .filter { it.value.fromUid == uid }
                 .map { it.key }
             toDeleteReqs.forEach { friendRequests.remove(it) }
-            cur.squadIds.forEach { sqId ->
+            squadIds.forEach { sqId ->
                 squads[sqId]?.let { sq ->
-                    if (sq.members.remove(cur.uid) != null) {
+                    if (sq.members.remove(uid) != null) {
                         sq.memberCount = (sq.memberCount - 1).coerceAtLeast(0)
                     }
                 }
             }
         }
+        clearInMemoryStateLocked()
+        store.clearIdentityAndCaches()
+        updateBackendStatus(uid = null, clearError = true)
+    }
+
+    private fun clearInMemoryStateLocked() {
         memoryFriendsCache = null
+        memoryWorldCache.clear()
         _profile.value = null
         _pendingInvite.value = null
         _activeChallenge.value = null
+        _lastChallengeOutcome.value = null
+        _lastPassedRival.value = null
         _pendingRequestCount.value = 0
         _pendingRequestPreviewName.value = null
         _outgoingPendingUids.value = emptySet()
         _incomingChallengeCount.value = 0
-        store.clearIdentityAndCaches()
-        updateBackendStatus(uid = null, clearError = true)
-        Result.success(Unit)
+    }
+
+    override suspend fun signInOrLinkWithGoogle(
+        idToken: String,
+        confirmSwitch: Boolean
+    ): Result<GoogleSignInResult> {
+        if (idToken.isBlank()) {
+            return Result.failure(SocialException(SocialErrorReason.INVALID_CODE, "Missing Google token"))
+        }
+        var shouldRefreshAfterLock = false
+        val outcome: Result<GoogleSignInResult> = mutex.withLock {
+            if (simulateNetworkError) {
+                updateBackendStatus(error = "Offline")
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+            }
+            val cur = store.current()
+            val existingGoogleUid = world.googleTokenToUid[idToken]
+            val isCurrentAnonymous = cur.uid.isNotBlank() &&
+                !cur.isGoogleLinked &&
+                !world.uidToGoogleToken.containsKey(cur.uid)
+
+            if (isCurrentAnonymous && !confirmSwitch) {
+                if (existingGoogleUid != null && existingGoogleUid != cur.uid) {
+                    return@withLock Result.success(
+                        GoogleSignInResult.CollisionNeedsSwitch(
+                            pendingIdToken = idToken,
+                            currentName = cur.nickname,
+                            currentBest = cur.best,
+                            currentFriendsCount = cur.friendUids.size
+                        )
+                    )
+                }
+                world.googleTokenToUid[idToken] = cur.uid
+                world.uidToGoogleToken[cur.uid] = idToken
+                store.update { it.copy(isGoogleLinked = true) }
+                val latest = store.current()
+                val prof = latest.toSocialProfile(isLocalOnly = true)
+                _profile.value = prof
+                updateBackendStatus(uid = cur.uid, clearError = true)
+                return@withLock if (prof != null) {
+                    Result.success(GoogleSignInResult.LinkedExistingProfile(prof))
+                } else {
+                    Result.success(GoogleSignInResult.NeedsNewProfile(cur.uid))
+                }
+            }
+
+            if (confirmSwitch || (cur.uid.isNotBlank() && existingGoogleUid != cur.uid)) {
+                clearInMemoryStateLocked()
+                store.clearIdentityAndCaches()
+            }
+
+            if (existingGoogleUid == null) {
+                val newUid = "fake_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                world.googleTokenToUid[idToken] = newUid
+                world.uidToGoogleToken[newUid] = idToken
+                store.update { it.copy(uid = newUid, isGoogleLinked = true) }
+                _profile.value = null
+                updateBackendStatus(uid = newUid, clearError = true)
+                Result.success(GoogleSignInResult.NeedsNewProfile(newUid))
+            } else {
+                val cloudPlayer = usersByUid[existingGoogleUid]
+                if (cloudPlayer == null) {
+                    store.update { it.copy(uid = existingGoogleUid, isGoogleLinked = true) }
+                    _profile.value = null
+                    updateBackendStatus(uid = existingGoogleUid, clearError = true)
+                    Result.success(GoogleSignInResult.NeedsNewProfile(existingGoogleUid))
+                } else {
+                    hydrateFromWorldLocked(existingGoogleUid, cloudPlayer, isGoogleLinked = true)
+                    shouldRefreshAfterLock = true
+                    val hydrated = store.current()
+                    val prof = hydrated.toSocialProfile(isLocalOnly = true)
+                    if (prof == null) {
+                        Result.success(GoogleSignInResult.NeedsNewProfile(existingGoogleUid))
+                    } else {
+                        Result.success(
+                            GoogleSignInResult.RestoredProfile(
+                                profile = prof,
+                                friendsCount = hydrated.friendUids.size,
+                                squadsCount = hydrated.squadIds.size
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        if (shouldRefreshAfterLock) {
+            runCatching { loadFriendRequests(forceRefresh = true) }
+            runCatching { loadFriendsLeaderboard(LeaderboardMetric.THIS_WEEK, forceRefresh = true) }
+            runCatching { loadMySquads(forceRefresh = true) }
+            runCatching { loadMyChallenges(forceRefresh = true) }
+            val latest = store.current()
+            val prev = outcome.getOrNull()
+            if (prev is GoogleSignInResult.RestoredProfile && latest.hasProfile()) {
+                val prof = latest.toSocialProfile(isLocalOnly = true) ?: prev.profile
+                return Result.success(
+                    GoogleSignInResult.RestoredProfile(
+                        profile = prof,
+                        friendsCount = latest.friendUids.size,
+                        squadsCount = latest.squadIds.size
+                    )
+                )
+            }
+        }
+        return outcome
+    }
+
+    private suspend fun hydrateFromWorldLocked(
+        uid: String,
+        cloud: RawSocialPlayer,
+        isGoogleLinked: Boolean
+    ) {
+        val remoteBlocked = blockedEdges[uid].orEmpty()
+        val remoteFriends = (friendEdges[uid].orEmpty() - remoteBlocked) - uid
+        val activeSquads = cloud.squadIds
+            .distinct()
+            .filter { sqId -> squads[sqId]?.members?.containsKey(uid) == true }
+            .take(SocialConfig.SQUADS_PER_USER_MAX)
+        store.update { cur ->
+            val mergedFriends = (cur.friendUids + remoteFriends) - remoteBlocked
+            val mergedSquads = (activeSquads + cur.squadIds)
+                .distinct()
+                .filter { sqId -> squads[sqId]?.members?.containsKey(uid) == true }
+                .take(SocialConfig.SQUADS_PER_USER_MAX)
+            cur.copy(
+                uid = uid,
+                friendCode = cloud.friendCode,
+                nickname = cloud.name,
+                avatarOrb = cloud.avatarOrb,
+                best = maxOf(cur.best, cloud.best),
+                weekId = cloud.weekId,
+                weekBest = cloud.weekBest,
+                bestAtMs = cloud.bestAtMs,
+                bestDurationMs = cloud.bestDurationMs,
+                discoverable = cloud.discoverable,
+                country = cloud.country,
+                blockedUids = cur.blockedUids + remoteBlocked,
+                friendUids = mergedFriends,
+                squadIds = mergedSquads,
+                seenLocalProfileNotice = true,
+                isGoogleLinked = isGoogleLinked
+            )
+        }
+        _profile.value = store.current().toSocialProfile(isLocalOnly = true)
+        memoryFriendsCache = null
+        updateBackendStatus(uid = uid, clearError = true)
+    }
+
+    override suspend fun signOutSocial(
+        clearDeviceCredentialState: (suspend () -> Unit)?
+    ): Result<Unit> = withContext(NonCancellable) {
+        mutex.withLock {
+            runCatching { clearDeviceCredentialState?.invoke() }
+            val uid = store.current().uid
+            if (uid.isNotBlank()) {
+                world.privateFcmByUid.remove(uid)
+            }
+            clearInMemoryStateLocked()
+            store.clearIdentityAndCaches()
+            updateBackendStatus(uid = null, clearError = true)
+            Result.success(Unit)
+        }
+    }
+
+    override suspend fun getPlayerPublicProfile(targetUid: String): Result<PlayerPublicProfile> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        if (targetUid.isBlank()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Player not found"))
+        }
+        val cur = store.current()
+        val blocked = cur.blockedUids + blockedEdges[cur.uid].orEmpty()
+        if (targetUid in blocked) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "Player is blocked"))
+        }
+        val player = usersByUid[targetUid]
+            ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Player not found"))
+        val now = nowMs()
+        val curWeek = WeekClock.weekId(now)
+        val friends = cur.friendUids + friendEdges[cur.uid].orEmpty()
+        recordSuccessfulRead(cur.uid, now)
+        Result.success(
+            PlayerPublicProfile(
+                uid = player.uid,
+                name = player.name,
+                avatarOrb = player.avatarOrb,
+                friendCode = player.friendCode,
+                best = player.best,
+                weekBest = if (player.weekId == curWeek) player.weekBest else 0,
+                weekId = curWeek,
+                bestDurationMs = player.bestDurationMs,
+                country = player.country,
+                isFriend = player.uid in friends,
+                isPendingOutgoing = player.uid in _outgoingPendingUids.value,
+                isBlocked = false,
+                isMe = player.uid == cur.uid
+            )
+        )
     }
 
     override suspend fun markLocalProfileNoticeSeen() {
@@ -649,9 +995,64 @@ class FakeSocialBackend(
                 best = player.best,
                 weekBest = player.weekBest,
                 weekId = player.weekId,
-                bestDurationMs = player.bestDurationMs
+                bestDurationMs = player.bestDurationMs,
+                country = player.country
             )
         )
+    }
+
+    override suspend fun searchPlayersByName(query: String): Result<List<PlayerSearchResult>> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val q = NicknameValidator.normalizeSearchQuery(query)
+            ?: return@withLock Result.failure(
+                SocialException(SocialErrorReason.INVALID_NICKNAME, "Enter at least 3 characters")
+            )
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val now = nowMs()
+        if (enforceRateLimit) {
+            while (searchTimestampsMs.isNotEmpty() && now - searchTimestampsMs.first() > SocialConfig.NAME_SEARCH_RATE_WINDOW_MS) {
+                searchTimestampsMs.removeFirst()
+            }
+            if (searchTimestampsMs.size >= SocialConfig.NAME_SEARCH_RATE_LIMIT_PER_MIN) {
+                return@withLock Result.failure(
+                    SocialException(SocialErrorReason.RATE_LIMITED, "Too many searches. Please wait a minute.")
+                )
+            }
+            searchTimestampsMs.addLast(now)
+        }
+        val upperBound = q + "\uf8ff"
+        val friends = cur.friendUids + friendEdges[cur.uid].orEmpty()
+        val outgoing = _outgoingPendingUids.value
+        val results = usersByUid.values
+            .filter { p ->
+                p.discoverable &&
+                    !p.hidden &&
+                    p.uid != cur.uid &&
+                    p.uid !in cur.blockedUids &&
+                    p.nameLower >= q &&
+                    p.nameLower < upperBound
+            }
+            .sortedBy { it.nameLower }
+            .take(SocialConfig.NAME_SEARCH_LIMIT)
+            .map { p ->
+                PlayerSearchResult(
+                    uid = p.uid,
+                    name = p.name,
+                    avatarOrb = p.avatarOrb,
+                    codeSuffix = p.friendCode.takeLast(4),
+                    country = p.country,
+                    best = p.best,
+                    isFriend = p.uid in friends,
+                    isPendingOutgoing = p.uid in outgoing
+                )
+            }
+        recordSuccessfulRead(cur.uid, now)
+        Result.success(results)
     }
 
     override suspend fun sendFriendRequest(
@@ -974,6 +1375,58 @@ class FakeSocialBackend(
         Result.success(snap)
     }
 
+    override suspend fun loadWorldLeaderboard(
+        metric: LeaderboardMetric,
+        countryCode: String?,
+        forceRefresh: Boolean
+    ): Result<WorldLeaderboardSnapshot> = mutex.withLock {
+        val now = nowMs()
+        val currentWeekId = WeekClock.weekId(now)
+        val normalizedCountry = countryCode?.trim()?.uppercase()?.takeIf { it.length == 2 }
+        val scope = if (normalizedCountry != null) WorldScope.COUNTRY else WorldScope.GLOBAL
+        val cacheKey = "${metric.name}:${normalizedCountry ?: "GLOBAL"}"
+        val cached = memoryWorldCache[cacheKey]
+        if (!forceRefresh && cached != null && now - cached.updatedAtMs < SocialConfig.WORLD_CACHE_TTL_MS) {
+            return@withLock Result.success(cached)
+        }
+        if (simulateNetworkError) {
+            return@withLock if (cached != null) {
+                Result.success(cached.copy(fromCache = true))
+            } else {
+                Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+            }
+        }
+        val cur = store.current()
+        val blocked = cur.blockedUids + blockedEdges[cur.uid].orEmpty()
+        // Rules parity: `users` list only returns docs with discoverable == true and caps at WORLD_BOARD_LIMIT (50)
+        val matchingDocs = usersByUid.values.filter { p ->
+            p.discoverable &&
+                (normalizedCountry == null || p.country.uppercase() == normalizedCountry) &&
+                (metric == LeaderboardMetric.ALL_TIME || p.weekId == currentWeekId)
+        }
+        val myScore = when (metric) {
+            LeaderboardMetric.ALL_TIME -> cur.best
+            LeaderboardMetric.THIS_WEEK -> if (cur.weekId == currentWeekId) cur.weekBest else 0
+        }
+        val snap = SocialLeaderboardSorter.buildWorldEntries(
+            meUid = cur.uid.takeIf { it.isNotBlank() },
+            myProfileScore = myScore,
+            myDiscoverable = cur.discoverable,
+            players = matchingDocs,
+            metric = metric,
+            scope = scope,
+            countryCode = normalizedCountry,
+            blockedUids = blocked,
+            currentWeekId = currentWeekId,
+            limit = SocialConfig.WORLD_BOARD_LIMIT,
+            nowMs = now,
+            fromCache = false
+        )
+        memoryWorldCache[cacheKey] = snap
+        recordSuccessfulRead(cur.uid.takeIf { it.isNotBlank() } ?: "", now)
+        Result.success(snap)
+    }
+
     override suspend fun removeFriend(targetUid: String): Result<Unit> = mutex.withLock {
         if (simulateNetworkError) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
@@ -1008,6 +1461,7 @@ class FakeSocialBackend(
             )
         }
         memoryFriendsCache = null
+        memoryWorldCache.clear()
         Result.success(Unit)
     }
 
@@ -1070,9 +1524,13 @@ class FakeSocialBackend(
         squads[sqId] = sq
         squadCodeToId[finalCode] = sqId
         val summary = buildSquadSummary(sq, cur.uid, week, now)
+        val updatedSquadIds = (cur.squadIds + sqId).distinct().take(SocialConfig.SQUADS_PER_USER_MAX)
+        usersByUid[cur.uid]?.let { u ->
+            usersByUid[cur.uid] = u.copy(squadIds = updatedSquadIds)
+        }
         store.update {
             it.copy(
-                squadIds = (it.squadIds + sqId).distinct(),
+                squadIds = updatedSquadIds,
                 squadsCache = (it.squadsCache.filterNot { s -> s.squadId == sqId } + summary),
                 hasCompletedSocialAction = true
             )
@@ -1118,9 +1576,13 @@ class FakeSocialBackend(
         )
         if (!alreadyMember) sq.memberCount += 1
         val summary = buildSquadSummary(sq, cur.uid, week, now)
+        val updatedSquadIds = (cur.squadIds + sqId).distinct().take(SocialConfig.SQUADS_PER_USER_MAX)
+        usersByUid[cur.uid]?.let { u ->
+            usersByUid[cur.uid] = u.copy(squadIds = updatedSquadIds)
+        }
         store.update {
             it.copy(
-                squadIds = (it.squadIds + sqId).distinct(),
+                squadIds = updatedSquadIds,
                 squadsCache = (it.squadsCache.filterNot { s -> s.squadId == sqId } + summary),
                 hasCompletedSocialAction = true
             )
@@ -1140,7 +1602,16 @@ class FakeSocialBackend(
         val now = nowMs()
         val week = WeekClock.weekId(now)
         val list = cur.squadIds.mapNotNull { sqId -> squads[sqId]?.let { buildSquadSummary(it, cur.uid, week, now) } }
-        store.update { it.copy(squadsCache = list, squadsCacheUpdatedAtMs = now) }
+        store.update { state ->
+            val mergedRanks = state.lastSquadRanks.toMutableMap()
+            list.forEach { sq ->
+                val r = sq.myRank
+                if (r != null && sq.squadId !in mergedRanks) {
+                    mergedRanks[sq.squadId] = r
+                }
+            }
+            state.copy(squadsCache = list, squadsCacheUpdatedAtMs = now, lastSquadRanks = mergedRanks)
+        }
         recordSuccessfulRead(cur.uid, now)
         Result.success(list)
     }
@@ -1186,9 +1657,13 @@ class FakeSocialBackend(
                 sq.memberCount = (sq.memberCount - 1).coerceAtLeast(0)
             }
         }
+        val updatedSquadIds = cur.squadIds.filterNot { id -> id == squadId }
+        usersByUid[cur.uid]?.let { u ->
+            usersByUid[cur.uid] = u.copy(squadIds = updatedSquadIds)
+        }
         store.update {
             it.copy(
-                squadIds = it.squadIds.filterNot { id -> id == squadId },
+                squadIds = updatedSquadIds,
                 squadsCache = it.squadsCache.filterNot { s -> s.squadId == squadId }
             )
         }
@@ -1228,6 +1703,9 @@ class FakeSocialBackend(
         }
         if (sq.members.remove(memberUid) != null) {
             sq.memberCount = (sq.memberCount - 1).coerceAtLeast(0)
+        }
+        usersByUid[memberUid]?.let { u ->
+            usersByUid[memberUid] = u.copy(squadIds = u.squadIds.filterNot { it == squadId })
         }
         Result.success(Unit)
     }
@@ -1429,11 +1907,12 @@ class FakeSocialBackend(
             if (rec.toUid != null && rec.toUid != cur.uid) {
                 return@withLock Result.failure(SocialException(SocialErrorReason.ALREADY_ADDED, "Challenge already claimed"))
             }
+            val nextStatus = if (rec.status == ChallengeStatus.DONE) ChallengeStatus.DONE else ChallengeStatus.ACCEPTED
             val updated = rec.copy(
                 toUid = cur.uid,
                 toName = cur.nickname,
                 toOrb = cur.avatarOrb,
-                status = ChallengeStatus.ACCEPTED
+                status = nextStatus
             )
             challenges[challengeId] = updated
             val full = materializeWithAttempts(updated, now)
@@ -1484,6 +1963,9 @@ class FakeSocialBackend(
         var updatedOutcome: ChallengeAttemptOutcome? = null
 
         val result = mutex.withLock {
+            if (simulateNetworkError) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+            }
             val cur = store.current()
             val rawRec = challenges[active.challengeId]
                 ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge missing"))
@@ -1550,15 +2032,23 @@ class FakeSocialBackend(
             Result.success(updatedOutcome)
         }
 
-        _activeChallenge.value = null
         val outcome = result.getOrNull()
         if (outcome != null) {
+            _activeChallenge.value = null
             if (outcome.won || outcome.totalChallengeWins >= SocialConfig.CHALLENGE_WIN_MILESTONE) {
                 newlyUnlockedRivalSlayer = onChallengeWinMilestone?.invoke(outcome.totalChallengeWins) ?: false
             }
             val finalOutcome = outcome.copy(rivalSlayerJustUnlocked = newlyUnlockedRivalSlayer)
             _lastChallengeOutcome.value = finalOutcome
             return Result.success(finalOutcome)
+        }
+        val errReason = (result.exceptionOrNull() as? SocialException)?.reason
+        if (errReason == SocialErrorReason.NOT_FOUND ||
+            errReason == SocialErrorReason.EXPIRED ||
+            errReason == SocialErrorReason.NO_ATTEMPTS_LEFT ||
+            errReason == SocialErrorReason.PERMISSION_DENIED
+        ) {
+            _activeChallenge.value = null
         }
         return result
     }
@@ -1675,25 +2165,139 @@ class FakeSocialBackend(
     }
 
     override suspend fun bestFriendRival(myBest: Int): RivalPromptInfo? {
-        val cached = store.current().friendsCache
-        return SocialLeaderboardSorter.pickBestFriendRival(cached, myBest)
+        val cur = store.current()
+        if (!cur.hasProfile() || cur.friendUids.isEmpty()) return null
+        val entries = if (cur.friendsCache.isNotEmpty() && cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME) {
+            cur.friendsCache
+        } else {
+            val snap = loadFriendsLeaderboard(LeaderboardMetric.ALL_TIME, forceRefresh = false).getOrNull() ?: return null
+            if (snap.fromCache && store.current().friendsCacheMetric != LeaderboardMetric.ALL_TIME) return null
+            snap.entries
+        }
+        return SocialLeaderboardSorter.pickBestFriendRival(entries, myBest)
     }
 
-    override suspend fun checkAndRecordRankImprovement(newScore: Int): PassedRivalInfo? {
+    override suspend fun checkAndRecordRankImprovement(newScore: Int, previousBest: Int?): PassedRivalInfo? {
         val cur = store.current()
-        if (!cur.hasProfile() || cur.squadIds.isEmpty()) return null
-        val prevRanks = cur.lastSquadRanks
-        val refreshed = loadMySquads(forceRefresh = true).getOrNull() ?: return null
-        val newRanks = refreshed.mapNotNull { sq -> sq.myRank?.let { sq.squadId to it } }.toMap()
-        val passed = if (prevRanks.isNotEmpty()) {
-            SocialLeaderboardSorter.computePassedSquadRival(prevRanks, refreshed)
+        if (!cur.hasProfile() || newScore <= 0) return null
+        val cachedMeBest = if (cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME) {
+            cur.friendsCache.firstOrNull { it.isMe }?.score
         } else null
-        store.update { it.copy(lastSquadRanks = newRanks) }
-        _lastPassedRival.value = passed
-        return passed
+        val prevBest = previousBest ?: cachedMeBest ?: cur.best
+        val isAllTimeBeat = newScore > prevBest
+
+        if (cur.squadIds.isNotEmpty()) {
+            val prevRanks = cur.lastSquadRanks
+            val refreshedSquads = loadMySquads(forceRefresh = true).getOrNull()
+            if (refreshedSquads != null) {
+                val newRanks = refreshedSquads.mapNotNull { sq -> sq.myRank?.let { sq.squadId to it } }.toMap()
+                val passedMembers = if (prevRanks.isNotEmpty()) {
+                    val improved = refreshedSquads.firstOrNull { sq ->
+                        val prev = prevRanks[sq.squadId]
+                        val curRank = sq.myRank
+                        prev != null && curRank != null && curRank in 1 until prev
+                    }
+                    if (improved != null) {
+                        val curRank = improved.myRank!!
+                        val detail = loadSquadDetail(improved.squadId, LeaderboardMetric.THIS_WEEK, forceRefresh = true).getOrNull()
+                        val member = detail?.members?.firstOrNull { !it.isMe && it.rank == curRank + 1 }
+                            ?: detail?.members?.lastOrNull { !it.isMe && it.rank > curRank }
+                        if (member != null) mapOf(improved.squadId to member) else emptyMap()
+                    } else emptyMap()
+                } else emptyMap()
+                val squadPassed = if (prevRanks.isNotEmpty()) {
+                    SocialLeaderboardSorter.computePassedSquadRival(prevRanks, refreshedSquads, passedMembers)
+                } else null
+                store.update { it.copy(lastSquadRanks = newRanks) }
+                if (squadPassed != null) {
+                    val knownFriends = cur.friendUids + friendEdges[cur.uid].orEmpty()
+                    val enriched = if (squadPassed.passedUid != null && squadPassed.passedUid in knownFriends) {
+                        squadPassed.copy(isFriend = true)
+                    } else squadPassed
+                    _lastPassedRival.value = enriched
+                    return enriched
+                }
+            }
+        }
+
+        if (isAllTimeBeat && cur.friendUids.isNotEmpty()) {
+            val prevFriends = if (cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME) cur.friendsCache else emptyList()
+            val snap = loadFriendsLeaderboard(LeaderboardMetric.ALL_TIME, forceRefresh = true).getOrNull()
+            if (snap != null && (!snap.fromCache || cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME)) {
+                val friendPassed = SocialLeaderboardSorter.computePassedFriendRival(
+                    previousEntries = prevFriends,
+                    refreshedEntries = snap.entries,
+                    previousBest = prevBest,
+                    newScore = newScore
+                )
+                if (friendPassed != null) {
+                    _lastPassedRival.value = friendPassed
+                    return friendPassed
+                }
+            }
+        }
+
+        _lastPassedRival.value = null
+        return null
     }
 
     override fun clearPassedRival() {
         _lastPassedRival.value = null
+    }
+
+    override suspend fun syncFcmToken(token: String?): Result<Unit> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (cur.uid.isBlank() || !cur.hasProfile()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val rawToken = (token ?: cur.fcmToken).trim()
+        if (rawToken.length > 512) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "FCM token too long"))
+        }
+        val now = nowMs()
+        val tzOffset = TwinNotificationHelper.currentTzOffsetMinutes(now)
+        if (tzOffset !in -840..840) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Invalid timezone offset"))
+        }
+        world.privateFcmByUid[cur.uid] = FakeSocialWorld.FakeFcmDoc(
+            token = rawToken,
+            tzOffsetMinutes = tzOffset,
+            notificationsEnabled = cur.notificationsEnabled,
+            notifyFriendsSquads = cur.notifyFriendsSquads,
+            notifyChallenges = cur.notifyChallenges,
+            notifyWorldRank = cur.notifyWorldRank,
+            updatedAtMs = now
+        )
+        store.update { it.copy(fcmToken = rawToken) }
+        Result.success(Unit)
+    }
+
+    override suspend fun clearFcmToken(): Result<Unit> = mutex.withLock {
+        val cur = store.current()
+        if (cur.uid.isNotBlank()) {
+            world.privateFcmByUid.remove(cur.uid)
+        }
+        store.update { it.copy(fcmToken = "") }
+        Result.success(Unit)
+    }
+
+    /**
+     * Simulates an Admin SDK moderation update (`users/{uid}.hidden = true/false`).
+     * Not exposed on [SocialBackend] because clients cannot write `hidden`.
+     */
+    fun setUserHiddenForModeration(targetUid: String, hidden: Boolean) {
+        usersByUid[targetUid]?.let { existing ->
+            usersByUid[targetUid] = existing.copy(hidden = hidden)
+        }
+        squads.values.forEach { sq ->
+            sq.members[targetUid]?.let { m ->
+                sq.members[targetUid] = m.copy(hidden = hidden)
+            }
+        }
+        memoryFriendsCache = null
+        memoryWorldCache.clear()
     }
 }

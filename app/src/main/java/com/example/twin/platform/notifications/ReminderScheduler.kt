@@ -29,4 +29,11 @@ object ReminderScheduler {
             .build()
         wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, req)
     }
+
+    fun enqueueOneTimeForDebug(context: Context) {
+        val wm = runCatching { WorkManager.getInstance(context.applicationContext) }.getOrNull() ?: return
+        TwinNotificationHelper.ensureChannels(context)
+        val req = androidx.work.OneTimeWorkRequestBuilder<TwinReminderWorker>().build()
+        wm.enqueue(req)
+    }
 }

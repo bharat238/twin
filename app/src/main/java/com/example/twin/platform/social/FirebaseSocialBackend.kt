@@ -9,6 +9,7 @@ import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.CodeUtils
+import com.example.twin.domain.social.CountryUtils
 import com.example.twin.domain.social.countActionableIncomingChallenges
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.FriendLookupResult
@@ -17,11 +18,14 @@ import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestStatus
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GoogleSignInResult
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
 import com.example.twin.domain.social.PassedRivalInfo
 import com.example.twin.domain.social.PendingInvite
+import com.example.twin.domain.social.PlayerPublicProfile
+import com.example.twin.domain.social.PlayerSearchResult
 import com.example.twin.domain.social.ReportReason
 import com.example.twin.domain.social.RivalPromptInfo
 import com.example.twin.domain.social.SocialConfig
@@ -31,17 +35,26 @@ import com.example.twin.domain.social.SocialProfile
 import com.example.twin.domain.social.SquadDetail
 import com.example.twin.domain.social.SquadSummary
 import com.example.twin.domain.social.WeekClock
+import com.example.twin.domain.social.WorldLeaderboardSnapshot
+import com.example.twin.domain.social.WorldScope
 import com.example.twin.platform.analytics.CrashReporter
+import com.example.twin.platform.notifications.TwinNotificationHelper
 import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,7 +87,9 @@ class FirebaseSocialBackend(
     @Volatile
     private var lastSuccessfulReadAtMs: Long? = null
     private var lastWriteAtMs = 0L
+    private val searchTimestampsMs = ArrayDeque<Long>()
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
+    private val memoryWorldCache = LinkedHashMap<String, WorldLeaderboardSnapshot>()
     private var memoryRequestsCache: FriendRequestsSnapshot? = null
 
     private val _profile = MutableStateFlow<SocialProfile?>(null)
@@ -196,21 +211,34 @@ class FirebaseSocialBackend(
     }
 
     override suspend fun restoreLocalSession() {
+        var shouldRefreshSocial = false
         withContext(Dispatchers.IO) {
-            val cur = store.current()
+            var cur = store.current()
             if (ensureFirebaseReady()) {
                 val authUser = runCatching { auth().currentUser }.getOrNull()
                 if (cur.uid.isNotBlank() && authUser != null && authUser.uid != cur.uid) {
                     store.clearIdentityAndCaches()
-                    _profile.value = null
-                    _pendingRequestCount.value = 0
-                    _pendingRequestPreviewName.value = null
-                    _outgoingPendingUids.value = emptySet()
-                    _incomingChallengeCount.value = 0
+                    clearInMemoryStateLocked()
                     return@withContext
                 }
-                if (cur.hasProfile() && authUser != null) {
-                    runCatching { syncRemoteBlockedUids(authUser.uid) }
+                if (authUser != null) {
+                    val linked = authUser.providerData.any { it.providerId == GoogleAuthProvider.PROVIDER_ID }
+                    if (cur.isGoogleLinked != linked) {
+                        store.update { it.copy(isGoogleLinked = linked) }
+                        cur = store.current()
+                    }
+                    if (!cur.hasProfile() && linked) {
+                        val remoteSnap = runCatching {
+                            db().collection("users").document(authUser.uid).get().await()
+                        }.getOrNull()
+                        if (remoteSnap != null && remoteSnap.exists()) {
+                            hydrateFromCloudDocLocked(authUser.uid, remoteSnap, isGoogleLinked = true)
+                            cur = store.current()
+                            shouldRefreshSocial = true
+                        }
+                    } else if (cur.hasProfile()) {
+                        runCatching { syncRemoteBlockedUids(authUser.uid) }
+                    }
                 }
             }
             _profile.value = cur.toSocialProfile(isLocalOnly = false)
@@ -224,6 +252,9 @@ class FirebaseSocialBackend(
                 _pendingInvite.value = CodeUtils.parseInviteFromInput(cur.pendingInviteRaw)
             }
             refreshBackendStatus(uidOverride = cur.uid.takeIf { it.isNotBlank() })
+        }
+        if (shouldRefreshSocial) {
+            refreshAllSocialDataBestEffort()
         }
     }
 
@@ -278,7 +309,9 @@ class FirebaseSocialBackend(
         nickname: String,
         avatarOrb: String,
         localBestScore: Int,
-        lifetimeRuns: Int
+        lifetimeRuns: Int,
+        country: String,
+        discoverable: Boolean
     ): Result<SocialProfile> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cleanName = when (val vr = NicknameValidator.validate(nickname)) {
@@ -287,12 +320,19 @@ class FirebaseSocialBackend(
                     SocialException(SocialErrorReason.INVALID_NICKNAME, "Invalid nickname")
                 )
             }
+            val cleanNameLower = cleanName.lowercase()
+            val cleanCountry = CountryUtils.normalizeCountryCode(country)
             val uid = ensureSignedInInternal().getOrElse { return@withLock Result.failure(it) }
             val firestore = db()
             val now = System.currentTimeMillis()
             val week = WeekClock.weekId(now)
             val clampedBest = localBestScore.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
             val userRef = firestore.collection("users").document(uid)
+
+            val existingState = store.current()
+            val preservedSquads = existingState.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX)
+            val isLinked = existingState.isGoogleLinked ||
+                (runCatching { auth().currentUser?.providerData?.any { it.providerId == GoogleAuthProvider.PROVIDER_ID } == true }.getOrDefault(false))
 
             var allocatedCode: String? = null
             var lastError: Throwable? = null
@@ -302,6 +342,9 @@ class FirebaseSocialBackend(
                 val userPayload = mapOf(
                     "uid" to uid,
                     "name" to cleanName,
+                    "nameLower" to cleanNameLower,
+                    "discoverable" to discoverable,
+                    "country" to cleanCountry,
                     "avatarOrb" to avatarOrb,
                     "friendCode" to candidate,
                     "best" to clampedBest,
@@ -310,7 +353,8 @@ class FirebaseSocialBackend(
                     "lifetimeRuns" to lifetimeRuns,
                     "createdAtMs" to now,
                     "bestAtMs" to now,
-                    "bestDurationMs" to 0L
+                    "bestDurationMs" to 0L,
+                    "squadIds" to preservedSquads
                 )
                 val txResult = runCatching {
                     firestore.runTransaction { tx ->
@@ -349,7 +393,11 @@ class FirebaseSocialBackend(
                 lifetimeRuns = lifetimeRuns,
                 createdAtMs = now,
                 bestAtMs = now,
-                isLocalOnly = false
+                isLocalOnly = false,
+                nameLower = cleanNameLower,
+                discoverable = discoverable,
+                country = cleanCountry,
+                isGoogleLinked = isLinked
             )
             store.update {
                 it.copy(
@@ -365,7 +413,10 @@ class FirebaseSocialBackend(
                     bestAtMs = now,
                     bestDurationMs = 0L,
                     pendingBestScore = 0,
-                    pendingBestDurationMs = 0L
+                    pendingBestDurationMs = 0L,
+                    discoverable = discoverable,
+                    country = cleanCountry,
+                    isGoogleLinked = isLinked
                 )
             }
             _profile.value = prof
@@ -375,7 +426,12 @@ class FirebaseSocialBackend(
         }
     }
 
-    override suspend fun updateProfile(nickname: String, avatarOrb: String): Result<SocialProfile> = withContext(Dispatchers.IO) {
+    override suspend fun updateProfile(
+        nickname: String,
+        avatarOrb: String,
+        discoverable: Boolean?,
+        country: String?
+    ): Result<SocialProfile> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cleanName = when (val vr = NicknameValidator.validate(nickname)) {
                 is NicknameValidationResult.Valid -> vr.cleaned
@@ -387,6 +443,9 @@ class FirebaseSocialBackend(
             if (!cur.hasProfile()) {
                 return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
             }
+            val cleanNameLower = cleanName.lowercase()
+            val nextDiscoverable = discoverable ?: cur.discoverable
+            val nextCountry = CountryUtils.normalizeCountryCode(country ?: cur.country)
             val uid = ensureSignedInInternal().getOrElse { return@withLock Result.failure(it) }
             val firestore = db()
 
@@ -394,7 +453,13 @@ class FirebaseSocialBackend(
                 val batch = firestore.batch()
                 batch.update(
                     firestore.collection("users").document(uid),
-                    mapOf("name" to cleanName, "avatarOrb" to avatarOrb)
+                    mapOf(
+                        "name" to cleanName,
+                        "nameLower" to cleanNameLower,
+                        "discoverable" to nextDiscoverable,
+                        "country" to nextCountry,
+                        "avatarOrb" to avatarOrb
+                    )
                 )
                 cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { squadId ->
                     val memberRef = firestore.collection("squads").document(squadId)
@@ -403,10 +468,24 @@ class FirebaseSocialBackend(
                 }
                 batch.commit().await()
 
-                val updated = cur.toSocialProfile(isLocalOnly = false)!!.copy(name = cleanName, avatarOrb = avatarOrb)
-                store.update { it.copy(nickname = cleanName, avatarOrb = avatarOrb) }
+                val updated = cur.toSocialProfile(isLocalOnly = false)!!.copy(
+                    name = cleanName,
+                    nameLower = cleanNameLower,
+                    avatarOrb = avatarOrb,
+                    discoverable = nextDiscoverable,
+                    country = nextCountry
+                )
+                store.update {
+                    it.copy(
+                        nickname = cleanName,
+                        avatarOrb = avatarOrb,
+                        discoverable = nextDiscoverable,
+                        country = nextCountry
+                    )
+                }
                 _profile.value = updated
                 memoryFriendsCache = null
+                synchronized(memoryWorldCache) { memoryWorldCache.clear() }
                 refreshBackendStatus(uidOverride = uid, clearError = true)
                 updated
             }.onFailure {
@@ -416,12 +495,31 @@ class FirebaseSocialBackend(
         }
     }
 
+    override suspend fun setDiscoverable(discoverable: Boolean): Result<SocialProfile> {
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            store.update { it.copy(discoverable = discoverable) }
+            return Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        return updateProfile(
+            nickname = cur.nickname,
+            avatarOrb = cur.avatarOrb,
+            discoverable = discoverable,
+            country = cur.country
+        )
+    }
+
     override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = store.current()
             if (!cur.hasProfile()) return@withLock Result.success(Unit)
             val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
             val cleanDur = durationMs.coerceAtLeast(0L)
+            if (!com.example.twin.domain.anticheat.ScorePlausibility.isPlausible(clamped, cleanDur)) {
+                return@withLock Result.failure(
+                    SocialException(SocialErrorReason.RATE_LIMITED, "Score pending check")
+                )
+            }
             val now = System.currentTimeMillis()
             if (now - lastWriteAtMs < SocialConfig.WRITE_COOLDOWN_MS) {
                 store.update { queuePendingBest(it, clamped, cleanDur) }
@@ -448,7 +546,22 @@ class FirebaseSocialBackend(
 
             return@withLock runCatching {
                 val batch = firestore.batch()
-                val scoreFields = mapOf(
+                val userScoreFields = mapOf(
+                    "uid" to uid,
+                    "name" to cur.nickname,
+                    "nameLower" to cur.nickname.trim().lowercase(),
+                    "discoverable" to cur.discoverable,
+                    "country" to CountryUtils.normalizeCountryCode(cur.country),
+                    "avatarOrb" to cur.avatarOrb,
+                    "friendCode" to cur.friendCode,
+                    "best" to nextBest,
+                    "weekId" to week,
+                    "weekBest" to nextWeekBest,
+                    "lifetimeRuns" to nextRuns,
+                    "bestAtMs" to nextBestAt,
+                    "bestDurationMs" to nextBestDurationMs
+                )
+                val squadScoreFields = mapOf(
                     "uid" to uid,
                     "name" to cur.nickname,
                     "avatarOrb" to cur.avatarOrb,
@@ -460,11 +573,11 @@ class FirebaseSocialBackend(
                     "bestAtMs" to nextBestAt,
                     "bestDurationMs" to nextBestDurationMs
                 )
-                batch.set(firestore.collection("users").document(uid), scoreFields, SetOptions.merge())
+                batch.set(firestore.collection("users").document(uid), userScoreFields, SetOptions.merge())
                 cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { squadId ->
                     val memberRef = firestore.collection("squads").document(squadId)
                         .collection("members").document(uid)
-                    batch.set(memberRef, scoreFields, SetOptions.merge())
+                    batch.set(memberRef, squadScoreFields, SetOptions.merge())
                 }
                 batch.commit().await()
                 lastWriteAtMs = now
@@ -482,6 +595,7 @@ class FirebaseSocialBackend(
                 }
                 _profile.value = store.current().toSocialProfile(isLocalOnly = false)
                 memoryFriendsCache = null
+                synchronized(memoryWorldCache) { memoryWorldCache.clear() }
                 refreshBackendStatus(uidOverride = uid, clearError = true)
             }.onFailure {
                 store.update { st -> queuePendingBest(st, clamped, cleanDur) }
@@ -518,56 +632,26 @@ class FirebaseSocialBackend(
             val cur = store.current()
             if (!ensureFirebaseReady()) {
                 store.clearIdentityAndCaches()
-                _profile.value = null
-                _pendingRequestCount.value = 0
-                _pendingRequestPreviewName.value = null
-                _outgoingPendingUids.value = emptySet()
-                _incomingChallengeCount.value = 0
+                clearInMemoryStateLocked()
                 return@withLock Result.success(Unit)
             }
-            val uid = auth().currentUser?.uid ?: cur.uid
+            val authUser = auth().currentUser
+            val uid = authUser?.uid ?: cur.uid
             return@withLock runCatching {
-                val firestore = db()
                 if (uid.isNotBlank()) {
-                    // Leave squads cleanly via transaction (satisfies BF4 memberCount - 1 rule)
-                    cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { squadId ->
-                        runCatching { squadsAndChallenges.leaveSquad(squadId) }
+                    deleteFirestoreProfileDocs(uid, cur)
+                    if (authUser != null) {
+                        try {
+                            authUser.delete().await()
+                        } catch (reauth: FirebaseAuthRecentLoginRequiredException) {
+                            throw SocialException(
+                                SocialErrorReason.REAUTH_REQUIRED,
+                                "Please confirm with Google to finish deleting your account"
+                            )
+                        }
                     }
-
-                    val friendDocs = runCatching {
-                        firestore.collection("users").document(uid)
-                            .collection("friends").get().await().documents
-                    }.getOrDefault(emptyList())
-                    val blockedDocs = runCatching {
-                        firestore.collection("users").document(uid)
-                            .collection("blocked").get().await().documents
-                    }.getOrDefault(emptyList())
-                    val outgoingReqs = runCatching {
-                        firestore.collection("friendRequests")
-                            .whereEqualTo("fromUid", uid).limit(50).get().await().documents
-                    }.getOrDefault(emptyList())
-
-                    val batch = firestore.batch()
-                    // Owner-only deletes (never touch users/{other}/friends/*)
-                    friendDocs.forEach { d -> batch.delete(d.reference) }
-                    blockedDocs.forEach { d -> batch.delete(d.reference) }
-                    outgoingReqs.forEach { d -> batch.delete(d.reference) }
-                    if (cur.friendCode.isNotBlank()) {
-                        batch.delete(firestore.collection("friendCodes").document(cur.friendCode))
-                    }
-                    batch.delete(firestore.collection("users").document(uid))
-                    batch.commit().await()
-                    runCatching { auth().currentUser?.delete()?.await() }
                 }
-                memoryFriendsCache = null
-                memoryRequestsCache = null
-                _profile.value = null
-                _pendingInvite.value = null
-                _activeChallenge.value = null
-                _pendingRequestCount.value = 0
-                _pendingRequestPreviewName.value = null
-                _outgoingPendingUids.value = emptySet()
-                _incomingChallengeCount.value = 0
+                clearInMemoryStateLocked()
                 store.clearIdentityAndCaches()
                 refreshBackendStatus(uidOverride = null, clearError = true)
             }.onFailure {
@@ -575,6 +659,322 @@ class FirebaseSocialBackend(
                 crashReporter?.recordNonFatal(it)
             }
         }
+    }
+
+    override suspend fun reauthenticateWithGoogleAndDelete(idToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = store.current()
+            if (!ensureFirebaseReady()) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Online features unavailable"))
+            }
+            return@withLock runCatching {
+                val cred = GoogleAuthProvider.getCredential(idToken, null)
+                val existingUser = auth().currentUser
+                val authedUser = if (existingUser != null) {
+                    existingUser.reauthenticate(cred).await()
+                    existingUser
+                } else {
+                    auth().signInWithCredential(cred).await().user
+                } ?: throw SocialException(SocialErrorReason.NOT_SIGNED_IN, "Could not re-authenticate account")
+
+                val uid = authedUser.uid
+                deleteFirestoreProfileDocs(uid, cur)
+                authedUser.delete().await()
+                clearInMemoryStateLocked()
+                store.clearIdentityAndCaches()
+                refreshBackendStatus(uidOverride = null, clearError = true)
+            }.onFailure {
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
+        }
+    }
+
+    private suspend fun deleteFirestoreProfileDocs(uid: String, cur: SocialLocalState) {
+        val firestore = db()
+        val remoteSquadIds = runCatching {
+            (firestore.collection("users").document(uid).get().await().get("squadIds") as? List<*>)
+                ?.mapNotNull { it as? String }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        val allSquads = (cur.squadIds + remoteSquadIds).distinct().take(SocialConfig.SQUADS_PER_USER_MAX)
+        allSquads.forEach { squadId ->
+            runCatching { squadsAndChallenges.leaveSquad(squadId) }
+        }
+
+        val friendDocs = runCatching {
+            firestore.collection("users").document(uid)
+                .collection("friends").get().await().documents
+        }.getOrDefault(emptyList())
+        val blockedDocs = runCatching {
+            firestore.collection("users").document(uid)
+                .collection("blocked").get().await().documents
+        }.getOrDefault(emptyList())
+        val outgoingReqs = runCatching {
+            firestore.collection("friendRequests")
+                .whereEqualTo("fromUid", uid).limit(50).get().await().documents
+        }.getOrDefault(emptyList())
+
+        val remoteFriendCode = runCatching {
+            firestore.collection("users").document(uid).get().await().getString("friendCode")
+        }.getOrNull()
+        val codeToDelete = cur.friendCode.ifBlank { remoteFriendCode.orEmpty() }
+
+        val batch = firestore.batch()
+        // Owner-only deletes (never touch users/{other}/friends/*)
+        friendDocs.forEach { d -> batch.delete(d.reference) }
+        blockedDocs.forEach { d -> batch.delete(d.reference) }
+        outgoingReqs.forEach { d -> batch.delete(d.reference) }
+        if (codeToDelete.isNotBlank()) {
+            batch.delete(firestore.collection("friendCodes").document(codeToDelete))
+        }
+        batch.delete(firestore.collection("users").document(uid).collection("private").document("fcm"))
+        batch.delete(firestore.collection("users").document(uid))
+        batch.commit().await()
+        runCatching { FirebaseMessaging.getInstance().deleteToken().await() }
+    }
+
+    override suspend fun signInOrLinkWithGoogle(
+        idToken: String,
+        confirmSwitch: Boolean
+    ): Result<GoogleSignInResult> = withContext(Dispatchers.IO) {
+        var shouldRefreshAfterLock = false
+        val outcome = mutex.withLock {
+            if (!ensureFirebaseReady()) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Online features unavailable"))
+            }
+            val cred = GoogleAuthProvider.getCredential(idToken, null)
+            val currentUser = auth().currentUser
+            val curStore = store.current()
+            val firestore = db()
+
+            if (currentUser != null && currentUser.isAnonymous && !confirmSwitch) {
+                try {
+                    val linkRes = currentUser.linkWithCredential(cred).await()
+                    val uid = linkRes.user?.uid ?: currentUser.uid
+                    val userSnap = firestore.collection("users").document(uid).get().await()
+                    return@withLock if (!userSnap.exists()) {
+                        store.update { it.copy(uid = uid, isGoogleLinked = true) }
+                        _profile.value = null
+                        refreshBackendStatus(uidOverride = uid, clearError = true)
+                        Result.success(GoogleSignInResult.NeedsNewProfile(uid))
+                    } else {
+                        hydrateFromCloudDocLocked(uid, userSnap, isGoogleLinked = true)
+                        shouldRefreshAfterLock = true
+                        val prof = store.current().toSocialProfile(isLocalOnly = false)
+                            ?: return@withLock Result.success(GoogleSignInResult.NeedsNewProfile(uid))
+                        Result.success(GoogleSignInResult.LinkedExistingProfile(prof))
+                    }
+                } catch (_: FirebaseAuthUserCollisionException) {
+                    return@withLock Result.success(
+                        GoogleSignInResult.CollisionNeedsSwitch(
+                            pendingIdToken = idToken,
+                            currentName = curStore.nickname,
+                            currentBest = curStore.best,
+                            currentFriendsCount = curStore.friendUids.size
+                        )
+                    )
+                } catch (err: Exception) {
+                    recordBackendError(err)
+                    crashReporter?.recordNonFatal(err)
+                    return@withLock Result.failure(err)
+                }
+            }
+
+            return@withLock runCatching {
+                if (confirmSwitch || currentUser != null) {
+                    clearInMemoryStateLocked()
+                    store.clearIdentityAndCaches()
+                }
+                val signInRes = auth().signInWithCredential(cred).await()
+                val uid = signInRes.user?.uid ?: error("Google sign-in returned null user")
+                val userSnap = firestore.collection("users").document(uid).get().await()
+                if (!userSnap.exists()) {
+                    store.update { it.copy(uid = uid, isGoogleLinked = true) }
+                    _profile.value = null
+                    refreshBackendStatus(uidOverride = uid, clearError = true)
+                    GoogleSignInResult.NeedsNewProfile(uid)
+                } else {
+                    hydrateFromCloudDocLocked(uid, userSnap, isGoogleLinked = true)
+                    shouldRefreshAfterLock = true
+                    val restored = store.current()
+                    val prof = restored.toSocialProfile(isLocalOnly = false)
+                    if (prof == null) {
+                        GoogleSignInResult.NeedsNewProfile(uid)
+                    } else {
+                        GoogleSignInResult.RestoredProfile(
+                            profile = prof,
+                            friendsCount = restored.friendUids.size,
+                            squadsCount = restored.squadIds.size
+                        )
+                    }
+                }
+            }.onFailure {
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
+        }
+        if (shouldRefreshAfterLock) {
+            refreshAllSocialDataBestEffort()
+            val cur = store.current()
+            val currentRes = outcome.getOrNull()
+            if (currentRes is GoogleSignInResult.RestoredProfile && cur.hasProfile()) {
+                val prof = cur.toSocialProfile(isLocalOnly = false) ?: currentRes.profile
+                return@withContext Result.success(
+                    GoogleSignInResult.RestoredProfile(
+                        profile = prof,
+                        friendsCount = cur.friendUids.size,
+                        squadsCount = cur.squadIds.size
+                    )
+                )
+            }
+        }
+        return@withContext outcome
+    }
+
+    override suspend fun signOutSocial(
+        clearDeviceCredentialState: (suspend () -> Unit)?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        withContext(NonCancellable) {
+            mutex.withLock {
+                runCatching { clearDeviceCredentialState?.invoke() }
+                if (ensureFirebaseReady()) {
+                    val uid = auth().currentUser?.uid
+                    if (!uid.isNullOrBlank()) {
+                        runCatching {
+                            db().collection("users").document(uid)
+                                .collection("private").document("fcm")
+                                .delete()
+                                .await()
+                        }
+                    }
+                    runCatching { FirebaseMessaging.getInstance().deleteToken().await() }
+                    runCatching { auth().signOut() }
+                }
+                clearInMemoryStateLocked()
+                store.clearIdentityAndCaches()
+                refreshBackendStatus(uidOverride = null, clearError = true)
+                Result.success(Unit)
+            }
+        }
+    }
+
+    override suspend fun getPlayerPublicProfile(targetUid: String): Result<PlayerPublicProfile> = withContext(Dispatchers.IO) {
+        if (targetUid.isBlank()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Player not found"))
+        }
+        val cur = store.current()
+        if (targetUid in cur.blockedUids) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "Player is blocked"))
+        }
+        val myUid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
+        val firestore = db()
+        return@withContext runCatching {
+            val snap = firestore.collection("users").document(targetUid).get().await()
+            if (!snap.exists()) {
+                throw SocialException(SocialErrorReason.NOT_FOUND, "Player not found")
+            }
+            val raw = snap.toRawSocialPlayer()
+            val now = System.currentTimeMillis()
+            val curWeek = WeekClock.weekId(now)
+            recordBackendReadSuccess()
+            PlayerPublicProfile(
+                uid = raw.uid,
+                name = raw.name,
+                avatarOrb = raw.avatarOrb,
+                friendCode = raw.friendCode,
+                best = raw.best,
+                weekBest = if (raw.weekId == curWeek) raw.weekBest else 0,
+                weekId = curWeek,
+                bestDurationMs = raw.bestDurationMs,
+                country = raw.country,
+                isFriend = raw.uid in cur.friendUids,
+                isPendingOutgoing = raw.uid in _outgoingPendingUids.value,
+                isBlocked = raw.uid in cur.blockedUids,
+                isMe = raw.uid == myUid
+            )
+        }.onFailure {
+            if (it !is SocialException) {
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
+        }
+    }
+
+    private suspend fun hydrateFromCloudDocLocked(
+        uid: String,
+        userSnap: DocumentSnapshot,
+        isGoogleLinked: Boolean
+    ) {
+        val firestore = db()
+        val raw = userSnap.toRawSocialPlayer()
+        val friendEdgeIds = runCatching {
+            firestore.collection("users").document(uid).collection("friends").get().await()
+                .documents.map { it.id }.toSet()
+        }.getOrDefault(emptySet())
+        val blockedEdgeIds = runCatching {
+            firestore.collection("users").document(uid).collection("blocked").get().await()
+                .documents.map { it.id }.toSet()
+        }.getOrDefault(emptySet())
+        val cloudSquads = (userSnap.get("squadIds") as? List<*>)
+            ?.mapNotNull { it as? String }
+            ?.distinct()
+            ?.take(SocialConfig.SQUADS_PER_USER_MAX)
+            .orEmpty()
+        val createdAtMs = userSnap.getLong("createdAtMs") ?: 0L
+        val lifetimeRuns = (userSnap.getLong("lifetimeRuns") ?: 0L).toInt().coerceAtLeast(0)
+
+        store.update { cur ->
+            val mergedFriends = (cur.friendUids + friendEdgeIds) - blockedEdgeIds
+            val mergedSquads = (cloudSquads + cur.squadIds).distinct().take(SocialConfig.SQUADS_PER_USER_MAX)
+            cur.copy(
+                uid = uid,
+                friendCode = raw.friendCode,
+                nickname = raw.name,
+                avatarOrb = raw.avatarOrb,
+                best = maxOf(cur.best, raw.best),
+                weekId = raw.weekId,
+                weekBest = raw.weekBest,
+                lifetimeRuns = maxOf(cur.lifetimeRuns, lifetimeRuns),
+                createdAtMs = createdAtMs,
+                bestAtMs = raw.bestAtMs,
+                bestDurationMs = raw.bestDurationMs,
+                discoverable = raw.discoverable,
+                country = raw.country,
+                blockedUids = blockedEdgeIds,
+                friendUids = mergedFriends,
+                squadIds = mergedSquads,
+                seenLocalProfileNotice = true,
+                isGoogleLinked = isGoogleLinked
+            )
+        }
+        val latest = store.current()
+        _profile.value = latest.toSocialProfile(isLocalOnly = false)
+        memoryFriendsCache = null
+        memoryRequestsCache = null
+        refreshBackendStatus(uidOverride = uid, clearError = true)
+    }
+
+    private suspend fun refreshAllSocialDataBestEffort() {
+        runCatching { loadFriendRequests(forceRefresh = true) }
+        runCatching { loadFriendsLeaderboard(LeaderboardMetric.THIS_WEEK, forceRefresh = true) }
+        runCatching { squadsAndChallenges.loadMySquads(forceRefresh = true) }
+        runCatching { squadsAndChallenges.loadMyChallenges(forceRefresh = true) }
+    }
+
+    private fun clearInMemoryStateLocked() {
+        memoryFriendsCache = null
+        memoryWorldCache.clear()
+        memoryRequestsCache = null
+        _profile.value = null
+        _pendingInvite.value = null
+        _activeChallenge.value = null
+        _lastChallengeOutcome.value = null
+        _lastPassedRival.value = null
+        _pendingRequestCount.value = 0
+        _pendingRequestPreviewName.value = null
+        _outgoingPendingUids.value = emptySet()
+        _incomingChallengeCount.value = 0
     }
 
     override suspend fun markLocalProfileNoticeSeen() {
@@ -623,8 +1023,66 @@ class FirebaseSocialBackend(
                 best = (userSnap.getLong("best") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
                 weekBest = (userSnap.getLong("weekBest") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
                 weekId = userSnap.getString("weekId") ?: WeekClock.weekId(),
-                bestDurationMs = (userSnap.getLong("bestDurationMs") ?: 0L).coerceAtLeast(0L)
+                bestDurationMs = (userSnap.getLong("bestDurationMs") ?: 0L).coerceAtLeast(0L),
+                country = CountryUtils.normalizeCountryCode(userSnap.getString("country"))
             )
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
+    }
+
+    override suspend fun searchPlayersByName(query: String): Result<List<PlayerSearchResult>> = withContext(Dispatchers.IO) {
+        val q = NicknameValidator.normalizeSearchQuery(query)
+            ?: return@withContext Result.failure(
+                SocialException(SocialErrorReason.INVALID_NICKNAME, "Enter at least 3 characters")
+            )
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val uid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
+        val now = System.currentTimeMillis()
+        synchronized(searchTimestampsMs) {
+            while (searchTimestampsMs.isNotEmpty() && now - searchTimestampsMs.first() > SocialConfig.NAME_SEARCH_RATE_WINDOW_MS) {
+                searchTimestampsMs.removeFirst()
+            }
+            if (searchTimestampsMs.size >= SocialConfig.NAME_SEARCH_RATE_LIMIT_PER_MIN) {
+                return@withContext Result.failure(
+                    SocialException(SocialErrorReason.RATE_LIMITED, "Too many searches. Please wait a minute.")
+                )
+            }
+            searchTimestampsMs.addLast(now)
+        }
+        val firestore = db()
+        return@withContext runCatching {
+            val docs = firestore.collection("users")
+                .whereEqualTo("discoverable", true)
+                .whereGreaterThanOrEqualTo("nameLower", q)
+                .whereLessThan("nameLower", q + "\uf8ff")
+                .orderBy("nameLower")
+                .limit(SocialConfig.NAME_SEARCH_LIMIT.toLong())
+                .get()
+                .await()
+                .documents
+            recordBackendReadSuccess()
+            val outgoing = _outgoingPendingUids.value
+            docs.mapNotNull { doc ->
+                val targetUid = doc.getString("uid") ?: doc.id
+                if (targetUid == uid || targetUid in cur.blockedUids) return@mapNotNull null
+                val name = doc.getString("name") ?: return@mapNotNull null
+                val code = doc.getString("friendCode").orEmpty()
+                PlayerSearchResult(
+                    uid = targetUid,
+                    name = name,
+                    avatarOrb = doc.getString("avatarOrb") ?: "orb_classic",
+                    codeSuffix = code.takeLast(4),
+                    country = CountryUtils.normalizeCountryCode(doc.getString("country")),
+                    best = (doc.getLong("best") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+                    isFriend = targetUid in cur.friendUids,
+                    isPendingOutgoing = targetUid in outgoing
+                )
+            }
         }.onFailure {
             recordBackendError(it)
             crashReporter?.recordNonFatal(it)
@@ -1038,6 +1496,78 @@ class FirebaseSocialBackend(
         }
     }
 
+    override suspend fun loadWorldLeaderboard(
+        metric: LeaderboardMetric,
+        countryCode: String?,
+        forceRefresh: Boolean
+    ): Result<WorldLeaderboardSnapshot> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val currentWeekId = WeekClock.weekId(now)
+        val normalizedCountry = countryCode?.trim()?.uppercase()?.takeIf { it.length == 2 }
+        val scope = if (normalizedCountry != null) WorldScope.COUNTRY else WorldScope.GLOBAL
+        val cacheKey = "${metric.name}:${normalizedCountry ?: "GLOBAL"}"
+        val cached = synchronized(memoryWorldCache) { memoryWorldCache[cacheKey] }
+        if (!forceRefresh && cached != null && now - cached.updatedAtMs < SocialConfig.WORLD_CACHE_TTL_MS) {
+            return@withContext Result.success(cached)
+        }
+        val cur = store.current()
+        ensureSignedInInternal().getOrElse { err ->
+            return@withContext if (cached != null) {
+                Result.success(cached.copy(fromCache = true))
+            } else {
+                Result.failure(err)
+            }
+        }
+        val firestore = db()
+        return@withContext runCatching {
+            var query: Query = firestore.collection("users")
+                .whereEqualTo("discoverable", true)
+            if (normalizedCountry != null) {
+                query = query.whereEqualTo("country", normalizedCountry)
+            }
+            query = when (metric) {
+                LeaderboardMetric.ALL_TIME -> query.orderBy("best", Query.Direction.DESCENDING)
+                LeaderboardMetric.THIS_WEEK -> query
+                    .whereEqualTo("weekId", currentWeekId)
+                    .orderBy("weekBest", Query.Direction.DESCENDING)
+            }.limit(SocialConfig.WORLD_BOARD_LIMIT.toLong())
+
+            val docs = query.get().await().documents
+            val rawPlayers = docs.map { it.toRawSocialPlayer() }
+            val myScore = when (metric) {
+                LeaderboardMetric.ALL_TIME -> cur.best
+                LeaderboardMetric.THIS_WEEK -> if (cur.weekId == currentWeekId) cur.weekBest else 0
+            }
+            val snap = SocialLeaderboardSorter.buildWorldEntries(
+                meUid = cur.uid.takeIf { it.isNotBlank() },
+                myProfileScore = myScore,
+                myDiscoverable = cur.discoverable,
+                players = rawPlayers,
+                metric = metric,
+                scope = scope,
+                countryCode = normalizedCountry,
+                blockedUids = cur.blockedUids,
+                currentWeekId = currentWeekId,
+                limit = SocialConfig.WORLD_BOARD_LIMIT,
+                nowMs = now,
+                fromCache = false
+            )
+            synchronized(memoryWorldCache) {
+                memoryWorldCache[cacheKey] = snap
+            }
+            recordBackendReadSuccess(uidOverride = cur.uid.takeIf { it.isNotBlank() }, atMs = now)
+            snap
+        }.recoverCatching { err ->
+            recordBackendError(err)
+            crashReporter?.recordNonFatal(err)
+            if (cached != null) {
+                cached.copy(fromCache = true)
+            } else {
+                throw err
+            }
+        }
+    }
+
     override suspend fun removeFriend(targetUid: String): Result<Unit> = withContext(Dispatchers.IO) {
         val uid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
         val firestore = db()
@@ -1070,6 +1600,7 @@ class FirebaseSocialBackend(
             )
         }
         memoryFriendsCache = null
+        synchronized(memoryWorldCache) { memoryWorldCache.clear() }
         memoryRequestsCache = null
         val uid = ensureSignedInInternal().getOrNull() ?: return@withContext Result.success(Unit)
         val firestore = db()
@@ -1166,14 +1697,116 @@ class FirebaseSocialBackend(
         _lastChallengeOutcome.value = null
     }
 
-    override suspend fun bestFriendRival(myBest: Int): RivalPromptInfo? =
-        SocialLeaderboardSorter.pickBestFriendRival(store.current().friendsCache, myBest)
+    override suspend fun bestFriendRival(myBest: Int): RivalPromptInfo? {
+        val cur = store.current()
+        if (!cur.hasProfile() || cur.friendUids.isEmpty()) return null
+        val entries = if (cur.friendsCache.isNotEmpty() && cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME) {
+            cur.friendsCache
+        } else {
+            val snap = loadFriendsLeaderboard(LeaderboardMetric.ALL_TIME, forceRefresh = false).getOrNull() ?: return null
+            if (snap.fromCache && store.current().friendsCacheMetric != LeaderboardMetric.ALL_TIME) return null
+            snap.entries
+        }
+        return SocialLeaderboardSorter.pickBestFriendRival(entries, myBest)
+    }
 
-    override suspend fun checkAndRecordRankImprovement(newScore: Int): PassedRivalInfo? =
-        squadsAndChallenges.checkAndRecordRankImprovement(newScore)
+    override suspend fun checkAndRecordRankImprovement(newScore: Int, previousBest: Int?): PassedRivalInfo? {
+        val cur = store.current()
+        if (!cur.hasProfile() || newScore <= 0) return null
+        val cachedMeBest = if (cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME) {
+            cur.friendsCache.firstOrNull { it.isMe }?.score
+        } else null
+        val prevBest = previousBest ?: cachedMeBest ?: cur.best
+        val isAllTimeBeat = newScore > prevBest
+
+        val squadPassed = if (cur.squadIds.isNotEmpty()) {
+            squadsAndChallenges.checkAndRecordRankImprovement(newScore)
+        } else null
+        if (squadPassed != null) {
+            val enriched = if (squadPassed.passedUid != null && squadPassed.passedUid in cur.friendUids) {
+                squadPassed.copy(isFriend = true)
+            } else squadPassed
+            _lastPassedRival.value = enriched
+            return enriched
+        }
+
+        if (isAllTimeBeat && cur.friendUids.isNotEmpty()) {
+            val prevFriends = if (cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME) cur.friendsCache else emptyList()
+            val snap = loadFriendsLeaderboard(LeaderboardMetric.ALL_TIME, forceRefresh = true).getOrNull()
+            if (snap != null && (!snap.fromCache || cur.friendsCacheMetric == LeaderboardMetric.ALL_TIME)) {
+                val friendPassed = SocialLeaderboardSorter.computePassedFriendRival(
+                    previousEntries = prevFriends,
+                    refreshedEntries = snap.entries,
+                    previousBest = prevBest,
+                    newScore = newScore
+                )
+                if (friendPassed != null) {
+                    _lastPassedRival.value = friendPassed
+                    return friendPassed
+                }
+            }
+        }
+
+        _lastPassedRival.value = null
+        return null
+    }
 
     override fun clearPassedRival() {
         _lastPassedRival.value = null
+    }
+
+    override suspend fun syncFcmToken(token: String?): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!ensureFirebaseReady()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.MISSING_CONFIG, "Firebase not configured"))
+        }
+        val uid = auth().currentUser?.uid
+            ?: return@withContext Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Not signed in"))
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        return@withContext runCatching {
+            val resolvedToken = token?.trim()?.takeIf { it.isNotEmpty() }
+                ?: cur.fcmToken.trim().takeIf { it.isNotEmpty() }
+                ?: FirebaseMessaging.getInstance().token.await().trim()
+            val boundedToken = resolvedToken.take(512)
+            val now = System.currentTimeMillis()
+            val payload = mapOf(
+                "token" to boundedToken,
+                "tzOffsetMinutes" to TwinNotificationHelper.currentTzOffsetMinutes(now),
+                "notificationsEnabled" to cur.notificationsEnabled,
+                "notifyFriendsSquads" to cur.notifyFriendsSquads,
+                "notifyChallenges" to cur.notifyChallenges,
+                "notifyWorldRank" to cur.notifyWorldRank,
+                "updatedAtMs" to now
+            )
+            db().collection("users").document(uid)
+                .collection("private").document("fcm")
+                .set(payload, SetOptions.merge())
+                .await()
+            store.update { it.copy(fcmToken = boundedToken) }
+            Unit
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
+    }
+
+    override suspend fun clearFcmToken(): Result<Unit> = withContext(Dispatchers.IO) {
+        store.update { it.copy(fcmToken = "") }
+        if (!ensureFirebaseReady()) return@withContext Result.success(Unit)
+        val uid = auth().currentUser?.uid ?: return@withContext Result.success(Unit)
+        return@withContext runCatching {
+            db().collection("users").document(uid)
+                .collection("private").document("fcm")
+                .delete()
+                .await()
+            runCatching { FirebaseMessaging.getInstance().deleteToken().await() }
+            Unit
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
     }
 }
 
@@ -1207,6 +1840,10 @@ internal fun DocumentSnapshot.toRawSocialPlayer(): RawSocialPlayer {
         weekId = getString("weekId") ?: WeekClock.weekId(),
         weekBest = (getLong("weekBest") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
         bestAtMs = getLong("bestAtMs") ?: 0L,
-        bestDurationMs = (getLong("bestDurationMs") ?: 0L).coerceAtLeast(0L)
+        bestDurationMs = (getLong("bestDurationMs") ?: 0L).coerceAtLeast(0L),
+        nameLower = getString("nameLower") ?: (getString("name") ?: "Player").trim().lowercase(),
+        discoverable = getBoolean("discoverable") ?: true,
+        country = CountryUtils.normalizeCountryCode(getString("country")),
+        hidden = getBoolean("hidden") ?: false
     )
 }

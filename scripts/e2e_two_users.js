@@ -75,6 +75,9 @@ async function main() {
       batchA.set(dbA.doc(`users/${uidA}`), {
         uid: uidA,
         name: 'Alice',
+        nameLower: 'alice',
+        discoverable: true,
+        country: 'IN',
         avatarOrb: 'orb_classic',
         friendCode: codeA,
         best: 42,
@@ -91,6 +94,9 @@ async function main() {
       batchB.set(dbB.doc(`users/${uidB}`), {
         uid: uidB,
         name: 'Bharat',
+        nameLower: 'bharat',
+        discoverable: true,
+        country: 'IN',
         avatarOrb: 'orb_teal',
         friendCode: codeB,
         best: 29,

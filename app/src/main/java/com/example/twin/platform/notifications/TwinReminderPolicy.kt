@@ -24,6 +24,7 @@ enum class ReminderKind {
 
 enum class ReminderChannel {
     CHALLENGES,
+    FRIENDS,
     REMINDERS
 }
 
@@ -165,7 +166,7 @@ object TwinReminderPolicy {
             if (friendRival != null) {
                 return ReminderCandidate(
                     kind = ReminderKind.FRIEND_PASSED,
-                    channel = ReminderChannel.REMINDERS,
+                    channel = ReminderChannel.FRIENDS,
                     title = "${friendRival.first} set ${friendRival.second}",
                     body = "You only need ${friendRival.second - state.best + 1} more to take the lead.",
                     deepLinkUri = "twin://compete?tab=friends"
@@ -210,7 +211,7 @@ object TwinReminderPolicy {
             val pluralLabel = if (pendingRequestCount == 1) "friend request" else "friend requests"
             return ReminderCandidate(
                 kind = ReminderKind.FRIEND_REQUESTS_WAITING,
-                channel = ReminderChannel.REMINDERS,
+                channel = ReminderChannel.FRIENDS,
                 title = "$pendingRequestCount $pluralLabel waiting",
                 body = "Accept or decline in Compete → Friends.",
                 deepLinkUri = "twin://compete?tab=friends"

@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.twin.domain.social.ChallengeRecord
 import com.example.twin.domain.social.ChallengeStatus
+import com.example.twin.domain.social.CountryUtils
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.SocialConfig
@@ -73,7 +74,12 @@ data class SocialLocalState(
     val lastAppOpenedMs: Long = 0L,
     val lastSquadRanks: Map<String, Int> = emptyMap(),
     val pendingRequestCount: Int = 0,
-    val challengeCreateTimestampsMs: List<Long> = emptyList()
+    val challengeCreateTimestampsMs: List<Long> = emptyList(),
+    val discoverable: Boolean = true,
+    val country: String = CountryUtils.defaultCountryCode(),
+    val isGoogleLinked: Boolean = false,
+    val notificationDeniedCount: Int = 0,
+    val fcmToken: String = ""
 ) {
     fun hasProfile(): Boolean = uid.isNotBlank() && friendCode.isNotBlank() && nickname.isNotBlank()
 
@@ -91,7 +97,11 @@ data class SocialLocalState(
             createdAtMs = createdAtMs,
             bestAtMs = bestAtMs,
             bestDurationMs = bestDurationMs,
-            isLocalOnly = isLocalOnly
+            isLocalOnly = isLocalOnly,
+            nameLower = nickname.trim().lowercase(),
+            discoverable = discoverable,
+            country = CountryUtils.normalizeCountryCode(country),
+            isGoogleLinked = isGoogleLinked
         )
 }
 
@@ -119,7 +129,8 @@ class InMemorySocialStore(initial: SocialLocalState = SocialLocalState()) : Soci
                 notifyChallenges = prev.notifyChallenges,
                 notifyWorldRank = prev.notifyWorldRank,
                 lastAppOpenedDayIst = prev.lastAppOpenedDayIst,
-                lastAppOpenedMs = prev.lastAppOpenedMs
+                lastAppOpenedMs = prev.lastAppOpenedMs,
+                notificationDeniedCount = prev.notificationDeniedCount
             )
         }
     }
@@ -168,6 +179,11 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         val LAST_SQUAD_RANKS_JSON = stringPreferencesKey("last_squad_ranks_json")
         val PENDING_REQUEST_COUNT = intPreferencesKey("pending_request_count")
         val CHALLENGE_CREATE_TIMESTAMPS = stringPreferencesKey("challenge_create_timestamps")
+        val DISCOVERABLE = booleanPreferencesKey("discoverable")
+        val COUNTRY = stringPreferencesKey("country")
+        val IS_GOOGLE_LINKED = booleanPreferencesKey("is_google_linked")
+        val NOTIF_DENIED_COUNT = intPreferencesKey("notif_denied_count")
+        val FCM_TOKEN = stringPreferencesKey("fcm_token")
     }
 
     override val state: Flow<SocialLocalState> = context.twinSocialDataStore.data.map { readState(it) }
@@ -197,7 +213,8 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                         notifyChallenges = cur.notifyChallenges,
                         notifyWorldRank = cur.notifyWorldRank,
                         lastAppOpenedDayIst = cur.lastAppOpenedDayIst,
-                        lastAppOpenedMs = cur.lastAppOpenedMs
+                        lastAppOpenedMs = cur.lastAppOpenedMs,
+                        notificationDeniedCount = cur.notificationDeniedCount
                     )
                 )
             }
@@ -249,7 +266,12 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
             lastAppOpenedMs = prefs[Keys.LAST_OPENED_MS] ?: 0L,
             lastSquadRanks = decodeIntMap(prefs[Keys.LAST_SQUAD_RANKS_JSON]),
             pendingRequestCount = prefs[Keys.PENDING_REQUEST_COUNT] ?: 0,
-            challengeCreateTimestampsMs = decodeLongList(prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS])
+            challengeCreateTimestampsMs = decodeLongList(prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS]),
+            discoverable = prefs[Keys.DISCOVERABLE] ?: true,
+            country = CountryUtils.normalizeCountryCode(prefs[Keys.COUNTRY]),
+            isGoogleLinked = prefs[Keys.IS_GOOGLE_LINKED] ?: false,
+            notificationDeniedCount = (prefs[Keys.NOTIF_DENIED_COUNT] ?: 0).coerceAtLeast(0),
+            fcmToken = prefs[Keys.FCM_TOKEN].orEmpty()
         )
     }
 
@@ -294,6 +316,11 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         prefs[Keys.LAST_SQUAD_RANKS_JSON] = encodeIntMap(next.lastSquadRanks)
         prefs[Keys.PENDING_REQUEST_COUNT] = next.pendingRequestCount
         prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS] = next.challengeCreateTimestampsMs.joinToString(",")
+        prefs[Keys.DISCOVERABLE] = next.discoverable
+        prefs[Keys.COUNTRY] = CountryUtils.normalizeCountryCode(next.country)
+        prefs[Keys.IS_GOOGLE_LINKED] = next.isGoogleLinked
+        prefs[Keys.NOTIF_DENIED_COUNT] = next.notificationDeniedCount.coerceAtLeast(0)
+        prefs[Keys.FCM_TOKEN] = next.fcmToken
     }
 
     private fun decodeLongList(raw: String?): List<Long> =
@@ -319,6 +346,7 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                 put("bestAt", e.bestAtMs)
                 put("updAt", e.updatedAtMs)
                 if (e.bestDurationMs > 0L) put("bestDur", e.bestDurationMs)
+                put("country", e.country)
             })
         }
         return arr.toString()
@@ -342,7 +370,8 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
                             deltaToMe = o.optInt("delta", 0),
                             bestAtMs = o.optLong("bestAt", 0L),
                             updatedAtMs = o.optLong("updAt", 0L),
-                            bestDurationMs = o.optLong("bestDur", 0L).coerceAtLeast(0L)
+                            bestDurationMs = o.optLong("bestDur", 0L).coerceAtLeast(0L),
+                            country = CountryUtils.normalizeCountryCode(o.optString("country"))
                         )
                     )
                 }

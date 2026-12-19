@@ -29,8 +29,10 @@ import com.example.twin.data.prefs.SocialIdentityStore
 import com.example.twin.data.prefs.SocialStore
 import com.example.twin.platform.notifications.ReminderScheduler
 import com.example.twin.platform.notifications.TwinReminderPolicy
+import com.example.twin.platform.social.CredentialManagerGoogleIdTokenProvider
 import com.example.twin.platform.social.FakeSocialBackend
 import com.example.twin.platform.social.FirebaseSocialBackend
+import com.example.twin.platform.social.GoogleIdTokenProvider
 import com.example.twin.platform.social.SocialBackend
 import com.example.twin.platform.social.UnavailableSocialBackend
 import kotlinx.coroutines.CoroutineScope
@@ -86,6 +88,9 @@ class AppContainer(
 
     val audioEngine: AudioEngine by lazy { AudioEngine(appContext, appScope) }
     val hapticsManager: HapticsManager by lazy { HapticsManager(appContext) }
+
+    @Volatile
+    var googleIdTokenProvider: GoogleIdTokenProvider = CredentialManagerGoogleIdTokenProvider()
 
     val socialBackend: SocialBackend by lazy {
         val milestoneHook: suspend (Int) -> Boolean = { wins ->

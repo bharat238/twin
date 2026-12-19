@@ -14,7 +14,15 @@ service cloud.firestore {
     }
 
     function validDurationMs(v) {
-      return v is int && v >= 0;
+      return v is int && v >= 0 && v <= 14400000;
+    }
+
+    function validDurationForScore(dur, score) {
+      return validDurationMs(dur) && (dur == 0 || dur >= score * 300);
+    }
+
+    function validRunHash(h) {
+      return h is string && h.matches('^[0-9a-f]{64}$');
     }
 
     function validName(v) {
@@ -25,30 +33,52 @@ service cloud.firestore {
       return v is string && v.size() >= 3 && v.size() <= 24;
     }
 
+    function validNameLower(v, name) {
+      return v is string && v.size() >= 3 && v.size() <= 24 && v == name.lower();
+    }
+
+    function validCountry(v) {
+      return v is string && v.matches('^[A-Z]{2}$');
+    }
+
     match /users/{uid} {
       allow get: if signedIn();
-      allow list: if signedIn() && request.query.limit <= 10;
+      allow list: if signedIn()
+        && request.query.limit <= 50
+        && resource.data.discoverable == true;
 
       allow create: if isOwner(uid)
         && validName(request.resource.data.name)
+        && validNameLower(request.resource.data.nameLower, request.resource.data.name)
+        && request.resource.data.discoverable is bool
+        && validCountry(request.resource.data.country)
         && validScore(request.resource.data.best)
         && validScore(request.resource.data.weekBest)
-        && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs))
+        && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best))
+        && (!("runHash" in request.resource.data) || validRunHash(request.resource.data.runHash))
+        && !("hidden" in request.resource.data)
         && request.resource.data.friendCode is string
-        && request.resource.data.weekId is string;
+        && request.resource.data.weekId is string
+        && (!("squadIds" in request.resource.data) || (request.resource.data.squadIds is list && request.resource.data.squadIds.size() <= 5));
 
       allow update: if isOwner(uid)
         && validName(request.resource.data.name)
+        && validNameLower(request.resource.data.nameLower, request.resource.data.name)
+        && request.resource.data.discoverable is bool
+        && validCountry(request.resource.data.country)
         && validScore(request.resource.data.best)
         && request.resource.data.best >= resource.data.best
         && validScore(request.resource.data.weekBest)
-        && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs))
+        && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best))
+        && (!("runHash" in request.resource.data) || validRunHash(request.resource.data.runHash))
+        && request.resource.data.get("hidden", false) == resource.data.get("hidden", false)
         && (
           request.resource.data.weekId != resource.data.weekId
             || request.resource.data.weekBest >= resource.data.weekBest
         )
         && request.resource.data.friendCode == resource.data.friendCode
-        && (!("createdAtMs" in resource.data) || request.resource.data.createdAtMs == resource.data.createdAtMs);
+        && (!("createdAtMs" in resource.data) || request.resource.data.createdAtMs == resource.data.createdAtMs)
+        && (!("squadIds" in request.resource.data) || (request.resource.data.squadIds is list && request.resource.data.squadIds.size() <= 5));
 
       allow delete: if isOwner(uid);
 
@@ -60,6 +90,35 @@ service cloud.firestore {
       match /blocked/{blockedUid} {
         allow read, create, delete: if isOwner(uid);
         allow update: if false;
+      }
+
+      match /private/{docId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && (
+            docId != 'fcm'
+            || (
+              request.resource.data.keys().hasOnly([
+                'token',
+                'tzOffsetMinutes',
+                'notificationsEnabled',
+                'notifyFriendsSquads',
+                'notifyChallenges',
+                'notifyWorldRank',
+                'updatedAtMs'
+              ])
+              && request.resource.data.token is string
+              && request.resource.data.token.size() <= 512
+              && request.resource.data.tzOffsetMinutes is int
+              && request.resource.data.tzOffsetMinutes >= -840
+              && request.resource.data.tzOffsetMinutes <= 840
+              && request.resource.data.notificationsEnabled is bool
+              && request.resource.data.notifyFriendsSquads is bool
+              && request.resource.data.notifyChallenges is bool
+              && request.resource.data.notifyWorldRank is bool
+              && request.resource.data.updatedAtMs is int
+            )
+          );
       }
     }
 
@@ -85,7 +144,7 @@ service cloud.firestore {
         && request.resource.data.toUid is string
         && request.resource.data.toUid != request.auth.uid
         && request.resource.data.status == "PENDING"
-        && request.resource.data.source in ["CODE", "CHALLENGE", "SQUAD"]
+        && request.resource.data.source in ["CODE", "CHALLENGE", "SQUAD", "NAME_SEARCH"]
         && validName(request.resource.data.fromName)
         && validScore(request.resource.data.fromBest)
         && request.resource.data.createdAtMs is int
@@ -146,13 +205,13 @@ service cloud.firestore {
           && validName(request.resource.data.name)
           && validScore(request.resource.data.best)
           && validScore(request.resource.data.weekBest)
-          && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs));
+          && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best));
         allow update: if isOwner(uid)
           && validName(request.resource.data.name)
           && validScore(request.resource.data.best)
           && request.resource.data.best >= resource.data.best
           && validScore(request.resource.data.weekBest)
-          && (!("bestDurationMs" in request.resource.data) || validDurationMs(request.resource.data.bestDurationMs))
+          && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best))
           && (
             request.resource.data.weekId != resource.data.weekId
               || request.resource.data.weekBest >= resource.data.weekBest

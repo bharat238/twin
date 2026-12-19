@@ -7,11 +7,16 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HudStyle
+import com.example.twin.domain.social.PassedRivalInfo
 import com.example.twin.ui.game.GameHud
+import com.example.twin.ui.game.GameOverOverlay
 import com.example.twin.ui.game.GameUiState
 import com.example.twin.ui.theme.TwinTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -168,5 +173,182 @@ class GameHudBestTest {
             .assertIsDisplayed()
             .assertTextEquals("Time 6m 05s")
         assertTrue(composeRule.onAllNodesWithTag("gameover_continue_button").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `hud shows closest friend rival target in non-minimal solo runs and PASSED after overtake`() {
+        composeRule.setContent {
+            TwinTheme {
+                GameHud(
+                    uiState = GameUiState(
+                        score = 42,
+                        bestScore = 50,
+                        rivalTargetUid = "u_rahul",
+                        rivalTargetName = "Rahul",
+                        rivalTargetScore = 65,
+                        rivalBeatenThisRun = false
+                    ),
+                    settings = GameSettings(hudStyle = HudStyle.DIVIDER),
+                    showDebugOverlay = false,
+                    onPauseClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("hud_rival_target").assertIsDisplayed()
+        composeRule.onNodeWithText("NEXT: RAHUL 65").assertIsDisplayed()
+    }
+
+    @Test
+    fun `hud shows PASSED rival chip once rivalBeatenThisRun is true`() {
+        composeRule.setContent {
+            TwinTheme {
+                GameHud(
+                    uiState = GameUiState(
+                        score = 66,
+                        bestScore = 50,
+                        rivalTargetUid = "u_rahul",
+                        rivalTargetName = "Rahul",
+                        rivalTargetScore = 65,
+                        rivalBeatenThisRun = true
+                    ),
+                    settings = GameSettings(hudStyle = HudStyle.DIVIDER),
+                    showDebugOverlay = false,
+                    onPauseClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("hud_rival_target").assertIsDisplayed()
+        composeRule.onNodeWithText("PASSED RAHUL!").assertIsDisplayed()
+    }
+
+    @Test
+    fun `hud hides friend rival target in minimal hud and active challenge mode`() {
+        composeRule.setContent {
+            TwinTheme {
+                GameHud(
+                    uiState = GameUiState(
+                        score = 42,
+                        bestScore = 50,
+                        rivalTargetUid = "u_rahul",
+                        rivalTargetName = "Rahul",
+                        rivalTargetScore = 65,
+                        rivalBeatenThisRun = false,
+                        activeChallengeOpponentName = "Anya",
+                        activeChallengeTargetScore = 55
+                    ),
+                    settings = GameSettings(hudStyle = HudStyle.DIVIDER),
+                    showDebugOverlay = false,
+                    onPauseClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("hud_challenge_target").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("hud_rival_target").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `hud hides friend rival target in minimal hud style`() {
+        composeRule.setContent {
+            TwinTheme {
+                GameHud(
+                    uiState = GameUiState(
+                        score = 42,
+                        bestScore = 50,
+                        rivalTargetUid = "u_rahul",
+                        rivalTargetName = "Rahul",
+                        rivalTargetScore = 65,
+                        rivalBeatenThisRun = false
+                    ),
+                    settings = GameSettings(hudStyle = HudStyle.MINIMAL),
+                    showDebugOverlay = false,
+                    onPauseClick = {}
+                )
+            }
+        }
+        assertTrue(composeRule.onAllNodesWithTag("hud_rival_target").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `game over displays friend overtake brag button and retry sync when offline challenge failed`() {
+        var sentUid: String? = null
+        var sentName: String? = null
+        var sentScore = 0
+        composeRule.setContent {
+            TwinTheme {
+                GameOverOverlay(
+                    uiState = GameUiState(
+                        score = 70,
+                        bestScore = 70,
+                        buttonsUnlocked = true,
+                        passedSquadRival = PassedRivalInfo(
+                            passedName = "Rahul",
+                            placesGained = 1,
+                            squadName = "Friends",
+                            passedUid = "u_rahul",
+                            passedScore = 65,
+                            isFriend = true
+                        )
+                    ),
+                    reducedMotion = true,
+                    isAdFree = false,
+                    onAgain = {},
+                    onMenu = {},
+                    onContinueAd = {},
+                    onSendDirectBragChallenge = { uid, name, score ->
+                        sentUid = uid
+                        sentName = name
+                        sentScore = score
+                    },
+                    challengeActionFeedback = "Challenge sent to Rahul!"
+                )
+            }
+        }
+        composeRule.onNodeWithTag("gameover_passed_squad_rival")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("You passed Rahul (65)!")
+        composeRule.onNodeWithTag("gameover_brag_challenge_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals("u_rahul", sentUid)
+        assertEquals("Rahul", sentName)
+        assertEquals(70, sentScore)
+        composeRule.onNodeWithTag("gameover_challenge_feedback")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("Challenge sent to Rahul!")
+    }
+
+    @Test
+    fun `game over displays challenge offline sync failure banner and retry button`() {
+        var retried = false
+        composeRule.setContent {
+            TwinTheme {
+                GameOverOverlay(
+                    uiState = GameUiState(
+                        score = 44,
+                        bestScore = 50,
+                        buttonsUnlocked = true,
+                        challengeRecordFailed = true,
+                        pendingChallengeSyncScore = 44
+                    ),
+                    reducedMotion = true,
+                    isAdFree = false,
+                    onAgain = {},
+                    onMenu = {},
+                    onContinueAd = {},
+                    onRetryPendingChallengeSync = { retried = true }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("gameover_challenge_sync_failed")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("gameover_challenge_retry_sync")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(retried)
     }
 }

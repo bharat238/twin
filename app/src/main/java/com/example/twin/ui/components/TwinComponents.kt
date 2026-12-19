@@ -131,7 +131,7 @@ fun TwinButton(
     val fg = when {
         !enabled -> colors.ink.copy(alpha = 0.5f)
         style == TwinButtonStyle.GHOST -> colors.ink
-        else -> Color.White
+        else -> readableOnAccent(bg)
     }
 
     Box(
@@ -382,7 +382,7 @@ fun <T> TwinSegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 40.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(if (active) colors.ink else Color.Transparent)
                     .clickable { onSelect(item) }
@@ -465,7 +465,7 @@ fun TwinConfirmDialog(
         text = { Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.muted) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(confirmText.uppercase(), style = MaterialTheme.typography.labelLarge, color = colors.orbA)
+                Text(confirmText.uppercase(), style = MaterialTheme.typography.labelLarge, color = colors.orbB)
             }
         },
         dismissButton = {
@@ -475,3 +475,10 @@ fun TwinConfirmDialog(
         }
     )
 }
+
+internal fun readableOnAccent(background: Color): Color {
+    val lightContrast = com.example.twin.ui.theme.BoardPalettes.contrastRatio(Color.White, background)
+    val darkContrast = com.example.twin.ui.theme.BoardPalettes.contrastRatio(TwinTokens.LightInk, background)
+    return if (darkContrast >= lightContrast) TwinTokens.LightInk else Color.White
+}
+

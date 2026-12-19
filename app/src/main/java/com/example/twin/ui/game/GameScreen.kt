@@ -70,12 +70,14 @@ fun GameScreen(
     var exitActionInFlight by remember(uiState.phase) { mutableStateOf(false) }
     var pendingChallengeScore by remember { mutableStateOf<Int?>(null) }
     var challengeCreateInFlight by remember { mutableStateOf(false) }
-    var challengeActionError by remember { mutableStateOf<String?>(null) }
+    var challengeActionFeedback by remember(uiState.lastDeathSummary?.runId) { mutableStateOf<String?>(null) }
+    var challengeActionError by remember(uiState.lastDeathSummary?.runId) { mutableStateOf<String?>(null) }
     var challengerPromptSentForId by remember(uiState.challengeOutcome?.challengeId) { mutableStateOf(false) }
 
     fun createAndShareChallenge(score: Int) {
         if (challengeCreateInFlight) return
         challengeCreateInFlight = true
+        challengeActionFeedback = null
         challengeActionError = null
         scope.launch {
             val res = try {
@@ -93,6 +95,30 @@ fun GameScreen(
                     context.getString(R.string.challenge_toast_rate_limit)
                 } else {
                     err.message ?: context.getString(R.string.menu_challenge_sub_offline)
+                }
+            }
+        }
+    }
+
+    fun sendDirectBragChallenge(targetUid: String, targetName: String, score: Int) {
+        if (challengeCreateInFlight) return
+        challengeCreateInFlight = true
+        challengeActionFeedback = null
+        challengeActionError = null
+        scope.launch {
+            val res = try {
+                container.socialBackend.createChallenge(score = score, toUid = targetUid)
+            } finally {
+                challengeCreateInFlight = false
+            }
+            res.onSuccess {
+                challengeActionFeedback = context.getString(R.string.challenge_sent_to, targetName)
+            }.onFailure { err ->
+                val reason = (err as? SocialException)?.reason
+                when (reason) {
+                    SocialErrorReason.FRIEND_REQUIRED -> createAndShareChallenge(score)
+                    SocialErrorReason.RATE_LIMITED -> challengeActionError = context.getString(R.string.challenge_toast_rate_limit)
+                    else -> challengeActionError = err.message ?: context.getString(R.string.menu_challenge_sub_offline)
                 }
             }
         }
@@ -328,6 +354,8 @@ fun GameScreen(
                     },
                     onRematchChallenge = { chId ->
                         container.audioEngine.playUiTap()
+                        challengeActionFeedback = null
+                        challengeActionError = null
                         scope.launch {
                             val rec = container.socialBackend.loadMyChallenges(forceRefresh = false)
                                 .getOrNull()?.firstOrNull { it.id == chId }
@@ -338,7 +366,7 @@ fun GameScreen(
                                             val oppName = rec.fromName.takeIf { rec.fromUid == rematch.toUid }
                                                 ?: rec.toName
                                                 ?: "Friend"
-                                            challengeActionError = context.getString(R.string.challenge_sent_to, oppName)
+                                            challengeActionFeedback = context.getString(R.string.challenge_sent_to, oppName)
                                         } else {
                                             shareChallengeRecord(context, rematch)
                                         }
@@ -349,6 +377,14 @@ fun GameScreen(
                             }
                         }
                     },
+                    onRetryPendingChallengeSync = {
+                        container.audioEngine.playUiTap()
+                        viewModel.retryPendingChallengeRecord()
+                    },
+                    onSendDirectBragChallenge = { targetUid, targetName, score ->
+                        container.audioEngine.playUiTap()
+                        sendDirectBragChallenge(targetUid, targetName, score)
+                    },
                     onOpenPremium = {
                         container.audioEngine.playUiTap()
                         viewModel.dismissMilestoneUpsell()
@@ -357,6 +393,7 @@ fun GameScreen(
                     onDismissMilestoneUpsell = { viewModel.dismissMilestoneUpsell() },
                     hasPendingInvite = pendingInvite != null,
                     challengeCreateInFlight = challengeCreateInFlight,
+                    challengeActionFeedback = challengeActionFeedback,
                     challengeActionError = challengeActionError,
                     showAddChallengerPrompt = showAddPrompt || challengerPromptSentForId,
                     challengerPromptName = chOut?.opponentName,

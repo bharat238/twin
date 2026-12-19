@@ -38,6 +38,9 @@ android {
     manifestPlaceholders["TWIN_APP_LINK_ENABLED"] = hasLinkHost.toString()
     manifestPlaceholders["TWIN_LINK_HOST"] = if (hasLinkHost) rawLinkHost else "twin.invalid"
     resValue("string", "game_services_project_id", gamesProjectId)
+    if (!hasGoogleServicesJson) {
+      resValue("string", "default_web_client_id", "")
+    }
     buildConfigField("String", "AD_INTERSTITIAL_ID", "\"$adInterstitialId\"")
     buildConfigField("String", "AD_REWARDED_ID", "\"$adRewardedId\"")
     buildConfigField("String", "LEADERBOARD_ID", "\"$leaderboardId\"")
@@ -150,8 +153,12 @@ dependencies {
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.auth)
   implementation(libs.firebase.firestore)
+  implementation(libs.firebase.messaging)
   implementation(libs.firebase.appcheck.playintegrity)
   implementation(libs.firebase.appcheck.debug)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services.auth)
+  implementation(libs.googleid)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

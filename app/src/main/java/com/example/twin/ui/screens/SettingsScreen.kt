@@ -288,6 +288,7 @@ fun SettingsScreen(
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 )
             }
+            var testNotifFeedback by remember { mutableStateOf<String?>(null) }
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                 osNotificationsAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -297,23 +298,50 @@ fun SettingsScreen(
             ) { granted ->
                 osNotificationsAllowed = granted
                 scope.launch {
-                    container.socialStore.update { it.copy(notificationsEnabled = granted) }
+                    container.socialStore.update {
+                        it.copy(
+                            notificationsEnabled = granted,
+                            notificationDeniedCount = if (granted) 0 else it.notificationDeniedCount + 1
+                        )
+                    }
                     container.syncReminderSchedule(granted)
+                    if (granted) {
+                        runCatching { container.socialBackend.syncFcmToken() }
+                    }
                 }
             }
 
             TwinCard(modifier = Modifier.testTag("settings_notifications_card")) {
                 Text(stringResource(R.string.settings_notifications).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                if (container.socialBackend.isAvailable) {
+                    TwinToggleRow(
+                        title = stringResource(R.string.profile_discoverable_toggle),
+                        checked = socialLocal.discoverable,
+                        onCheckedChange = { enabled ->
+                            scope.launch { container.socialBackend.setDiscoverable(enabled) }
+                        },
+                        testTag = "settings_discoverable_toggle"
+                    )
+                }
                 TwinToggleRow(
                     title = stringResource(R.string.settings_notif_master),
                     checked = socialLocal.notificationsEnabled,
                     onCheckedChange = { enabled ->
-                        if (enabled && !osNotificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val canPrompt = com.example.twin.platform.notifications.TwinNotificationHelper
+                            .shouldShowSystemPermissionPrompt(
+                                deniedCount = socialLocal.notificationDeniedCount,
+                                hasPermission = osNotificationsAllowed
+                            )
+                        if (enabled && canPrompt) {
                             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else if (enabled && !osNotificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            com.example.twin.platform.notifications.TwinNotificationHelper
+                                .openAppNotificationSettings(context)
                         } else {
                             scope.launch {
                                 container.socialStore.update { it.copy(notificationsEnabled = enabled) }
                                 container.syncReminderSchedule(enabled)
+                                runCatching { container.socialBackend.syncFcmToken() }
                             }
                         }
                     },
@@ -323,19 +351,34 @@ fun SettingsScreen(
                     TwinToggleRow(
                         title = stringResource(R.string.settings_notif_friends),
                         checked = socialLocal.notifyFriendsSquads,
-                        onCheckedChange = { v -> scope.launch { container.socialStore.update { it.copy(notifyFriendsSquads = v) } } },
+                        onCheckedChange = { v ->
+                            scope.launch {
+                                container.socialStore.update { it.copy(notifyFriendsSquads = v) }
+                                runCatching { container.socialBackend.syncFcmToken() }
+                            }
+                        },
                         testTag = "settings_notif_friends_toggle"
                     )
                     TwinToggleRow(
                         title = stringResource(R.string.settings_notif_challenges),
                         checked = socialLocal.notifyChallenges,
-                        onCheckedChange = { v -> scope.launch { container.socialStore.update { it.copy(notifyChallenges = v) } } },
+                        onCheckedChange = { v ->
+                            scope.launch {
+                                container.socialStore.update { it.copy(notifyChallenges = v) }
+                                runCatching { container.socialBackend.syncFcmToken() }
+                            }
+                        },
                         testTag = "settings_notif_challenges_toggle"
                     )
                     TwinToggleRow(
                         title = stringResource(R.string.settings_notif_world),
                         checked = socialLocal.notifyWorldRank,
-                        onCheckedChange = { v -> scope.launch { container.socialStore.update { it.copy(notifyWorldRank = v) } } },
+                        onCheckedChange = { v ->
+                            scope.launch {
+                                container.socialStore.update { it.copy(notifyWorldRank = v) }
+                                runCatching { container.socialBackend.syncFcmToken() }
+                            }
+                        },
                         testTag = "settings_notif_world_toggle"
                     )
                 }
@@ -344,19 +387,43 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.muted
                 )
-                if (socialLocal.notificationsEnabled && !osNotificationsAllowed) {
+                if (!osNotificationsAllowed &&
+                    (socialLocal.notificationsEnabled ||
+                        socialLocal.notificationDeniedCount >= com.example.twin.platform.notifications.TwinNotificationHelper.MAX_DENIALS_BEFORE_SETTINGS_ONLY)
+                ) {
                     Spacer(Modifier.height(8.dp))
                     TwinButton(
                         text = stringResource(R.string.settings_notif_open_system),
                         onClick = {
-                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            }
-                            runCatching { context.startActivity(intent) }
+                            com.example.twin.platform.notifications.TwinNotificationHelper
+                                .openAppNotificationSettings(context)
                         },
                         style = TwinButtonStyle.GHOST,
                         testTag = "settings_notif_system_button"
                     )
+                }
+                if (com.example.BuildConfig.DEBUG) {
+                    Spacer(Modifier.height(8.dp))
+                    TwinButton(
+                        text = stringResource(R.string.settings_notif_test_btn),
+                        onClick = {
+                            val sent = com.example.twin.platform.notifications.TwinNotificationHelper
+                                .postTestNotification(context)
+                            testNotifFeedback = context.getString(
+                                if (sent) R.string.settings_notif_test_sent else R.string.settings_notif_test_blocked
+                            )
+                        },
+                        style = TwinButtonStyle.SECONDARY,
+                        testTag = "settings_notif_test_button"
+                    )
+                    testNotifFeedback?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                            modifier = Modifier.padding(top = 4.dp).testTag("settings_notif_test_feedback")
+                        )
+                    }
                 }
             }
 
@@ -572,7 +639,7 @@ fun SettingsScreen(
             title = { Text(stringResource(R.string.settings_privacy_policy).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink) },
             text = {
                 Text(
-                    "Twin is for players aged 13 and over. Your game scores, orb skins, and preferences are stored locally on your device. If you create an optional Player Profile, only your chosen nickname, orb avatar, random friend/squad/challenge codes, and scores are stored under an anonymous Firebase ID — no name, email, phone number, contacts, or location are ever collected. Optional local daily reminders (max 1/day, never 22:00–08:00) require notification permission only if you enable them. You can permanently delete your social profile anytime from Player Profile. World ranking uses Google Play Games Services when signed in; Google AdMob, UMP, Play Install Referrer, and Play Billing handle ads, invite links, and purchases per Google Play policies.",
+                    stringResource(R.string.settings_privacy_summary_body),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted
                 )

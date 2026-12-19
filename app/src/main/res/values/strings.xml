@@ -104,7 +104,7 @@
     <string name="lb_world_rank">World #%1$d</string>
     <string name="lb_world_rank_pct">World #%1$d · Top %2$d%%</string>
     <string name="lb_of_total_top_pct">of %1$s · Top %2$d%%</string>
-    <string name="lb_saved_offline">Saved offline — will sync</string>
+    <string name="lb_saved_offline">Saved offline — will update online</string>
     <string name="lb_rank_updating">Updating rank…</string>
     <string name="lb_rank_offline">Offline — last known rank</string>
     <string name="lb_load_error">Could not load world rankings.</string>
@@ -222,14 +222,31 @@
     <string name="friends_request_declined_wait">Please wait 24 hours before requesting again</string>
     <string name="friends_player_gone">That player is gone</string>
     <string name="friend_request_sent">Request sent. You will be friends when %1$s accepts.</string>
-    <string name="friend_request_pending">Request pending sync</string>
+    <string name="friend_request_pending">Request saved — will send online</string>
     <string name="friend_requests_title">Requests (%1$d)</string>
     <string name="friend_request_accept">Accept</string>
     <string name="friend_request_decline">Decline</string>
     <string name="friend_list_full">Friend list full</string>
     <string name="friend_request_source_code">via code</string>
+    <string name="friend_request_source_name_search">via name</string>
     <string name="friend_request_source_challenge">via challenge</string>
     <string name="friend_request_source_squad">via squad</string>
+    <string name="profile_discoverable_toggle">Let people find me by name</string>
+    <string name="profile_country_label">Country</string>
+    <string name="profile_country_picker_title">Choose Country</string>
+    <string name="profile_country_search_hint">Search country or code</string>
+    <string name="profile_got_friend_code_title">Got a friend\'s code?</string>
+    <string name="profile_got_friend_code_hint">Enter friend code (TW-XXXXXX)</string>
+    <string name="friends_search_title">Find Players by Name</string>
+    <string name="friends_search_hint">Search nickname (min 3 chars)</string>
+    <string name="friends_search_min_chars">Type at least 3 characters to search</string>
+    <string name="friends_search_empty">No player named %1$s. Ask your friend to share their code from Profile.</string>
+    <string name="friends_search_offline">Offline — connect to search players.</string>
+    <string name="friends_search_error">Could not search right now.</string>
+    <string name="friends_search_retry">Retry</string>
+    <string name="friends_search_add_btn">Add</string>
+    <string name="friends_search_badge_friends">Friends</string>
+    <string name="friends_search_badge_requested">Requested</string>
     <string name="friends_empty">Invite friends with your code to see how your runs stack up.</string>
     <string name="friends_updated_ago">Updated %1$dm ago</string>
     <string name="friends_updated_now">Updated just now</string>
@@ -247,6 +264,7 @@
     <string name="friends_report_sent">Report submitted</string>
     <string name="menu_rival_prompt">%1$s %2$d · need %3$d more</string>
     <string name="friend_share_message">Add me on Twin! My friend code is %1$s: %2$s</string>
+    <string name="friend_share_message_with_score">Beat my %1$d in Twin! Install: %3$s. Then open Friends and enter my code %2$s or search %4$s.</string>
     <string name="social_unavailable">Online features unavailable</string>
 
     <!-- Squads (P3) -->
@@ -335,22 +353,31 @@
     <string name="rival_slayer_unlock_req">Win 5 Challenges (%1$d/5)</string>
     <string name="gameover_passed_squad_rival">You passed %1$s (+%2$d) in %3$s</string>
 
-    <!-- Notifications (P5) -->
+    <!-- Notifications (P5 / M5) -->
     <string name="notif_channel_challenges">Challenges</string>
     <string name="notif_channel_challenges_desc">Incoming and expiring Twin challenges</string>
+    <string name="notif_channel_friends">Friends</string>
+    <string name="notif_channel_friends_desc">Friend requests, accepts, and friend score overtakes</string>
     <string name="notif_channel_reminders">Rankings &amp; Squads</string>
-    <string name="notif_channel_reminders_desc">Friend overtakes and weekly squad reset reminders</string>
+    <string name="notif_channel_reminders_desc">Weekly squad reset reminders and world rank updates</string>
     <string name="notif_explainer_title">Stay in the Loop?</string>
-    <string name="notif_explainer_body">Get a gentle nudge when a friend passes your score, your weekly squad resets, or a challenge is about to expire. Max 1 per day, never between 22:00 and 08:00.</string>
+    <string name="notif_explainer_body">Get a gentle nudge when a friend passes your score, your weekly squad resets, or a challenge is about to expire. Quiet hours: 22:00 to 08:00 local time. You can change this anytime in Settings.</string>
+    <string name="notif_explainer_denied_body">Notifications are turned off for Twin in Android Settings. You can still see every friend request and challenge inside your inbox badge, or open Settings to enable reminders.</string>
     <string name="notif_explainer_allow">Allow Notifications</string>
+    <string name="notif_explainer_open_settings">Open Settings</string>
     <string name="notif_explainer_not_now">Not Now</string>
     <string name="settings_notifications">Notifications</string>
     <string name="settings_notif_master">Daily Social Reminders</string>
     <string name="settings_notif_friends">Friends &amp; Squads</string>
     <string name="settings_notif_challenges">Challenges</string>
     <string name="settings_notif_world">World Rank Updates</string>
-    <string name="settings_notif_quiet_hours">Quiet hours: 22:00 – 08:00 local · Max 1 per day</string>
+    <string name="settings_notif_quiet_hours">Quiet hours: 22:00 – 08:00 local · Daily reminders &amp; inbox badge</string>
     <string name="settings_notif_open_system">Notifications blocked in Android Settings — Open Settings</string>
+    <string name="settings_notif_test_btn">Send test notification (Debug)</string>
+    <string name="settings_notif_test_sent">Test notification sent</string>
+    <string name="settings_notif_test_blocked">Permission required — enable notifications first</string>
+    <string name="notif_test_title">Twin Test Notification</string>
+    <string name="notif_test_body">Notifications are working! Tap to open Compete.</string>
 
     <!-- Debug Backend Status (V0, hidden in release) -->
     <string name="settings_backend_status_title">Backend Status (Debug)</string>
@@ -366,4 +393,68 @@
     <string name="settings_backend_last_read_minutes">%1$dm ago</string>
     <string name="settings_backend_last_read_hours">%1$dh ago</string>
     <string name="settings_backend_none">None</string>
+
+    <!-- Google Sign-In, Recovery, Visibility & View Player (M2) -->
+    <string name="google_signin_btn">Sign in with Google</string>
+    <string name="google_signin_subtitle">Keep your profile, friends, and squads across reinstalls.</string>
+    <string name="google_signin_or_without">Or continue without account</string>
+    <string name="google_signin_coins_local">Coins and orbs stay on this phone.</string>
+    <string name="google_signin_missing_config">Google Sign-In is not set up on this build yet.</string>
+    <string name="google_signin_failed">Google Sign-In failed. Check your connection and try again.</string>
+    <string name="google_signin_connected_badge">Google account connected — finish your profile below.</string>
+    <string name="google_account_section_title">Google Account &amp; Backup</string>
+    <string name="google_account_link_btn">Link Google Account</string>
+    <string name="google_account_link_hint">Link Google to restore your profile, friends, and squads if you reinstall.</string>
+    <string name="google_account_linked_status">Google account linked — profile &amp; friends backed up</string>
+    <string name="google_account_signout_btn">Sign Out</string>
+    <string name="google_account_restored_banner">Welcome back, %1$s! Profile restored. Coins and orbs stay on this phone.</string>
+    <string name="google_account_linked_success">Google account linked to %1$s!</string>
+    <string name="google_collision_title">Switch Profile?</string>
+    <string name="google_collision_body">This Google account already has a Twin profile. Switch to it? Your current local profile (best %1$d, %2$d friends) will be replaced.</string>
+    <string name="google_collision_confirm">Switch Profile</string>
+    <string name="profile_reauth_delete_title">Confirm With Google</string>
+    <string name="profile_reauth_delete_body">For security, confirm your Google sign-in to finish permanently deleting your cloud profile.</string>
+    <string name="profile_reauth_delete_confirm">Confirm &amp; Delete</string>
+    <string name="profile_public_preview_title">Other players see</string>
+    <string name="profile_public_preview_line">%1$s · Best %2$d · Week %3$d · Code %4$s</string>
+    <string name="player_detail_title">Player Profile</string>
+    <string name="player_detail_all_time">All-Time Best</string>
+    <string name="player_detail_this_week">This Week</string>
+    <string name="player_detail_friend_code">Friend Code</string>
+    <string name="player_detail_add_friend">Add Friend</string>
+    <string name="player_detail_request_pending">Request pending</string>
+    <string name="player_detail_already_friends">Already friends</string>
+    <string name="player_detail_you">You</string>
+    <string name="settings_privacy_summary_body">Twin is for players aged 13 and over. Your game scores, coins, orb skins, and preferences are stored locally on your device (coins and orb unlocks always stay on this phone). Creating an optional Player Profile stores your chosen nickname, orb avatar, selected country flag, discoverability setting, random invite codes, scores, friends, squads, and challenges in Firebase using an anonymous ID or optional Sign in with Google (for cross-reinstall backup — Twin never reads or stores your Google email or photo). Sign Out clears this phone while keeping cloud backup; Delete My Profile permanently erases cloud profile data. World ranking uses Google Play Games Services when signed in; Google AdMob, UMP, Play Install Referrer, and Play Billing handle ads, invite links, and purchases per Google Play policies.</string>
+
+    <!-- Score Beating (M3) -->
+    <string name="rival_hud_target">NEXT: %1$s %2$d</string>
+    <string name="rival_hud_passed">PASSED %1$s!</string>
+    <string name="rival_milestone_passed">PASSED %1$s!</string>
+    <string name="gameover_passed_friend_rival">You passed %1$s (%2$d)!</string>
+    <string name="gameover_brag_challenge_btn">Challenge %1$s (%2$d)</string>
+    <string name="challenge_sync_failed">Challenge attempt saved offline</string>
+    <string name="challenge_retry_sync_btn">Retry Sending Attempt</string>
+
+    <!-- World Board (M4) -->
+    <string name="world_board_title">Top 50 Players</string>
+    <string name="world_scope_global">Global</string>
+    <string name="world_scope_country">%1$s %2$s</string>
+    <string name="world_metric_week">This Week</string>
+    <string name="world_metric_all_time">All-Time</string>
+    <string name="world_my_rank_label">Your Rank</string>
+    <string name="world_outside_top50">Outside Top 50</string>
+    <string name="world_points_to_top50">Need +%1$d pts to enter Top 50</string>
+    <string name="world_hidden_notice">Your profile is hidden from the World Board. Turn on \"Let people find me by name\" in Profile to appear.</string>
+    <string name="world_open_profile_btn">Open Profile</string>
+    <string name="world_create_profile_notice">Create a player profile to appear on the World Board.</string>
+    <string name="world_empty_global">No public players ranked yet. Be the first!</string>
+    <string name="world_empty_country">No players ranked in %1$s yet.</string>
+    <string name="world_empty_week">No scores recorded this week yet.</string>
+    <string name="world_offline_banner">Offline — showing saved rankings.</string>
+    <string name="world_load_error">Couldn\'t load the World Board.</string>
+    <string name="world_unavailable">World Board is unavailable right now.</string>
+    <string name="world_retry_btn">Retry</string>
+    <string name="score_pending_check">Score pending check</string>
+    <string name="score_pending_check_detail">Saved on this device. It will post after verification or a confirming run.</string>
 </resources>

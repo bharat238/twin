@@ -247,18 +247,89 @@ test('BF5: directory scraping list queries without tight limit fail', async () =
     await db.doc('users/alice').set({
       uid: 'alice',
       name: 'Alice',
+      nameLower: 'alice',
+      discoverable: true,
+      country: 'IN',
       best: 20,
       weekBest: 20,
       friendCode: 'TW-AAAAAA',
+      weekId: '2026-W50'
+    });
+    await db.doc('users/hidden').set({
+      uid: 'hidden',
+      name: 'Hidden',
+      nameLower: 'hidden',
+      discoverable: false,
+      country: 'IN',
+      best: 40,
+      weekBest: 40,
+      friendCode: 'TW-HHHHHH',
       weekId: '2026-W50'
     });
   });
 
   const bob = authedDb('bob');
   await assertFails(bob.collection('users').get());
-  await assertFails(bob.collection('users').limit(25).get());
-  await assertSucceeds(bob.collection('users').limit(10).get());
+  await assertFails(bob.collection('users').limit(51).get());
+  await assertFails(bob.collection('users').where('discoverable', '==', true).limit(51).get());
+  await assertFails(bob.collection('users').where('discoverable', '==', false).limit(10).get());
+  await assertFails(bob.collection('users').where('nameLower', '==', 'hidden').limit(10).get());
+  await assertSucceeds(bob.collection('users').where('discoverable', '==', true).limit(10).get());
+  await assertSucceeds(bob.collection('users').where('discoverable', '==', true).orderBy('best', 'desc').limit(50).get());
+  await assertSucceeds(
+    bob.collection('users')
+      .where('discoverable', '==', true)
+      .where('country', '==', 'IN')
+      .orderBy('best', 'desc')
+      .limit(50)
+      .get()
+  );
+  await assertSucceeds(
+    bob.collection('users')
+      .where('discoverable', '==', true)
+      .where('weekId', '==', '2026-W50')
+      .orderBy('weekBest', 'desc')
+      .limit(50)
+      .get()
+  );
   await assertFails(bob.collection('friendCodes').limit(5).get());
+});
+
+test('M1: users create/update enforce nameLower and country format and discoverable list guard', async () => {
+  const alice = authedDb('alice');
+  const now = Date.now();
+  await assertFails(
+    alice.doc('users/alice').set({
+      uid: 'alice',
+      name: 'Alice',
+      nameLower: 'wrong',
+      discoverable: true,
+      country: 'IN',
+      avatarOrb: 'orb_classic',
+      friendCode: 'TW-AAAAAA',
+      best: 10,
+      weekId: '2026-W51',
+      weekBest: 10,
+      bestAtMs: now,
+      createdAtMs: now
+    })
+  );
+  await assertFails(
+    alice.doc('users/alice').set({
+      uid: 'alice',
+      name: 'Alice',
+      nameLower: 'alice',
+      discoverable: true,
+      country: 'INDIA',
+      avatarOrb: 'orb_classic',
+      friendCode: 'TW-AAAAAA',
+      best: 10,
+      weekId: '2026-W51',
+      weekBest: 10,
+      bestAtMs: now,
+      createdAtMs: now
+    })
+  );
 });
 
 test('BF6: targeted challenges require mutual friend edge, valid timestamps, and block 3rd party attempts', async () => {
@@ -383,3 +454,76 @@ test('BF6: targeted challenges require mutual friend edge, valid timestamps, and
   );
 });
 
+test('M5: users/{uid}/private/fcm is strictly owner-only and validates token and tz offset', async () => {
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+  const validFcm = {
+    token: 'fcm_token_example_123',
+    tzOffsetMinutes: 330,
+    notificationsEnabled: true,
+    notifyFriendsSquads: true,
+    notifyChallenges: true,
+    notifyWorldRank: true,
+    updatedAtMs: Date.now()
+  };
+
+  // Owner write succeeds
+  await assertSucceeds(alice.doc('users/alice/private/fcm').set(validFcm));
+  await assertSucceeds(alice.doc('users/alice/private/fcm').get());
+
+  // Stranger cannot read, write, or delete
+  await assertFails(bob.doc('users/alice/private/fcm').get());
+  await assertFails(bob.doc('users/alice/private/fcm').set(validFcm));
+  await assertFails(bob.doc('users/alice/private/fcm').delete());
+
+  // Invalid tzOffsetMinutes or unexpected field rejected
+  await assertFails(alice.doc('users/alice/private/fcm').set({ ...validFcm, tzOffsetMinutes: 9999 }));
+  await assertFails(alice.doc('users/alice/private/fcm').set({ ...validFcm, extra: true }));
+
+  // Owner delete succeeds
+  await assertSucceeds(alice.doc('users/alice/private/fcm').delete());
+});
+
+test('M6: users/{uid} enforces duration plausibility, valid runHash, and admin-only hidden flag', async () => {
+  const alice = authedDb('alice');
+  const validHash = 'a'.repeat(64);
+  const baseProfile = {
+    uid: 'alice',
+    name: 'Alice',
+    nameLower: 'alice',
+    discoverable: true,
+    country: 'IN',
+    best: 100,
+    weekBest: 100,
+    bestDurationMs: 40_000,
+    runHash: validHash,
+    friendCode: 'TW-ALICE1',
+    weekId: '2026-W51'
+  };
+
+  // Client cannot create profile with hidden field
+  await assertFails(alice.doc('users/alice').set({ ...baseProfile, hidden: true }));
+
+  // Implausible duration (< best * 300 ms or > 4h) rejected
+  await assertFails(alice.doc('users/alice').set({ ...baseProfile, bestDurationMs: 10_000 }));
+  await assertFails(alice.doc('users/alice').set({ ...baseProfile, bestDurationMs: 14_400_001 }));
+
+  // Invalid runHash rejected
+  await assertFails(alice.doc('users/alice').set({ ...baseProfile, runHash: 'NOT_HEX' }));
+  await assertFails(alice.doc('users/alice').set({ ...baseProfile, runHash: 'a'.repeat(63) }));
+
+  // Valid create succeeds
+  await assertSucceeds(alice.doc('users/alice').set(baseProfile));
+
+  // Client cannot set hidden=true on update
+  await assertFails(alice.doc('users/alice').update({ hidden: true }));
+
+  // Admin hides user; client cannot unhide on update
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('users/alice').update({ hidden: true });
+  });
+  await assertFails(alice.doc('users/alice').update({ hidden: false }));
+
+  // Regular update that leaves hidden unchanged succeeds
+  await assertSucceeds(alice.doc('users/alice').update({ best: 120, weekBest: 120, bestDurationMs: 45_000, hidden: true }));
+});

@@ -456,10 +456,10 @@ fun RankHero(
             state.rival?.let { rival ->
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onRivalClick)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                         .testTag("menu_rival_prompt"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -570,18 +570,23 @@ fun ChallengeFriendCard(
                     modifier = Modifier.testTag("menu_challenge_subtitle")
                 )
                 if (showChooseFriend) {
-                    Text(
-                        text = stringResource(R.string.challenge_choose_friend),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.orbB,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Box(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .clickable(role = Role.Button, onClick = onChooseFriendClick!!)
-                            .padding(vertical = 2.dp)
-                            .testTag("menu_challenge_choose_friend")
-                    )
+                            .padding(vertical = 4.dp)
+                            .testTag("menu_challenge_choose_friend"),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            text = stringResource(R.string.challenge_choose_friend),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.orbB,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -596,9 +601,11 @@ fun ChallengeFriendCard(
                 .testTag("menu_challenge_send"),
             contentAlignment = Alignment.Center
         ) {
+            val sendBg = if (isLocked) colors.muted.copy(alpha = 0.55f) else colors.orbB
+            val sendFg = if (isLocked) Color.White else com.example.twin.ui.theme.readableOnAccent(sendBg)
             if (inFlight) {
                 CircularProgressIndicator(
-                    color = Color.White,
+                    color = sendFg,
                     strokeWidth = 2.dp,
                     modifier = Modifier.width(18.dp).height(18.dp)
                 )
@@ -606,7 +613,7 @@ fun ChallengeFriendCard(
                 Text(
                     text = stringResource(R.string.menu_challenge_send),
                     style = MaterialTheme.typography.labelLarge,
-                    color = Color.White,
+                    color = sendFg,
                     maxLines = 1
                 )
             }

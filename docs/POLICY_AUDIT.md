@@ -43,18 +43,20 @@ Status legend:
 | Nickname & squad name profanity/repetition filtering | `PASS` | `NicknameValidator` + `assets/blocked_words.txt` (English, Hindi, Kannada transliterations) checked client-side and length/charset enforced in `firestore.rules`. |
 | Report & Block player controls for social interactions | `PASS` | `CompeteScreen` Friends overflow menu (`Remove Friend`, `Block Player`, `Report` -> `OFFENSIVE_NAME`, `CHEATING_SCORE`, `SPAM`). Writes create-only `reports/{id}` doc and filters blocked UIDs across Friends/Squads. |
 | In-app Account / Social Profile Deletion | `PASS` | `ProfileScreen` 2-step confirmation (`Delete My Profile` -> `Delete Forever`) deletes `users/{uid}`, friend edges, and squad memberships in `SocialBackend.deleteProfile()`. Local progress reset preserved on `SettingsScreen`. |
-| Notification permission (`POST_NOTIFICATIONS`) gated behind social action + explainer sheet | `PASS` | `TwinNavHost` presents `NotificationExplainerDialog` only after `hasCompletedSocialAction == true`; OS prompt never re-requested automatically if denied. |
+| Notification permission (`POST_NOTIFICATIONS`) gated behind social action + explainer sheet | `PASS` | `ProfileScreen` / `SettingsScreen` show explainer sheet; after 2 denials Twin never auto-prompts again and links to Android Settings. 3 channels (`challenges`, `friends`, `reminders`); optional FCM token stored owner-only in `users/{uid}/private/fcm` and deleted on sign-out/delete. |
 | Local notification safeguards (quiet hours 22:00–08:00, 1/day cap, 3-ignored backoff, played-today suppression, stale >48h suppression) | `PASS` | Enforced in `TwinReminderPolicy` and `TwinReminderWorker`, using WorkManager periodic 24h job (no exact alarms). |
-| Score plausibility & pending queue validation (`B5` + Firebase Rules) | `PASS` | `SettingsStore` persists `pendingLeaderboardDurationMs` alongside `pendingLeaderboardScore`; `ScorePlausibility` rejects `< 300 ms/pt` or `> 4 h`; `firestore.rules` enforces `best <= 1000`, `bestDurationMs >= 0`, monotonic increase on `best`, per-week `weekBest`, and owner-only writes. |
+| Score plausibility, RunRecord hash chain & transport hardening (`M6` / `V5`) | `PASS` | `ScorePlausibility` (`0..1000`, `>= 300 ms/pt`, `<= 4 h`, statistical flags), `RunRecorder` (SHA-256 hash chain, max 3 records), `firestore.rules` (admin-only `hidden` flag, optional `runHash`), `network_security_config.xml` (`cleartextTrafficPermitted="false"`). |
 
 ---
 
-## 4. Permissions, Backup Exclusion, Room Safety & Large Screens
+## 4. Permissions, Backup Exclusion, Accessibility & Release Gate
 
 | Check | Status | Code / Config Evidence |
 |---|---|---|
-| Least-privilege permissions (no Camera, Location, Contacts, Storage, Mic) | `PASS` | `AndroidManifest.xml` declares only `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`, `POST_NOTIFICATIONS` (optional explainer flow), `AD_ID`, and Billing. |
-| Backup disabled (`allowBackup="false"`) and `twin.db` / DataStore files excluded (`B3` / `V0`) | `PASS` | `AndroidManifest.xml` sets `android:allowBackup="false"`, and `backup_rules.xml` / `data_extraction_rules.xml` also exclude `twin.db`, `twin_settings.preferences_pb`, and `twin_social.preferences_pb` so coins, skins, UMP consent, and anonymous UIDs cannot be restored from device backups. |
+| Least-privilege permissions (no Camera, Location, Contacts, Storage, Mic) | `PASS` | `AndroidManifest.xml` declares only `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`, `POST_NOTIFICATIONS` (optional explainer flow), `AD_ID`, and Billing. `TwinFirebaseMessagingService` has `android:exported="false"`. |
+| Backup disabled (`allowBackup="false"`) and `twin.db` / DataStore files excluded (`B3` / `V0`) | `PASS` | `AndroidManifest.xml` sets `android:allowBackup="false"`, and `backup_rules.xml` / `data_extraction_rules.xml` exclude `twin.db`, `twin_settings.preferences_pb`, and `twin_social.preferences_pb`. |
 | Room `version = 4` explicit migration safety (no destructive drop in release) | `PASS` | `TwinDatabase.kt` includes `MIGRATION_2_3` and `MIGRATION_3_4` (`challenge_stats` table); destructive fallback restricted to `BuildConfig.DEBUG`. |
-| Tablet / wide-screen responsive layout & `1.3x` font scale | `PASS` | `TwinTokens.MaxContentWidth` (`440.dp`) centers content across Compete, Squad Detail, Challenge, Profile, Menu, and Settings with zero banner bars. |
-| Google Play Pre-launch report, real Firebase rules/App Check, PGS/Billing/AdMob, 12-tester closed test | `HUMAN` | Follow `docs/RELEASE_CHECKLIST.md` and `docs/TEST_PLAN.md`. |
+| Touch targets (`>= 48.dp`), WCAG `4.5:1` contrast & jargon-free copy (`M7`) | `PASS` | Fixed `TwinSegmentedControl`, `menu_rival_prompt`, `menu_challenge_choose_friend` to `48.dp`; `readableOnAccent` + `orbB` confirm text verified in `UxAndAccessibilityAuditTest` (3/3); 407 strings audited cleanly. |
+| Release gate & account deletion page (`M8`) | `PASS` | `docs/ACCOUNT_DELETION.md` ready to host; `scripts/release_gate.sh` checks static rules, permissions, JS syntax, unit tests, and invokes `scripts/verify_release.sh` when an AAB/APK is built. |
+| Google Play Pre-launch report, signed AAB gate, real Firebase rules/App Check, PGS/Billing/AdMob, 12-tester closed test | `HUMAN` | Follow `docs/RELEASE_CHECKLIST.md`, `docs/LAUNCH_PLAN.md`, and `docs/QA_REPORT.md`. |
+

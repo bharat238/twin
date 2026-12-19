@@ -31,9 +31,18 @@ object SocialConfig {
     const val CHALLENGE_RATE_LIMIT_WINDOW_MS = 60L * 60L * 1000L
     const val FRIEND_REQUEST_DECLINE_COOLDOWN_MS = 24L * 60L * 60L * 1000L
 
+    const val NAME_SEARCH_MIN_CHARS = 3
+    const val NAME_SEARCH_LIMIT = 10
+    const val NAME_SEARCH_DEBOUNCE_MS = 400L
+    const val NAME_SEARCH_RATE_LIMIT_PER_MIN = 10
+    const val NAME_SEARCH_RATE_WINDOW_MS = 60_000L
+    const val DEFAULT_COUNTRY_CODE = "IN"
+
     const val MAX_PLAUSIBLE_SCORE = com.example.twin.engine.Config.SCORE_CAP
     const val WRITE_COOLDOWN_MS = 5_000L
     const val FRIENDS_CACHE_TTL_MS = 60_000L
+    const val WORLD_BOARD_LIMIT = 50
+    const val WORLD_CACHE_TTL_MS = 60_000L
 
     const val CHALLENGE_WIN_MILESTONE = 5
     const val RIVAL_SLAYER_ORB_ID = "orb_rival_slayer"

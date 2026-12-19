@@ -126,13 +126,16 @@ internal class FirebaseSocialSquadsChallenges(
             weekId = week,
             cachedAtMs = now
         )
+        var nextSquadIds: List<String> = emptyList()
         store.update {
+            nextSquadIds = (it.squadIds + squadId).distinct().take(SocialConfig.SQUADS_PER_USER_MAX)
             it.copy(
-                squadIds = (it.squadIds + squadId).distinct(),
+                squadIds = nextSquadIds,
                 squadsCache = it.squadsCache.filterNot { s -> s.squadId == squadId } + summary,
                 hasCompletedSocialAction = true
             )
         }
+        runCatching { firestore.collection("users").document(uid).update("squadIds", nextSquadIds).await() }
         onStatusRefresh()
         Result.success(summary)
     }
@@ -175,12 +178,15 @@ internal class FirebaseSocialSquadsChallenges(
                 null
             }.await()
 
+            var nextSquadIds: List<String> = emptyList()
             store.update {
+                nextSquadIds = (it.squadIds + squadId).distinct().take(SocialConfig.SQUADS_PER_USER_MAX)
                 it.copy(
-                    squadIds = (it.squadIds + squadId).distinct(),
+                    squadIds = nextSquadIds,
                     hasCompletedSocialAction = true
                 )
             }
+            runCatching { firestore.collection("users").document(uid).update("squadIds", nextSquadIds).await() }
             val detail = loadSquadDetail(squadId, LeaderboardMetric.THIS_WEEK, forceRefresh = true).getOrThrow()
             SquadSummary(
                 squadId = detail.squadId,
@@ -243,7 +249,21 @@ internal class FirebaseSocialSquadsChallenges(
                     )
                 }
             }
-            store.update { it.copy(squadIds = validIds, squadsCache = summaries, squadsCacheUpdatedAtMs = now) }
+            store.update { state ->
+                val mergedRanks = state.lastSquadRanks.toMutableMap()
+                summaries.forEach { sq ->
+                    val r = sq.myRank
+                    if (r != null && sq.squadId !in mergedRanks) {
+                        mergedRanks[sq.squadId] = r
+                    }
+                }
+                state.copy(
+                    squadIds = validIds,
+                    squadsCache = summaries,
+                    squadsCacheUpdatedAtMs = now,
+                    lastSquadRanks = mergedRanks
+                )
+            }
             onReadSuccess()
             summaries
         }.recoverCatching { err ->
@@ -328,12 +348,15 @@ internal class FirebaseSocialSquadsChallenges(
                 }
                 null
             }.await()
+            var nextSquadIds: List<String> = emptyList()
             store.update {
+                nextSquadIds = it.squadIds.filterNot { id -> id == squadId }.take(SocialConfig.SQUADS_PER_USER_MAX)
                 it.copy(
-                    squadIds = it.squadIds.filterNot { id -> id == squadId },
+                    squadIds = nextSquadIds,
                     squadsCache = it.squadsCache.filterNot { s -> s.squadId == squadId }
                 )
             }
+            runCatching { firestore.collection("users").document(uid).update("squadIds", nextSquadIds).await() }
             Unit
         }.onFailure {
             onError(it)
@@ -599,12 +622,22 @@ internal class FirebaseSocialSquadsChallenges(
                             "status" to ChallengeStatus.ACCEPTED.name
                         )
                     )
+                } else if (rec.toUid == uid && (rec.status == ChallengeStatus.OPEN || rec.toName == null)) {
+                    tx.update(
+                        chRef,
+                        mapOf(
+                            "toName" to cur.nickname,
+                            "toOrb" to cur.avatarOrb,
+                            "status" to (if (rec.status == ChallengeStatus.DONE) ChallengeStatus.DONE else ChallengeStatus.ACCEPTED).name
+                        )
+                    )
                 }
+                val nextStatus = if (rec.status == ChallengeStatus.DONE) ChallengeStatus.DONE else ChallengeStatus.ACCEPTED
                 rec.copy(
                     toUid = uid,
                     toName = cur.nickname,
                     toOrb = cur.avatarOrb,
-                    status = ChallengeStatus.ACCEPTED
+                    status = nextStatus
                 )
             }.await()
 
@@ -655,7 +688,6 @@ internal class FirebaseSocialSquadsChallenges(
 
     suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?> = withContext(Dispatchers.IO) {
         val active = activeChallengeState.value ?: return@withContext Result.success(null)
-        activeChallengeState.value = null
         val cur = store.current()
         val uid = ensureAuthUid().getOrElse { return@withContext Result.failure(it) }
         val firestore = dbProvider()
@@ -737,10 +769,19 @@ internal class FirebaseSocialSquadsChallenges(
                 opponentUid = active.opponentUid ?: if (uid == rec.fromUid) rec.toUid else rec.fromUid
             )
             lastChallengeOutcomeState.value = finalOutcome
+            activeChallengeState.value = null
             finalOutcome
-        }.onFailure {
-            onError(it)
-            crashReporter?.recordNonFatal(it)
+        }.onFailure { err ->
+            val reason = (err as? SocialException)?.reason
+            if (reason == SocialErrorReason.NOT_FOUND ||
+                reason == SocialErrorReason.EXPIRED ||
+                reason == SocialErrorReason.NO_ATTEMPTS_LEFT ||
+                reason == SocialErrorReason.PERMISSION_DENIED
+            ) {
+                activeChallengeState.value = null
+            }
+            onError(err)
+            crashReporter?.recordNonFatal(err)
         }
 
         return@withContext result
@@ -882,8 +923,22 @@ internal class FirebaseSocialSquadsChallenges(
         val prevRanks = cur.lastSquadRanks
         val refreshed = loadMySquads(forceRefresh = true).getOrNull() ?: return null
         val newRanks = refreshed.mapNotNull { sq -> sq.myRank?.let { sq.squadId to it } }.toMap()
+        val passedMembers = if (prevRanks.isNotEmpty()) {
+            val improved = refreshed.firstOrNull { sq ->
+                val prev = prevRanks[sq.squadId]
+                val curRank = sq.myRank
+                prev != null && curRank != null && curRank in 1 until prev
+            }
+            if (improved != null) {
+                val curRank = improved.myRank!!
+                val detail = loadSquadDetail(improved.squadId, LeaderboardMetric.THIS_WEEK, forceRefresh = true).getOrNull()
+                val member = detail?.members?.firstOrNull { !it.isMe && it.rank == curRank + 1 }
+                    ?: detail?.members?.lastOrNull { !it.isMe && it.rank > curRank }
+                if (member != null) mapOf(improved.squadId to member) else emptyMap()
+            } else emptyMap()
+        } else emptyMap()
         val passed = if (prevRanks.isNotEmpty()) {
-            SocialLeaderboardSorter.computePassedSquadRival(prevRanks, refreshed)
+            SocialLeaderboardSorter.computePassedSquadRival(prevRanks, refreshed, passedMembers)
         } else null
         store.update { it.copy(lastSquadRanks = newRanks) }
         lastPassedRivalState.value = passed

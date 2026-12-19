@@ -43,10 +43,17 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(app: TwinApplication, intent: Intent?) {
         if (intent == null) return
         val fromNotification = intent.getBooleanExtra(TwinNotificationHelper.EXTRA_FROM_NOTIFICATION, false)
-        val data = intent.data
+        val channelTag = intent.getStringExtra(TwinNotificationHelper.EXTRA_CHANNEL_TAG)
+        val rawDeepLink = intent.getStringExtra(TwinNotificationHelper.EXTRA_DEEP_LINK)
+        val data = intent.data ?: rawDeepLink?.takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }
         app.container.appScope.launch {
             if (fromNotification) {
                 app.container.recordOpenedFromNotification()
+                when (channelTag) {
+                    "CHALLENGES" -> TwinNotificationHelper.cancelChallengeNotification(app)
+                    "FRIENDS" -> TwinNotificationHelper.cancelFriendNotification(app)
+                    "REMINDERS" -> TwinNotificationHelper.cancelRemindersNotification(app)
+                }
             }
             if (data != null) {
                 val scheme = data.scheme?.lowercase()
