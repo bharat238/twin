@@ -3,7 +3,10 @@ package com.example.twin.platform.social
 import com.example.twin.data.prefs.InMemorySocialStore
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
+import com.example.twin.domain.anticheat.ScorePlausibility
 import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.BackendSelfTestStatus
+import com.example.twin.domain.social.BackendSelfTestStep
 import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
@@ -73,6 +76,9 @@ class FakeSocialWorld {
     internal val googleTokenToUid = LinkedHashMap<String, String>()
     internal val uidToGoogleToken = LinkedHashMap<String, String>()
     internal val privateFcmByUid = LinkedHashMap<String, FakeFcmDoc>()
+    internal val privateDocsByUid = LinkedHashMap<String, LinkedHashMap<String, Map<String, Any?>>>()
+    internal val bestServerAtMsByUid = LinkedHashMap<String, Long>()
+    internal val bestRunHashByUid = LinkedHashMap<String, String>()
     val submittedReports = mutableListOf<Triple<String, String, ReportReason>>()
 
     internal data class FakeFcmDoc(
@@ -183,6 +189,9 @@ class FakeSocialBackend(
     var enforceRateLimit: Boolean = false
     var forceNextDeleteRequiresReauth: Boolean = false
     var friendQueryChunksRecorded: MutableList<List<String>> = mutableListOf()
+    var friendGetsRecorded: MutableList<String> = mutableListOf()
+    var friendDocsMissingIds: MutableSet<String> = mutableSetOf()
+    var simulateFriendGetFailures: MutableMap<String, Throwable> = mutableMapOf()
     val recordedFriendEdgeMutations: MutableList<Pair<String, String>> = mutableListOf() // (actorUid, edgeOwnerUid)
 
     private fun refreshIncomingChallengeCount(
@@ -278,6 +287,7 @@ class FakeSocialBackend(
                         bestDurationMs = prof.bestDurationMs,
                         nameLower = prof.nameLower,
                         discoverable = prof.discoverable,
+                        showOnWorldBoard = prof.showOnWorldBoard,
                         country = prof.country,
                         squadIds = cur.squadIds
                     )
@@ -326,7 +336,8 @@ class FakeSocialBackend(
         localBestScore: Int,
         lifetimeRuns: Int,
         country: String,
-        discoverable: Boolean
+        discoverable: Boolean,
+        showOnWorldBoard: Boolean
     ): Result<SocialProfile> = mutex.withLock {
         if (simulateNetworkError) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
@@ -365,6 +376,7 @@ class FakeSocialBackend(
             isLocalOnly = true,
             nameLower = cleanNameLower,
             discoverable = discoverable,
+            showOnWorldBoard = showOnWorldBoard,
             country = cleanCountry,
             isGoogleLinked = isLinked
         )
@@ -379,6 +391,7 @@ class FakeSocialBackend(
             bestAtMs = now,
             nameLower = cleanNameLower,
             discoverable = discoverable,
+            showOnWorldBoard = showOnWorldBoard,
             country = cleanCountry,
             squadIds = preservedSquads
         )
@@ -397,6 +410,7 @@ class FakeSocialBackend(
                 bestAtMs = now,
                 pendingBestScore = 0,
                 discoverable = discoverable,
+                showOnWorldBoard = showOnWorldBoard,
                 country = cleanCountry,
                 isGoogleLinked = isLinked
             )
@@ -428,7 +442,8 @@ class FakeSocialBackend(
         nickname: String,
         avatarOrb: String,
         discoverable: Boolean?,
-        country: String?
+        country: String?,
+        showOnWorldBoard: Boolean?
     ): Result<SocialProfile> = mutex.withLock {
         if (simulateNetworkError) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
@@ -445,12 +460,14 @@ class FakeSocialBackend(
         }
         val cleanNameLower = cleanName.lowercase()
         val nextDiscoverable = discoverable ?: cur.discoverable
+        val nextShowOnWorldBoard = showOnWorldBoard ?: cur.showOnWorldBoard
         val nextCountry = CountryUtils.normalizeCountryCode(country ?: cur.country)
         val next = cur.toSocialProfile(isLocalOnly = true)!!.copy(
             name = cleanName,
             nameLower = cleanNameLower,
             avatarOrb = avatarOrb,
             discoverable = nextDiscoverable,
+            showOnWorldBoard = nextShowOnWorldBoard,
             country = nextCountry
         )
         usersByUid[next.uid]?.let { existing ->
@@ -459,6 +476,7 @@ class FakeSocialBackend(
                 nameLower = cleanNameLower,
                 avatarOrb = avatarOrb,
                 discoverable = nextDiscoverable,
+                showOnWorldBoard = nextShowOnWorldBoard,
                 country = nextCountry
             )
         }
@@ -472,6 +490,7 @@ class FakeSocialBackend(
                 nickname = cleanName,
                 avatarOrb = avatarOrb,
                 discoverable = nextDiscoverable,
+                showOnWorldBoard = nextShowOnWorldBoard,
                 country = nextCountry
             )
         }
@@ -485,56 +504,127 @@ class FakeSocialBackend(
         val cur = store.current()
         if (!cur.hasProfile()) {
             store.update { it.copy(discoverable = discoverable) }
-            return Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create a profile first"))
+            return Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
         }
         return updateProfile(
             nickname = cur.nickname,
             avatarOrb = cur.avatarOrb,
             discoverable = discoverable,
-            country = cur.country
+            country = cur.country,
+            showOnWorldBoard = cur.showOnWorldBoard
         )
     }
 
-    override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = mutex.withLock {
+    override suspend fun setShowOnWorldBoard(showOnWorldBoard: Boolean): Result<SocialProfile> {
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            store.update { it.copy(showOnWorldBoard = showOnWorldBoard) }
+            return Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        return updateProfile(
+            nickname = cur.nickname,
+            avatarOrb = cur.avatarOrb,
+            discoverable = cur.discoverable,
+            country = cur.country,
+            showOnWorldBoard = showOnWorldBoard
+        )
+    }
+
+    override suspend fun submitBest(
+        score: Int,
+        lifetimeRuns: Int?,
+        durationMs: Long,
+        runHash: String?
+    ): Result<Unit> = mutex.withLock {
         val cur = store.current()
         if (!cur.hasProfile()) return@withLock Result.success(Unit)
         val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
         val cleanDur = durationMs.coerceAtLeast(0L)
-        if (!com.example.twin.domain.anticheat.ScorePlausibility.isPlausible(clamped, cleanDur)) {
+        if (!ScorePlausibility.isStrictlyPlausible(clamped, cleanDur)) {
             return@withLock Result.failure(
-                SocialException(SocialErrorReason.RATE_LIMITED, "Score pending check")
+                SocialException(SocialErrorReason.PERMISSION_DENIED, "Implausible score duration")
+            )
+        }
+        val validIncomingHash = runHash?.takeIf { ScorePlausibility.isValidRunHash(it) }
+        if (runHash != null && validIncomingHash == null) {
+            return@withLock Result.failure(
+                SocialException(SocialErrorReason.PERMISSION_DENIED, "Invalid run hash")
+            )
+        }
+        if (clamped > ScorePlausibility.RUN_HASH_REQUIRED_ABOVE && validIncomingHash == null) {
+            return@withLock Result.failure(
+                SocialException(SocialErrorReason.PERMISSION_DENIED, "Run hash required above ${ScorePlausibility.RUN_HASH_REQUIRED_ABOVE}")
             )
         }
         val now = nowMs()
         if (simulateNetworkError || (enforceRateLimit && now - lastWriteAtMs < SocialConfig.WRITE_COOLDOWN_MS)) {
             store.update { st ->
                 val nextScore = maxOf(st.pendingBestScore, clamped)
-                val nextDur = when {
-                    clamped > st.pendingBestScore -> cleanDur
+                val replace = clamped > st.pendingBestScore || (
                     clamped == st.pendingBestScore && cleanDur > 0L &&
-                        (st.pendingBestDurationMs == 0L || cleanDur < st.pendingBestDurationMs) -> cleanDur
-                    else -> st.pendingBestDurationMs
-                }
-                st.copy(pendingBestScore = nextScore, pendingBestDurationMs = nextDur)
+                        (st.pendingBestDurationMs == 0L || cleanDur < st.pendingBestDurationMs)
+                    )
+                val nextDur = if (replace) cleanDur else st.pendingBestDurationMs
+                val nextHash = if (replace && !validIncomingHash.isNullOrBlank()) validIncomingHash else st.pendingBestRunHash
+                st.copy(
+                    pendingBestScore = nextScore,
+                    pendingBestDurationMs = nextDur,
+                    pendingBestRunHash = nextHash
+                )
             }
             val reason = if (simulateNetworkError) SocialErrorReason.NETWORK_ERROR else SocialErrorReason.RATE_LIMITED
             val msg = if (simulateNetworkError) "Offline" else "Queued offline"
             updateBackendStatus(uid = cur.uid, error = msg)
             return@withLock Result.failure(SocialException(reason, "Queued offline"))
         }
-        lastWriteAtMs = now
         val week = WeekClock.weekId(now)
         val nextBest = maxOf(cur.best, clamped)
         val nextWeekBest = if (cur.weekId == week) maxOf(cur.weekBest, clamped) else clamped
-        val nextRuns = lifetimeRuns ?: (cur.lifetimeRuns + 1)
         val improvedBest = clamped > cur.best
         val tiedBestFaster = clamped == cur.best && clamped > 0 && cleanDur > 0L &&
             (cur.bestDurationMs == 0L || cleanDur < cur.bestDurationMs)
+        val prevBestServerAt = world.bestServerAtMsByUid[cur.uid]
+        if (prevBestServerAt != null) {
+            if (cur.best > 0 && nextBest > cur.best) {
+                val minElapsedMs = (nextBest - cur.best).toLong() * ScorePlausibility.MIN_MS_PER_POINT
+                if (now - prevBestServerAt < minElapsedMs) {
+                    return@withLock Result.failure(
+                        SocialException(SocialErrorReason.PERMISSION_DENIED, "Score jumped faster than server time allows")
+                    )
+                }
+            }
+            if (cur.weekBest > 0 && nextWeekBest > cur.weekBest) {
+                val minElapsedMs = (nextWeekBest - cur.weekBest).toLong() * ScorePlausibility.MIN_MS_PER_POINT
+                if (now - prevBestServerAt < minElapsedMs) {
+                    return@withLock Result.failure(
+                        SocialException(SocialErrorReason.PERMISSION_DENIED, "Weekly score jumped faster than server time allows")
+                    )
+                }
+            }
+        }
+        val nextRuns = lifetimeRuns ?: (cur.lifetimeRuns + 1)
         val nextBestAt = if (improvedBest || cur.bestAtMs == 0L) now else cur.bestAtMs
         val nextBestDurationMs = when {
             improvedBest -> cleanDur
             tiedBestFaster -> cleanDur
             else -> cur.bestDurationMs
+        }
+        val nextBestRunHash = when {
+            improvedBest -> validIncomingHash.orEmpty()
+            tiedBestFaster && validIncomingHash != null -> validIncomingHash
+            else -> cur.bestRunHash
+        }
+        if (nextBest > ScorePlausibility.RUN_HASH_REQUIRED_ABOVE && !ScorePlausibility.isValidRunHash(nextBestRunHash)) {
+            return@withLock Result.failure(
+                SocialException(SocialErrorReason.PERMISSION_DENIED, "Run hash required above ${ScorePlausibility.RUN_HASH_REQUIRED_ABOVE}")
+            )
+        }
+        lastWriteAtMs = now
+        if (nextBest > cur.best || nextWeekBest > cur.weekBest || (cur.weekId != week && nextWeekBest > 0)) {
+            world.bestServerAtMsByUid[cur.uid] = now
+        }
+        if (ScorePlausibility.isValidRunHash(nextBestRunHash)) {
+            world.bestRunHashByUid[cur.uid] = nextBestRunHash
         }
 
         val existingHidden = usersByUid[cur.uid]?.hidden ?: false
@@ -550,6 +640,7 @@ class FakeSocialBackend(
             bestDurationMs = nextBestDurationMs,
             nameLower = cur.nickname.trim().lowercase(),
             discoverable = cur.discoverable,
+            showOnWorldBoard = cur.showOnWorldBoard,
             country = CountryUtils.normalizeCountryCode(cur.country),
             squadIds = cur.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX),
             hidden = existingHidden
@@ -566,8 +657,10 @@ class FakeSocialBackend(
                 lifetimeRuns = nextRuns,
                 bestAtMs = nextBestAt,
                 bestDurationMs = nextBestDurationMs,
+                bestRunHash = nextBestRunHash,
                 pendingBestScore = 0,
-                pendingBestDurationMs = 0L
+                pendingBestDurationMs = 0L,
+                pendingBestRunHash = ""
             )
         }
         _profile.value = store.current().toSocialProfile(isLocalOnly = true)
@@ -581,7 +674,11 @@ class FakeSocialBackend(
         val cur = store.current()
         val pending = cur.pendingBestScore
         if (pending <= 0) return Result.success(Unit)
-        return submitBest(pending, durationMs = cur.pendingBestDurationMs)
+        return submitBest(
+            score = pending,
+            durationMs = cur.pendingBestDurationMs,
+            runHash = cur.pendingBestRunHash.takeIf { it.isNotBlank() }
+        )
     }
 
     override suspend fun deleteProfile(): Result<Unit> = mutex.withLock {
@@ -800,6 +897,7 @@ class FakeSocialBackend(
                 bestAtMs = cloud.bestAtMs,
                 bestDurationMs = cloud.bestDurationMs,
                 discoverable = cloud.discoverable,
+                showOnWorldBoard = cloud.showOnWorldBoard,
                 country = cloud.country,
                 blockedUids = cur.blockedUids + remoteBlocked,
                 friendUids = mergedFriends,
@@ -1342,12 +1440,29 @@ class FakeSocialBackend(
         val allFriendIds = (cur.friendUids + friendEdges[cur.uid].orEmpty())
             .filter { it !in blocked && it != cur.uid }
             .distinct()
-        val uidsToFetch = (listOf(cur.uid) + allFriendIds).distinct()
-        val chunks = SocialLeaderboardSorter.chunkUids(uidsToFetch)
-        friendQueryChunksRecorded = chunks.toMutableList()
-        val fetched = chunks.flatMap { chunk -> chunk.mapNotNull { usersByUid[it] } }
-        val presentUids = fetched.map { it.uid }.toSet()
-        val missingIds = allFriendIds.filter { it !in presentUids }.toSet()
+        friendQueryChunksRecorded.clear()
+        val recordedGets = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val batchResult = fetchFriendProfilesIndividually(
+            meUid = cur.uid,
+            friendIds = allFriendIds,
+            maxFriends = SocialConfig.FRIENDS_FETCH_BATCH_LIMIT,
+            concurrency = SocialConfig.FRIENDS_FETCH_CONCURRENCY,
+            perCallTimeoutMs = SocialConfig.FRIENDS_FETCH_TIMEOUT_MS
+        ) { targetUid ->
+            recordedGets.add(targetUid)
+            simulateFriendGetFailures[targetUid]?.let { return@fetchFriendProfilesIndividually FriendDocFetchResult.Failed(it) }
+            if (targetUid in friendDocsMissingIds) {
+                return@fetchFriendProfilesIndividually FriendDocFetchResult.Missing
+            }
+            val player = usersByUid[targetUid]
+            if (player != null) {
+                FriendDocFetchResult.Found(player)
+            } else {
+                FriendDocFetchResult.Missing
+            }
+        }
+        friendGetsRecorded = recordedGets.toMutableList()
+        val missingIds = batchResult.missingFriendIds
         missingIds.forEach { missing ->
             deleteOwnFriendEdge(cur.uid, cur.uid, missing)
         }
@@ -1355,7 +1470,7 @@ class FakeSocialBackend(
 
         val entries = SocialLeaderboardSorter.buildFriendsEntries(
             meUid = cur.uid,
-            players = fetched,
+            players = batchResult.players,
             metric = metric,
             currentWeekId = WeekClock.weekId(now),
             nowMs = now
@@ -1398,9 +1513,9 @@ class FakeSocialBackend(
         }
         val cur = store.current()
         val blocked = cur.blockedUids + blockedEdges[cur.uid].orEmpty()
-        // Rules parity: `users` list only returns docs with discoverable == true and caps at WORLD_BOARD_LIMIT (50)
+        // Rules parity: World Board filters by showOnWorldBoard == true (decoupled from discoverable name search)
         val matchingDocs = usersByUid.values.filter { p ->
-            p.discoverable &&
+            p.showOnWorldBoard &&
                 (normalizedCountry == null || p.country.uppercase() == normalizedCountry) &&
                 (metric == LeaderboardMetric.ALL_TIME || p.weekId == currentWeekId)
         }
@@ -1408,10 +1523,21 @@ class FakeSocialBackend(
             LeaderboardMetric.ALL_TIME -> cur.best
             LeaderboardMetric.THIS_WEEK -> if (cur.weekId == currentWeekId) cur.weekBest else 0
         }
+        val eligibleForCount = matchingDocs.filter { !it.hidden && it.uid !in blocked }
+        val totalRankedPlayers = eligibleForCount.size.toLong()
+        val exactOutsideRank: Int? = if (cur.showOnWorldBoard && myScore > 0) {
+            val higherCount = eligibleForCount.count { p ->
+                SocialLeaderboardSorter.effectiveScore(p, metric, currentWeekId) > myScore
+            }
+            higherCount + 1
+        } else {
+            null
+        }
         val snap = SocialLeaderboardSorter.buildWorldEntries(
             meUid = cur.uid.takeIf { it.isNotBlank() },
             myProfileScore = myScore,
             myDiscoverable = cur.discoverable,
+            myShowOnWorldBoard = cur.showOnWorldBoard,
             players = matchingDocs,
             metric = metric,
             scope = scope,
@@ -1420,7 +1546,9 @@ class FakeSocialBackend(
             currentWeekId = currentWeekId,
             limit = SocialConfig.WORLD_BOARD_LIMIT,
             nowMs = now,
-            fromCache = false
+            fromCache = false,
+            myExactRank = exactOutsideRank,
+            totalRankedPlayers = totalRankedPlayers
         )
         memoryWorldCache[cacheKey] = snap
         recordSuccessfulRead(cur.uid.takeIf { it.isNotBlank() } ?: "", now)
@@ -2285,6 +2413,76 @@ class FakeSocialBackend(
     }
 
     /**
+     * Mirrors `firestore.rules` `users/{uid}/private/{docId}` client write restriction (F2 / X5):
+     * owner may read/delete any doc, but may create/update ONLY `fcm` (never `pushRate`).
+     */
+    suspend fun writePrivateDocForTest(docId: String, data: Map<String, Any?>): Result<Unit> = mutex.withLock {
+        val cur = store.current()
+        if (cur.uid.isBlank()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Sign in required"))
+        }
+        if (docId != "fcm") {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Only private/fcm is client-writable"))
+        }
+        world.privateDocsByUid.getOrPut(cur.uid) { LinkedHashMap() }[docId] = data
+        Result.success(Unit)
+    }
+
+    /**
+     * Mirrors `firestore.rules` `users/{uid}` direct score write validation (F2 / X3)
+     * including explicit `bestServerAtMs` comparison against simulated server `nowMs()`.
+     */
+    suspend fun writeUserScoreDirectForTest(
+        best: Int,
+        durationMs: Long?,
+        bestServerAtMs: Long?,
+        runHash: String?
+    ): Result<Unit> = mutex.withLock {
+        val cur = store.current()
+        if (cur.uid.isBlank() || !cur.hasProfile()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        if (best !in 0..SocialConfig.MAX_PLAUSIBLE_SCORE) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Invalid score"))
+        }
+        if (best < cur.best) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Score cannot decrease"))
+        }
+        if (best > 0 && (durationMs == null || !ScorePlausibility.isStrictlyPlausible(best, durationMs))) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Invalid duration for score"))
+        }
+        if (runHash != null && !ScorePlausibility.isValidRunHash(runHash)) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Invalid runHash"))
+        }
+        if (best > ScorePlausibility.RUN_HASH_REQUIRED_ABOVE && !ScorePlausibility.isValidRunHash(runHash)) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "runHash required above 150"))
+        }
+        val serverNow = nowMs()
+        if (best > cur.best) {
+            if (bestServerAtMs == null || bestServerAtMs != serverNow) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "bestServerAt must equal server time"))
+            }
+            val prevServerAt = world.bestServerAtMsByUid[cur.uid]
+            if (cur.best > 0 && prevServerAt != null &&
+                (best - cur.best).toLong() * ScorePlausibility.MIN_MS_PER_POINT > serverNow - prevServerAt
+            ) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Score jump rejected"))
+            }
+            world.bestServerAtMsByUid[cur.uid] = serverNow
+        }
+        Result.success(Unit)
+    }
+
+    /**
+     * Mirrors `firestore.rules` `challenges/{id}/attempts/{doc}` clock skew check (F2: ±5 s).
+     */
+    fun validateChallengeAttemptAtMsForTest(atMs: Long): Boolean {
+        val serverNow = nowMs()
+        return atMs >= serverNow - ScorePlausibility.ATTEMPT_CLOCK_SKEW_MS &&
+            atMs <= serverNow + ScorePlausibility.ATTEMPT_CLOCK_SKEW_MS
+    }
+
+    /**
      * Simulates an Admin SDK moderation update (`users/{uid}.hidden = true/false`).
      * Not exposed on [SocialBackend] because clients cannot write `hidden`.
      */
@@ -2299,5 +2497,39 @@ class FakeSocialBackend(
         }
         memoryFriendsCache = null
         memoryWorldCache.clear()
+    }
+
+    override suspend fun runBackendSelfTest(): List<BackendSelfTestStep> = mutex.withLock {
+        val cur = store.current()
+        val steps = mutableListOf<BackendSelfTestStep>()
+        val uid = cur.uid.takeIf { it.isNotBlank() }
+        if (uid == null) {
+            steps.add(BackendSelfTestStep("Sign-in check", BackendSelfTestStatus.SKIP, "Local test mode (no active session)"))
+            return@withLock steps
+        }
+        steps.add(BackendSelfTestStep("Sign-in check", BackendSelfTestStatus.PASS, "FAKE local uid=${uid.take(8)}"))
+        if (!cur.hasProfile()) {
+            steps.add(BackendSelfTestStep("Write my profile (merge)", BackendSelfTestStatus.SKIP, "Create a profile first"))
+        } else {
+            steps.add(BackendSelfTestStep("Write my profile (merge)", BackendSelfTestStatus.PASS, "FAKE local merge OK (no score changed)"))
+        }
+        val me = usersByUid[uid]
+        if (me != null) {
+            steps.add(BackendSelfTestStep("Read my profile", BackendSelfTestStatus.PASS, "FAKE best=${me.best}, discoverable=${me.discoverable}"))
+        } else {
+            steps.add(BackendSelfTestStep("Read my profile", BackendSelfTestStatus.SKIP, "No local profile doc"))
+        }
+        val friendUid = (cur.friendUids + friendEdges[uid].orEmpty()).firstOrNull { it != uid }
+        if (friendUid == null) {
+            steps.add(BackendSelfTestStep("Read one friend profile", BackendSelfTestStatus.SKIP, "No friends yet"))
+        } else {
+            val f = usersByUid[friendUid]
+            if (f != null) {
+                steps.add(BackendSelfTestStep("Read one friend profile", BackendSelfTestStatus.PASS, "FAKE uid=${friendUid.take(8)}, best=${f.best}, discoverable=${f.discoverable}"))
+            } else {
+                steps.add(BackendSelfTestStep("Read one friend profile", BackendSelfTestStatus.FAIL, "NOT_FOUND: friend doc missing"))
+            }
+        }
+        steps
     }
 }

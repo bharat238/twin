@@ -133,7 +133,7 @@ class SocialIdentityAndValidationTest {
 
         // Offline best queues locally and flushes once online
         backend.simulateNetworkError = true
-        val offlineRes = backend.submitBest(88, 5)
+        val offlineRes = backend.submitBest(88, 5, durationMs = 30_000L)
         assertTrue(offlineRes.isFailure)
         assertEquals(SocialErrorReason.NETWORK_ERROR, (offlineRes.exceptionOrNull() as SocialException).reason)
         assertEquals(88, store.current().pendingBestScore)
@@ -192,7 +192,7 @@ class SocialIdentityAndValidationTest {
         assertEquals(created.uid.take(8), fake.backendStatus.value.uidPrefix)
 
         fake.simulateNetworkError = true
-        fake.submitBest(40, 5)
+        fake.submitBest(40, 5, durationMs = 15_000L)
         assertEquals("Offline", fake.backendStatus.value.lastError)
 
         fake.simulateNetworkError = false

@@ -19,6 +19,8 @@ import com.example.twin.engine.GameRules
 import com.example.twin.engine.InputMapper
 import com.example.twin.engine.Phase
 import com.example.twin.engine.RenderSnapshot
+import com.example.twin.domain.anticheat.RunRecord
+import com.example.twin.domain.anticheat.RunRecorder
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.PassedRivalInfo
 import com.example.twin.platform.ads.AdPolicy
@@ -121,6 +123,8 @@ class GameViewModel(
     private var rivalLookupJob: Job? = null
 
     private var initSessionJob: Job? = null
+    private var runRecorder: RunRecorder? = null
+    private var lastRunRecord: RunRecord? = null
     private var fpsCounter = 0
     private var fpsAccumSec = 0.0
 
@@ -309,6 +313,8 @@ class GameViewModel(
         watchedRewardedThisRun = false
         firstDeathSummary = null
         firstDeathPaidNewBestBonus = false
+        runRecorder = null
+        lastRunRecord = null
         savedStateHandle[KEY_APPLIED_TO_DB] = false
         persistActiveStateToSavedState(Phase.READY)
 
@@ -375,6 +381,8 @@ class GameViewModel(
         watchedRewardedThisRun = false
         firstDeathSummary = null
         firstDeathPaidNewBestBonus = false
+        runRecorder = RunRecorder(seed = seedToUse.toLong())
+        lastRunRecord = null
         savedStateHandle[KEY_APPLIED_TO_DB] = false
         savedStateHandle[KEY_MASTERED] = false
         savedStateHandle[KEY_PRIOR_SCORE] = 0
@@ -515,6 +523,9 @@ class GameViewModel(
 
     fun stepFrame(dtSec: Double, trackFps: Boolean = false) {
         engine.step(dtSec)
+        if (engine.phase == Phase.PLAYING) {
+            runRecorder?.recordInputSample(engine.currentTick().toInt(), engine.currentTarget())
+        }
 
         if (trackFps) {
             fpsCounter++
@@ -557,6 +568,7 @@ class GameViewModel(
                 _uiState.update { it.copy(phase = Phase.PAUSED) }
             }
             is EngineEvent.Passed -> {
+                runRecorder?.recordPass(engine.currentTick().toInt())
                 if (lastSyncLevelObserved >= 1 && event.syncLevel == 0) {
                     container.audioEngine.playSyncBreak()
                 }
@@ -658,6 +670,11 @@ class GameViewModel(
             mastered = isMastered
         )
         val hint = if (isMastered) "" else DeathHintEngine.pickHint(summary)
+        lastRunRecord = runRecorder?.finalize(
+            finalScore = safeScore,
+            durationMs = event.durationMs,
+            recordedAtMs = summary.timestampUtcMs
+        )
         val isActiveChallenge = container.socialBackend.activeChallenge.value != null
         val canContinue = !isMastered && !usedContinueThisRun && !isActiveChallenge &&
             safeScore >= AdPolicy.MIN_SCORE_FOR_CONTINUE
@@ -851,14 +868,22 @@ class GameViewModel(
         if (syncedRunId == summary.runId) return
         syncedRunId = summary.runId
 
-        if (summary.score > 0 && com.example.twin.platform.games.ScorePlausibility.isPlausible(summary.score, summary.durationMs)) {
+        if (summary.score > 0 && com.example.twin.domain.anticheat.ScorePlausibility.isStrictlyPlausible(summary.score, summary.durationMs)) {
+            val verifiedRecord = lastRunRecord?.takeIf {
+                it.finalScore == summary.score && RunRecorder.verifyIntegrity(it)
+            }
+            val verifiedRunHash = verifiedRecord?.runHash
+            if (summary.score > com.example.twin.domain.anticheat.ScorePlausibility.RUN_HASH_REQUIRED_ABOVE && verifiedRunHash == null) {
+                return
+            }
             viewModelScope.launch {
                 val lifetimeRunsNow = profile.value.lifetimeRuns
                 runCatching {
                     container.socialBackend.submitBest(
                         score = summary.score,
                         lifetimeRuns = lifetimeRunsNow,
-                        durationMs = summary.durationMs
+                        durationMs = summary.durationMs,
+                        runHash = verifiedRunHash
                     )
                 }
                 if (result.newBest || (container.socialBackend.profile.value != null && summary.score > 0)) {

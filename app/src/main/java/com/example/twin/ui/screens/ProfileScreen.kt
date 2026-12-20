@@ -203,6 +203,7 @@ fun CreateProfileForm(
     var selectedOrb by remember(defaultOrb) { mutableStateOf(defaultOrb) }
     var selectedCountry by remember { mutableStateOf(CountryUtils.defaultCountryCode()) }
     var discoverable by remember { mutableStateOf(true) }
+    var showOnWorldBoard by remember { mutableStateOf(true) }
     var showCountryPicker by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -424,6 +425,12 @@ fun CreateProfileForm(
             onCheckedChange = { discoverable = it },
             testTag = "profile_discoverable_toggle"
         )
+        TwinToggleRow(
+            title = stringResource(R.string.profile_show_on_world_board_toggle),
+            checked = showOnWorldBoard,
+            onCheckedChange = { showOnWorldBoard = it },
+            testTag = "profile_world_board_toggle"
+        )
         errorMessage?.let {
             Text(text = it, style = MaterialTheme.typography.bodyMedium, color = colors.orbA)
         }
@@ -439,7 +446,8 @@ fun CreateProfileForm(
                         localBestScore = localBestScore,
                         lifetimeRuns = lifetimeRuns,
                         country = selectedCountry,
-                        discoverable = discoverable
+                        discoverable = discoverable,
+                        showOnWorldBoard = showOnWorldBoard
                     )
                     submitting = false
                     res.onSuccess {
@@ -530,6 +538,9 @@ fun ProfileScreen(
     }
     var editDiscoverable by remember(socialProfile?.discoverable) {
         mutableStateOf(socialProfile?.discoverable ?: true)
+    }
+    var editShowOnWorldBoard by remember(socialProfile?.showOnWorldBoard) {
+        mutableStateOf(socialProfile?.showOnWorldBoard ?: true)
     }
     var showEditCountryPicker by remember { mutableStateOf(false) }
     var showPostCreateCodePrompt by remember { mutableStateOf(false) }
@@ -887,6 +898,18 @@ fun ProfileScreen(
                         },
                         testTag = "profile_discoverable_toggle"
                     )
+                    TwinToggleRow(
+                        title = stringResource(R.string.profile_show_on_world_board_toggle),
+                        checked = editShowOnWorldBoard,
+                        onCheckedChange = { next ->
+                            editShowOnWorldBoard = next
+                            scope.launch {
+                                val res = container.socialBackend.setShowOnWorldBoard(next)
+                                saveFeedback = if (res.isSuccess) "Saved!" else (res.exceptionOrNull()?.message ?: "Save failed")
+                            }
+                        },
+                        testTag = "profile_world_board_toggle"
+                    )
                     saveFeedback?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(text = it, style = MaterialTheme.typography.labelSmall, color = colors.orbB)
@@ -900,7 +923,8 @@ fun ProfileScreen(
                                     nickname = editName,
                                     avatarOrb = editOrb,
                                     discoverable = editDiscoverable,
-                                    country = editCountry
+                                    country = editCountry,
+                                    showOnWorldBoard = editShowOnWorldBoard
                                 )
                                 saveFeedback = if (res.isSuccess) "Saved!" else (res.exceptionOrNull()?.message ?: "Save failed")
                             }

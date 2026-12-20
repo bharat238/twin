@@ -7,6 +7,10 @@ const {
   assertFails,
   assertSucceeds
 } = require('@firebase/rules-unit-testing');
+const firebase = require('firebase/compat/app');
+require('firebase/compat/firestore');
+
+const { FieldValue, Timestamp } = firebase.firestore;
 
 const PROJECT_ID = 'twin-rules-test';
 let testEnv;
@@ -249,6 +253,7 @@ test('BF5: directory scraping list queries without tight limit fail', async () =
       name: 'Alice',
       nameLower: 'alice',
       discoverable: true,
+      showOnWorldBoard: true,
       country: 'IN',
       best: 20,
       weekBest: 20,
@@ -260,6 +265,7 @@ test('BF5: directory scraping list queries without tight limit fail', async () =
       name: 'Hidden',
       nameLower: 'hidden',
       discoverable: false,
+      showOnWorldBoard: false,
       country: 'IN',
       best: 40,
       weekBest: 40,
@@ -274,11 +280,29 @@ test('BF5: directory scraping list queries without tight limit fail', async () =
   await assertFails(bob.collection('users').where('discoverable', '==', true).limit(51).get());
   await assertFails(bob.collection('users').where('discoverable', '==', false).limit(10).get());
   await assertFails(bob.collection('users').where('nameLower', '==', 'hidden').limit(10).get());
-  await assertSucceeds(bob.collection('users').where('discoverable', '==', true).limit(10).get());
-  await assertSucceeds(bob.collection('users').where('discoverable', '==', true).orderBy('best', 'desc').limit(50).get());
+  await assertFails(bob.collection('users').where('discoverable', '==', true).limit(10).get());
   await assertSucceeds(
     bob.collection('users')
       .where('discoverable', '==', true)
+      .where('nameLower', '>=', 'ali')
+      .where('nameLower', '<', 'ali\uf8ff')
+      .orderBy('nameLower')
+      .limit(10)
+      .get()
+  );
+  await assertFails(
+    bob.collection('users')
+      .where('discoverable', '==', true)
+      .where('nameLower', '>=', 'ali')
+      .where('nameLower', '<', 'ali\uf8ff')
+      .orderBy('nameLower')
+      .limit(11)
+      .get()
+  );
+  await assertSucceeds(bob.collection('users').where('showOnWorldBoard', '==', true).orderBy('best', 'desc').limit(50).get());
+  await assertSucceeds(
+    bob.collection('users')
+      .where('showOnWorldBoard', '==', true)
       .where('country', '==', 'IN')
       .orderBy('best', 'desc')
       .limit(50)
@@ -286,13 +310,90 @@ test('BF5: directory scraping list queries without tight limit fail', async () =
   );
   await assertSucceeds(
     bob.collection('users')
-      .where('discoverable', '==', true)
+      .where('showOnWorldBoard', '==', true)
       .where('weekId', '==', '2026-W50')
       .orderBy('weekBest', 'desc')
       .limit(50)
       .get()
   );
   await assertFails(bob.collection('friendCodes').limit(5).get());
+});
+
+test('F1: friend board whereIn(documentId) is DENIED, individual get() for hidden friend ALLOWED, exact query shapes enforced', async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc('users/alice').set({
+      uid: 'alice',
+      name: 'Alice',
+      nameLower: 'alice',
+      discoverable: true,
+      showOnWorldBoard: true,
+      country: 'IN',
+      best: 50,
+      weekBest: 50,
+      friendCode: 'TW-AAAAAA',
+      weekId: '2026-W51'
+    });
+    await db.doc('users/bob_private').set({
+      uid: 'bob_private',
+      name: 'Bob',
+      nameLower: 'bob',
+      discoverable: false,
+      showOnWorldBoard: false,
+      country: 'IN',
+      best: 77,
+      weekBest: 77,
+      friendCode: 'TW-BBBBBB',
+      weekId: '2026-W51'
+    });
+    await db.doc('users/alice/friends/bob_private').set({ uid: 'bob_private', addedAtMs: 1000 });
+  });
+
+  const alice = authedDb('alice');
+  // Reproduces old X2 bug: whereIn(documentId) list query without discoverable filter is DENIED.
+  await assertFails(
+    alice.collection('users')
+      .where('__name__', 'in', ['alice', 'bob_private'])
+      .limit(10)
+      .get()
+  );
+  // New access pattern: individual document get() succeeds even when friend has discoverable == false.
+  const friendSnap = await assertSucceeds(alice.doc('users/bob_private').get());
+  assert.equal(friendSnap.get('best'), 77);
+  assert.equal(friendSnap.get('discoverable'), false);
+  // World board query with showOnWorldBoard == true succeeds; without filter is DENIED.
+  await assertSucceeds(
+    alice.collection('users')
+      .where('showOnWorldBoard', '==', true)
+      .orderBy('best', 'desc')
+      .limit(50)
+      .get()
+  );
+  await assertFails(
+    alice.collection('users')
+      .orderBy('best', 'desc')
+      .limit(50)
+      .get()
+  );
+  // Name search with limit 10 succeeds; limit 11 is DENIED.
+  await assertSucceeds(
+    alice.collection('users')
+      .where('discoverable', '==', true)
+      .where('nameLower', '>=', 'ali')
+      .where('nameLower', '<', 'ali\uf8ff')
+      .orderBy('nameLower')
+      .limit(10)
+      .get()
+  );
+  await assertFails(
+    alice.collection('users')
+      .where('discoverable', '==', true)
+      .where('nameLower', '>=', 'ali')
+      .where('nameLower', '<', 'ali\uf8ff')
+      .orderBy('nameLower')
+      .limit(11)
+      .get()
+  );
 });
 
 test('M1: users create/update enforce nameLower and country format and discoverable list guard', async () => {
@@ -496,6 +597,7 @@ test('M6: users/{uid} enforces duration plausibility, valid runHash, and admin-o
     best: 100,
     weekBest: 100,
     bestDurationMs: 40_000,
+    bestServerAt: FieldValue.serverTimestamp(),
     runHash: validHash,
     friendCode: 'TW-ALICE1',
     weekId: '2026-W51'
@@ -518,12 +620,374 @@ test('M6: users/{uid} enforces duration plausibility, valid runHash, and admin-o
   // Client cannot set hidden=true on update
   await assertFails(alice.doc('users/alice').update({ hidden: true }));
 
-  // Admin hides user; client cannot unhide on update
+  // Admin hides user and sets bestServerAt 30s in the past; client cannot unhide on update
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().doc('users/alice').update({ hidden: true });
+    await ctx.firestore().doc('users/alice').update({
+      hidden: true,
+      bestServerAt: Timestamp.fromMillis(Date.now() - 30_000)
+    });
   });
   await assertFails(alice.doc('users/alice').update({ hidden: false }));
 
   // Regular update that leaves hidden unchanged succeeds
-  await assertSucceeds(alice.doc('users/alice').update({ best: 120, weekBest: 120, bestDurationMs: 45_000, hidden: true }));
+  await assertSucceeds(
+    alice.doc('users/alice').update({
+      best: 120,
+      weekBest: 120,
+      bestDurationMs: 45_000,
+      bestServerAt: FieldValue.serverTimestamp(),
+      hidden: true
+    })
+  );
 });
+
+test('F2: anti-cheat closes dur==0, server-time rate, mandatory runHash >150, private/pushRate, and attempt clock skew', async () => {
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+  const validHash = 'b'.repeat(64);
+  const nowMs = Date.now();
+  const baseUser = {
+    uid: 'alice',
+    name: 'Alice',
+    nameLower: 'alice',
+    discoverable: true,
+    country: 'IN',
+    best: 0,
+    weekBest: 0,
+    bestDurationMs: 0,
+    bestServerAt: FieldValue.serverTimestamp(),
+    friendCode: 'TW-ALICE2',
+    weekId: '2026-W51'
+  };
+
+  // 1. dur == 0 rejected when best > 0 (create and update)
+  await assertFails(alice.doc('users/alice').set({ ...baseUser, best: 1000, weekBest: 1000, bestDurationMs: 0, runHash: validHash }));
+  await assertFails(alice.doc('users/alice').set({ ...baseUser, best: 50, weekBest: 50, bestDurationMs: 0 }));
+
+  // Direct create with best = 1000 without runHash or without bestServerAt rejected
+  await assertFails(alice.doc('users/alice').set({ ...baseUser, best: 1000, weekBest: 1000, bestDurationMs: 300_000 }));
+  await assertFails(alice.doc('users/alice').set({ ...baseUser, best: 1000, weekBest: 1000, bestDurationMs: 300_000, runHash: validHash, bestServerAt: Timestamp.fromMillis(nowMs - 60_000) }));
+
+  // Valid create at best = 0 succeeds
+  await assertSucceeds(alice.doc('users/alice').set(baseUser));
+
+  // Missing runHash above 150 rejected (first write from 0 -> 151)
+  await assertFails(
+    alice.doc('users/alice').update({
+      best: 151,
+      weekBest: 151,
+      bestDurationMs: 60_000,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+
+  // First write allowance: 0 -> 50 with valid duration and serverTimestamp succeeds
+  await assertSucceeds(
+    alice.doc('users/alice').update({
+      best: 50,
+      weekBest: 50,
+      bestDurationMs: 20_000,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+
+  // 2. Rapid jump rejected: 50 -> 1000 immediately (950 * 300 = 285000 ms required)
+  await assertFails(
+    alice.doc('users/alice').update({
+      best: 1000,
+      weekBest: 1000,
+      bestDurationMs: 300_000,
+      runHash: validHash,
+      bestRunHash: validHash,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+
+  // 3. Stale/fabricated bestServerAt rejected even when elapsed time would allow the score
+  await assertFails(
+    alice.doc('users/alice').update({
+      best: 55,
+      weekBest: 55,
+      bestDurationMs: 22_000,
+      bestServerAt: Timestamp.fromMillis(nowMs - 60_000)
+    })
+  );
+
+  // 4. Slow legitimate increase accepted when server time elapsed >= (newBest - oldBest) * 300 ms
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('users/alice').update({
+      bestServerAt: Timestamp.fromMillis(Date.now() - 40_000)
+    });
+  });
+  await assertSucceeds(
+    alice.doc('users/alice').update({
+      best: 160,
+      weekBest: 160,
+      bestDurationMs: 60_000,
+      runHash: validHash,
+      bestRunHash: validHash,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+
+  // 5. Squad member docs enforce the exact same dur==0, runHash >150, and server-time rate rules
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('squads/sq1').set({
+      name: 'Alpha Squad',
+      code: 'TW-SQ01',
+      ownerUid: 'alice',
+      memberCount: 1,
+      createdAtMs: nowMs
+    });
+  });
+  await assertFails(
+    alice.doc('squads/sq1/members/alice').set({
+      uid: 'alice',
+      name: 'Alice',
+      best: 200,
+      weekBest: 200,
+      bestDurationMs: 0,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+  await assertFails(
+    alice.doc('squads/sq1/members/alice').set({
+      uid: 'alice',
+      name: 'Alice',
+      best: 200,
+      weekBest: 200,
+      bestDurationMs: 70_000,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+  await assertSucceeds(
+    alice.doc('squads/sq1/members/alice').set({
+      uid: 'alice',
+      name: 'Alice',
+      best: 160,
+      weekBest: 160,
+      bestDurationMs: 60_000,
+      runHash: validHash,
+      bestRunHash: validHash,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+  await assertFails(
+    alice.doc('squads/sq1/members/alice').update({
+      best: 300,
+      weekBest: 300,
+      bestDurationMs: 100_000,
+      runHash: validHash,
+      bestRunHash: validHash,
+      bestServerAt: FieldValue.serverTimestamp()
+    })
+  );
+
+  // 6. Owner cannot create or update private/pushRate (or any doc != 'fcm'), but may read/delete
+  await assertFails(alice.doc('users/alice/private/pushRate').set({ count: 0, resetAtMs: nowMs }));
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('users/alice/private/pushRate').set({ count: 5, resetAtMs: nowMs });
+  });
+  await assertFails(alice.doc('users/alice/private/pushRate').update({ count: 0 }));
+  await assertSucceeds(alice.doc('users/alice/private/pushRate').get());
+  await assertSucceeds(alice.doc('users/alice/private/pushRate').delete());
+  await assertFails(alice.doc('users/alice/private/otherDoc').set({ foo: 'bar' }));
+
+  // 7. Challenge attempt atMs must be within ±5s of request.time.toMillis()
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('users/bob/friends/alice').set({ uid: 'alice', sinceMs: nowMs - 1000 });
+    await ctx.firestore().doc('challenges/ch_f2').set({
+      code: 'TW-CH-F2',
+      fromUid: 'alice',
+      fromName: 'Alice',
+      fromOrb: 'orb_classic',
+      targetScore: 30,
+      toUid: 'bob',
+      status: 'OPEN',
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + 172_800_000
+    });
+  });
+  await assertFails(
+    bob.doc('challenges/ch_f2/attempts/bob_1').set({
+      uid: 'bob',
+      score: 40,
+      atMs: Date.now() - 10_000
+    })
+  );
+  await assertFails(
+    bob.doc('challenges/ch_f2/attempts/bob_1').set({
+      uid: 'bob',
+      score: 40,
+      atMs: Date.now() + 10_000
+    })
+  );
+  await assertSucceeds(
+    bob.doc('challenges/ch_f2/attempts/bob_1').set({
+      uid: 'bob',
+      score: 40,
+      atMs: Date.now()
+    })
+  );
+});
+
+test('F3: decoupled showOnWorldBoard vs discoverable and non-PII worldScores count() index', async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    // Ranked on World Board, hidden from name search
+    await db.doc('users/board_only').set({
+      uid: 'board_only',
+      name: 'BoardOnly',
+      nameLower: 'boardonly',
+      discoverable: false,
+      showOnWorldBoard: true,
+      country: 'IN',
+      best: 80,
+      weekBest: 80,
+      friendCode: 'TW-BOARDA',
+      weekId: '2026-W51'
+    });
+    await db.doc('worldScores/board_only').set({
+      best: 80,
+      weekBest: 80,
+      weekId: '2026-W51',
+      country: 'IN',
+      showOnWorldBoard: true
+    });
+    // Discoverable by name search, hidden from World Board
+    await db.doc('users/search_only').set({
+      uid: 'search_only',
+      name: 'SearchOnly',
+      nameLower: 'searchonly',
+      discoverable: true,
+      showOnWorldBoard: false,
+      country: 'IN',
+      best: 90,
+      weekBest: 90,
+      friendCode: 'TW-SRCH01',
+      weekId: '2026-W51'
+    });
+    await db.doc('worldScores/search_only').set({
+      best: 90,
+      weekBest: 90,
+      weekId: '2026-W51',
+      country: 'IN',
+      showOnWorldBoard: false
+    });
+  });
+
+  const viewer = authedDb('viewer');
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+
+  // 1. Decoupled World Board query returns board_only and excludes search_only
+  const boardSnap = await assertSucceeds(
+    viewer.collection('users')
+      .where('showOnWorldBoard', '==', true)
+      .orderBy('best', 'desc')
+      .limit(50)
+      .get()
+  );
+  assert.deepEqual(boardSnap.docs.map((d) => d.id), ['board_only']);
+
+  // 2. Decoupled name search returns search_only and excludes board_only
+  const searchSnap = await assertSucceeds(
+    viewer.collection('users')
+      .where('discoverable', '==', true)
+      .where('nameLower', '>=', 'sea')
+      .where('nameLower', '<', 'sea\uf8ff')
+      .orderBy('nameLower')
+      .limit(10)
+      .get()
+  );
+  assert.deepEqual(searchSnap.docs.map((d) => d.id), ['search_only']);
+
+  // Old discoverable-only World Board query is DENIED; users scraping stays DENIED
+  await assertFails(
+    viewer.collection('users')
+      .where('discoverable', '==', true)
+      .orderBy('best', 'desc')
+      .limit(50)
+      .get()
+  );
+  await assertFails(viewer.collection('users').where('showOnWorldBoard', '==', true).limit(51).get());
+  await assertFails(viewer.collection('users').where('showOnWorldBoard', '==', true).get());
+
+  // 3. worldScores list queries matching exact Kotlin count() shapes succeed; without filter DENIED
+  const totalSnap = await assertSucceeds(
+    viewer.collection('worldScores')
+      .where('showOnWorldBoard', '==', true)
+      .get()
+  );
+  assert.deepEqual(totalSnap.docs.map((d) => d.id), ['board_only']);
+
+  await assertSucceeds(
+    viewer.collection('worldScores')
+      .where('showOnWorldBoard', '==', true)
+      .where('country', '==', 'IN')
+      .where('best', '>', 50)
+      .get()
+  );
+  await assertSucceeds(
+    viewer.collection('worldScores')
+      .where('showOnWorldBoard', '==', true)
+      .where('country', '==', 'IN')
+      .where('weekId', '==', '2026-W51')
+      .where('weekBest', '>', 50)
+      .get()
+  );
+  await assertFails(viewer.collection('worldScores').get());
+  await assertFails(viewer.collection('worldScores').where('best', '>', 50).get());
+
+  // 4. Atomic batch creating users/alice + matching worldScores/alice succeeds
+  const validBatch = alice.batch();
+  validBatch.set(alice.doc('users/alice'), {
+    uid: 'alice',
+    name: 'Alice',
+    nameLower: 'alice',
+    discoverable: false,
+    showOnWorldBoard: true,
+    country: 'US',
+    avatarOrb: 'orb_classic',
+    friendCode: 'TW-ALICE1',
+    best: 25,
+    weekId: '2026-W51',
+    weekBest: 25,
+    bestDurationMs: 10_000,
+    bestServerAt: FieldValue.serverTimestamp()
+  });
+  validBatch.set(alice.doc('worldScores/alice'), {
+    best: 25,
+    weekBest: 25,
+    weekId: '2026-W51',
+    country: 'US',
+    showOnWorldBoard: true
+  });
+  await assertSucceeds(validBatch.commit());
+
+  // 5. Mismatched worldScores best (cheating attempt) fails getAfter()
+  await assertFails(
+    alice.doc('worldScores/alice').update({ best: 999 })
+  );
+
+  // 6. Extra PII field fails keys().hasOnly()
+  await assertFails(
+    alice.doc('worldScores/alice').set({
+      best: 25,
+      weekBest: 25,
+      weekId: '2026-W51',
+      country: 'US',
+      showOnWorldBoard: true,
+      name: 'Alice'
+    })
+  );
+
+  // 7. Stranger cannot get or write alice's worldScores doc; owner can get and delete
+  await assertFails(bob.doc('worldScores/alice').get());
+  await assertFails(bob.doc('worldScores/alice').set({
+    best: 25, weekBest: 25, weekId: '2026-W51', country: 'US', showOnWorldBoard: true
+  }));
+  await assertSucceeds(alice.doc('worldScores/alice').get());
+  await assertSucceeds(alice.doc('worldScores/alice').delete());
+});
+

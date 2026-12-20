@@ -6,13 +6,15 @@ No client-side anti-cheat can make an Android game **unhackable**. Any check run
 ## Layers
 
 ### L1 — Firestore Rules & Input Bounds
-Implemented in `firestore.rules` and mirrored in `FakeSocialBackend` + `ScorePlausibility.kt`:
+Implemented in `firestore.rules` and mirrored in `FakeSocialBackend` + `ScorePlausibility.kt` (Phase F2 hardened — stops casual tampering, not a rooted modified app):
 - **Score cap:** `0..1000` (`Config.SCORE_CAP`)
-- **Duration plausibility:** `0..14_400_000 ms` (4 hours), and whenever `bestDurationMs > 0`, `bestDurationMs >= best * 300` ms.
-- **Monotonicity:** `best` can only increase; `weekBest` can only increase within the same `weekId`.
-- **Optional `runHash`:** when present, must be a 64-character lowercase SHA-256 hex string (`^[0-9a-f]{64}$`).
+- **Duration plausibility (no `dur == 0` bypass):** `0..14_400_000 ms` (4 hours). Whenever `best > 0`, `bestDurationMs` must be present and `bestDurationMs >= best * 300` ms (`Config.MIN_MS_PER_POINT`).
+- **Server-time rate check (`bestServerAt`):** Clients must send `bestServerAt = FieldValue.serverTimestamp()` (`request.time`) when creating a positive score or raising `best`/`weekBest` on `users/{uid}` and `squads/{squadId}/members/{uid}`. Rule enforces `(newScore - oldScore) * 300 <= request.time.toMillis() - resource.data.bestServerAt.toMillis()` (first-write allowance when old score is `0`), and prevents rewinding `bestServerAt`.
+- **Monotonicity:** `best` can only increase; `weekBest` can only increase within the same `weekId` and cannot exceed `best`.
+- **Mandatory `runHash` above `150`:** `runHash` (and `bestRunHash` when stored alongside `best`) must be a 64-character lowercase SHA-256 hex string (`^[0-9a-f]{64}$`). Any `best > 150` requires a valid `runHash`.
 - **Admin-only `hidden` moderation flag:** clients cannot set `hidden` on create or alter `hidden` on update. Only Firebase Admin SDK (`scripts/review_reports.js`) can hide or unhide accounts.
-- **Caps & allowlists:** `friends`, `squadIds` (`<= 5`), `squads` `memberCount` (`<= 500`), `users` list query limit (`<= 50`), `challenges` attempts (`<= 3`, 48 h expiry, server clock skew `±10 min`), and owner-only `users/{uid}/private/fcm`.
+- **Private docs & caps:** `users/{uid}/private/{docId}` allows owner read/delete on any doc, but **only** `docId == 'fcm'` may be created or updated by clients (`pushRate` and other server docs are Admin SDK only). `friends`, `squadIds` (`<= 5`), `squads` `memberCount` (`<= 500`), `users` list query limit (`<= 50` board / `<= 10` search), and `challenges` attempts (`<= 3`, 48 h expiry, server clock skew `±5 s`).
+- **Non-PII `worldScores/{uid}` count index:** stores only `{best, weekBest, weekId, country, showOnWorldBoard}` (cross-checked against `users/{uid}` via `getAfter()`) so Firestore `count()` aggregation gives truthful World Rank outside Top 50 while `users/{uid}` stays locked to tight list limits and `showOnWorldBoard` stays decoupled from name-search `discoverable`.
 
 ### L2 — App Integrity & Transport Hardening
 - **Network Security Config:** `app/src/main/res/xml/network_security_config.xml` forbids cleartext HTTP traffic (`cleartextTrafficPermitted="false"`), referenced from `AndroidManifest.xml`.

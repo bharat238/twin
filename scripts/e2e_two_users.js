@@ -219,6 +219,17 @@ async function main() {
       assert.equal(bSeesA.get('best'), 88);
       assert.equal(aSeesB.get('best'), 55);
     });
+
+    allPassed &= await runStep('6. Friend with discoverable=false still appears on friend board via individual get()', async () => {
+      await assertSucceeds(dbB.doc(`users/${uidB}`).update({ discoverable: false }));
+      const edgeIds = (await assertSucceeds(dbA.collection(`users/${uidA}/friends`).get())).docs.map((d) => d.id);
+      assert.ok(edgeIds.includes(uidB));
+      const docs = await Promise.all(edgeIds.slice(0, 50).map((fid) => assertSucceeds(dbA.doc(`users/${fid}`).get())));
+      const bDoc = docs.find((d) => d.id === uidB);
+      assert.ok(bDoc && bDoc.exists);
+      assert.equal(bDoc.get('best'), 55);
+      assert.equal(bDoc.get('discoverable'), false);
+    });
   } finally {
     await testEnv.cleanup();
   }
@@ -227,7 +238,7 @@ async function main() {
     console.error('E2E RESULT: FAIL');
     process.exit(1);
   }
-  console.log('E2E RESULT: PASS (all 5 steps succeeded)');
+  console.log('E2E RESULT: PASS (all 6 steps succeeded)');
 }
 
 main().catch((err) => {

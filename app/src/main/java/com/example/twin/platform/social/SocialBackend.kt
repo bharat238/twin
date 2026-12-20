@@ -2,6 +2,7 @@ package com.example.twin.platform.social
 
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.BackendSelfTestStep
 import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
@@ -54,17 +55,25 @@ interface SocialBackend {
         localBestScore: Int,
         lifetimeRuns: Int,
         country: String = CountryUtils.defaultCountryCode(),
-        discoverable: Boolean = true
+        discoverable: Boolean = true,
+        showOnWorldBoard: Boolean = true
     ): Result<SocialProfile>
 
     suspend fun updateProfile(
         nickname: String,
         avatarOrb: String,
         discoverable: Boolean? = null,
-        country: String? = null
+        country: String? = null,
+        showOnWorldBoard: Boolean? = null
     ): Result<SocialProfile>
     suspend fun setDiscoverable(discoverable: Boolean): Result<SocialProfile>
-    suspend fun submitBest(score: Int, lifetimeRuns: Int? = null, durationMs: Long = 0L): Result<Unit>
+    suspend fun setShowOnWorldBoard(showOnWorldBoard: Boolean): Result<SocialProfile>
+    suspend fun submitBest(
+        score: Int,
+        lifetimeRuns: Int? = null,
+        durationMs: Long = 0L,
+        runHash: String? = null
+    ): Result<Unit>
     suspend fun flushPendingBest(): Result<Unit>
     suspend fun deleteProfile(): Result<Unit>
     suspend fun reauthenticateWithGoogleAndDelete(idToken: String): Result<Unit>
@@ -137,4 +146,7 @@ interface SocialBackend {
     // M5: Optional FCM push token (owner-only users/{uid}/private/fcm)
     suspend fun syncFcmToken(token: String? = null): Result<Unit>
     suspend fun clearFcmToken(): Result<Unit>
+
+    // F1: Debug connection diagnostic (does not mutate scores)
+    suspend fun runBackendSelfTest(): List<BackendSelfTestStep> = emptyList()
 }

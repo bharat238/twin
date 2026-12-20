@@ -232,6 +232,7 @@
     <string name="friend_request_source_challenge">via challenge</string>
     <string name="friend_request_source_squad">via squad</string>
     <string name="profile_discoverable_toggle">Let people find me by name</string>
+    <string name="profile_show_on_world_board_toggle">Show me on World Board</string>
     <string name="profile_country_label">Country</string>
     <string name="profile_country_picker_title">Choose Country</string>
     <string name="profile_country_search_hint">Search country or code</string>
@@ -393,6 +394,9 @@
     <string name="settings_backend_last_read_minutes">%1$dm ago</string>
     <string name="settings_backend_last_read_hours">%1$dh ago</string>
     <string name="settings_backend_none">None</string>
+    <string name="settings_backend_selftest_btn">Self-test</string>
+    <string name="settings_backend_selftest_running">Running…</string>
+    <string name="local_test_mode_banner">Local test mode - friends on other phones will not see you</string>
 
     <!-- Google Sign-In, Recovery, Visibility & View Player (M2) -->
     <string name="google_signin_btn">Sign in with Google</string>
@@ -444,8 +448,10 @@
     <string name="world_metric_all_time">All-Time</string>
     <string name="world_my_rank_label">Your Rank</string>
     <string name="world_outside_top50">Outside Top 50</string>
+    <string name="world_exact_rank_outside_top50">Your World Rank: #%1$d</string>
+    <string name="world_exact_rank_of_total">#%1$d of %2$d</string>
     <string name="world_points_to_top50">Need +%1$d pts to enter Top 50</string>
-    <string name="world_hidden_notice">Your profile is hidden from the World Board. Turn on \"Let people find me by name\" in Profile to appear.</string>
+    <string name="world_hidden_notice">Your profile is hidden from the World Board. Turn on \"Show me on World Board\" in Profile or Settings to appear.</string>
     <string name="world_open_profile_btn">Open Profile</string>
     <string name="world_create_profile_notice">Create a player profile to appear on the World Board.</string>
     <string name="world_empty_global">No public players ranked yet. Be the first!</string>

@@ -596,7 +596,7 @@ fun ChallengeFriendCard(
         }
         val sendFg = when {
             isLocked -> if (colors.isDark) com.example.twin.ui.theme.TwinTokens.DarkDisabledFg else com.example.twin.ui.theme.TwinTokens.LightDisabledFg
-            else -> com.example.twin.ui.theme.readableOnAccent(sendBg)
+            else -> Color.White
         }
         Box(
             modifier = Modifier

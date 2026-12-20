@@ -233,6 +233,19 @@ fun CompeteScreen(
                     }
                 )
 
+                if (BuildConfig.DEBUG && !container.socialBackend.isRealBackend && container.socialBackend.isAvailable) {
+                    TwinCard(
+                        containerColor = colors.laneA,
+                        modifier = Modifier.testTag("local_test_mode_banner")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.local_test_mode_banner),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.ink
+                        )
+                    }
+                }
+
                 TwinSegmentedControl(
                     options = listOf(
                         0 to stringResource(R.string.compete_tab_world),
@@ -1695,7 +1708,7 @@ private fun ChallengeSummaryRow(
                     TwinChip(
                         text = stringResource(R.string.btn_play),
                         containerColor = colors.orbB,
-                        textColor = com.example.twin.ui.theme.readableOnAccent(colors.orbB)
+                        textColor = Color.White
                     )
                 }
             }

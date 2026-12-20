@@ -585,7 +585,7 @@ fun GameOverOverlay(
                     TwinChip(
                         text = stringResource(R.string.rival_slayer_unlocked),
                         containerColor = colors.orbA,
-                        textColor = com.example.twin.ui.theme.readableOnAccent(colors.orbA),
+                        textColor = Color.White,
                         modifier = Modifier.testTag("gameover_rival_slayer_unlocked")
                     )
                 }

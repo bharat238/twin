@@ -245,4 +245,49 @@ class AntiCheatAndHardeningTest {
             .toInstant().toEpochMilli()
         assertFalse(WeekClock.weekId(sundayLateIst) == WeekClock.weekId(mondayEarlyIst))
     }
+
+    @Test
+    fun phaseF2_fakeBackendEnforcesStrictAntiCheatAndPrivateDocRules() = runTest {
+        var now = 1_797_000_000_000L
+        val validHash = "d".repeat(64)
+        val backend = FakeSocialBackend(
+            store = InMemorySocialStore(),
+            nowMs = { now }
+        )
+        backend.createProfile("SecureUser", "orb_classic", 0, 0).getOrThrow()
+
+        // 1. dur == 0 rejected when score > 0
+        assertTrue(backend.submitBest(score = 1000, lifetimeRuns = 1, durationMs = 0L, runHash = validHash).isFailure)
+        assertTrue(backend.writeUserScoreDirectForTest(best = 50, durationMs = 0L, bestServerAtMs = now, runHash = null).isFailure)
+
+        // 2. Missing runHash above 150 rejected
+        assertTrue(backend.submitBest(score = 151, lifetimeRuns = 1, durationMs = 60_000L, runHash = null).isFailure)
+        assertTrue(backend.submitBest(score = 1000, lifetimeRuns = 1, durationMs = 300_000L, runHash = null).isFailure)
+
+        // First legitimate write 0 -> 50 succeeds
+        assertTrue(backend.submitBest(score = 50, lifetimeRuns = 1, durationMs = 20_000L).isSuccess)
+
+        // 3. Rapid jump rejected: 50 -> 200 after only 6s (needs 45s)
+        now += 6_000L
+        assertTrue(backend.submitBest(score = 200, lifetimeRuns = 2, durationMs = 70_000L, runHash = validHash).isFailure)
+
+        // 4. Stale/client-fabricated bestServerAt rejected
+        assertTrue(backend.writeUserScoreDirectForTest(best = 55, durationMs = 22_000L, bestServerAtMs = now - 60_000L, runHash = null).isFailure)
+
+        // 5. Slow legitimate increase accepted with valid runHash > 150
+        now += 40_000L
+        assertTrue(backend.submitBest(score = 160, lifetimeRuns = 2, durationMs = 60_000L, runHash = validHash).isSuccess)
+
+        // 6. Owner cannot write private/pushRate or non-fcm docs; private/fcm succeeds
+        assertTrue(backend.writePrivateDocForTest("pushRate", mapOf("count" to 0)).isFailure)
+        assertTrue(backend.writePrivateDocForTest("otherDoc", mapOf("a" to 1)).isFailure)
+        assertTrue(backend.writePrivateDocForTest("fcm", mapOf("token" to "abc")).isSuccess)
+
+        // 7. Challenge attempt clock skew window is ±5 s
+        assertTrue(backend.validateChallengeAttemptAtMsForTest(now))
+        assertTrue(backend.validateChallengeAttemptAtMsForTest(now - 5_000L))
+        assertTrue(backend.validateChallengeAttemptAtMsForTest(now + 5_000L))
+        assertFalse(backend.validateChallengeAttemptAtMsForTest(now - 5_001L))
+        assertFalse(backend.validateChallengeAttemptAtMsForTest(now + 5_001L))
+    }
 }

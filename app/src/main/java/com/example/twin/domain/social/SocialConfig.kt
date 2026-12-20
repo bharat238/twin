@@ -41,6 +41,9 @@ object SocialConfig {
     const val MAX_PLAUSIBLE_SCORE = com.example.twin.engine.Config.SCORE_CAP
     const val WRITE_COOLDOWN_MS = 5_000L
     const val FRIENDS_CACHE_TTL_MS = 60_000L
+    const val FRIENDS_FETCH_BATCH_LIMIT = 50
+    const val FRIENDS_FETCH_CONCURRENCY = 5
+    const val FRIENDS_FETCH_TIMEOUT_MS = 3_000L
     const val WORLD_BOARD_LIMIT = 50
     const val WORLD_CACHE_TTL_MS = 60_000L
 

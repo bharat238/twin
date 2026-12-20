@@ -49,6 +49,7 @@ data class SocialProfile(
     val isLocalOnly: Boolean = false,
     val nameLower: String = name.trim().lowercase(),
     val discoverable: Boolean = true,
+    val showOnWorldBoard: Boolean = true,
     val country: String = SocialConfig.DEFAULT_COUNTRY_CODE,
     val isGoogleLinked: Boolean = false
 )
@@ -196,6 +197,9 @@ data class WorldLeaderboardSnapshot(
     val myRow: WorldBoardEntry? = null,
     val pointsToTop50: Int? = null,
     val myDiscoverable: Boolean = true,
+    val myShowOnWorldBoard: Boolean = true,
+    val myExactRank: Int? = null,
+    val totalRankedPlayers: Long? = null,
     val updatedAtMs: Long = 0L,
     val fromCache: Boolean = false
 )
@@ -355,3 +359,16 @@ data class BackendStatusInfo(
     val lastError: String? = null,
     val lastSuccessfulReadAtMs: Long? = null
 )
+
+enum class BackendSelfTestStatus {
+    PASS,
+    FAIL,
+    SKIP
+}
+
+data class BackendSelfTestStep(
+    val label: String,
+    val status: BackendSelfTestStatus,
+    val detail: String
+)
+

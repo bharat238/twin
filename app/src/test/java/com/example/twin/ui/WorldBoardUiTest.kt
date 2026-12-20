@@ -91,8 +91,15 @@ class WorldBoardUiTest {
             hasText("${com.example.twin.domain.social.CountryUtils.flagEmoji("IN")} IN") and
                 hasAnyAncestor(hasTestTag("world_scope_selector"))
         ).performClick()
-        waitForTag("world_row_$peerUid")
+        var remainingSteps = 25
+        while (remainingSteps > 0 && composeRule.onAllNodesWithTag("world_row_$usUid", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(40L, TimeUnit.MILLISECONDS)
+            composeRule.mainClock.advanceTimeBy(40L)
+            composeRule.mainClock.advanceTimeByFrame()
+            remainingSteps--
+        }
         assert(composeRule.onAllNodesWithTag("world_row_$usUid", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        waitForTag("world_row_$peerUid")
 
         // Tap peer row -> PlayerDetailBottomSheet opens
         composeRule.onNodeWithTag("world_row_$peerUid").performClick()
@@ -102,11 +109,19 @@ class WorldBoardUiTest {
     }
 
     @Test
-    fun worldTab_showsHiddenNoticeWhenNotDiscoverableAndRetryWhenOffline() {
+    fun worldTab_showsHiddenNoticeWhenWorldBoardHiddenAndRetryWhenOffline() {
         val container = app().container
         val fake = container.socialBackend as FakeSocialBackend
         runBlocking {
-            fake.createProfile("Stealth", "orb_classic", localBestScore = 40, lifetimeRuns = 2, country = "IN", discoverable = false).getOrThrow()
+            fake.createProfile(
+                "Stealth",
+                "orb_classic",
+                localBestScore = 40,
+                lifetimeRuns = 2,
+                country = "IN",
+                discoverable = true,
+                showOnWorldBoard = false
+            ).getOrThrow()
         }
 
         composeRule.setContent {
@@ -135,5 +150,57 @@ class WorldBoardUiTest {
         ).performClick()
         waitForTag("world_error_card")
         composeRule.onNodeWithTag("world_retry_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun worldTab_showsTruthfulExactRankOutsideTop50() {
+        val container = app().container
+        val fake = container.socialBackend as FakeSocialBackend
+        val week = com.example.twin.domain.social.WeekClock.weekId()
+        runBlocking {
+            fake.createProfile(
+                "Climber55",
+                "orb_classic",
+                localBestScore = 145,
+                lifetimeRuns = 3,
+                country = "IN",
+                discoverable = false,
+                showOnWorldBoard = true
+            ).getOrThrow()
+        }
+        (1..54).forEach { idx ->
+            fake.world.usersByUid["top_u$idx"] = com.example.twin.platform.social.RawSocialPlayer(
+                uid = "top_u$idx",
+                name = "Top$idx",
+                avatarOrb = "orb_classic",
+                friendCode = "TW-${idx.toString().padStart(6, '0')}",
+                best = 200 - idx,
+                weekId = week,
+                weekBest = 200 - idx,
+                bestAtMs = 1_700_000_000_000L,
+                discoverable = false,
+                showOnWorldBoard = true,
+                country = "IN"
+            )
+        }
+
+        composeRule.setContent {
+            TwinTheme {
+                CompeteScreen(
+                    container = container,
+                    initialTab = 0,
+                    onBack = {},
+                    onOpenProfile = {},
+                    onOpenSquadDetail = {},
+                    onOpenChallenge = {},
+                    onStartChallengeRun = {}
+                )
+            }
+        }
+
+        waitForTag("world_outside_top50_card")
+        composeRule.onNodeWithTag("world_outside_top50_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("world_exact_rank_text").assertIsDisplayed()
+        composeRule.onNode(hasText("#55 of 55", substring = true), useUnmergedTree = true).assertIsDisplayed()
     }
 }

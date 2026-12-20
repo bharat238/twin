@@ -17,12 +17,49 @@ service cloud.firestore {
       return v is int && v >= 0 && v <= 14400000;
     }
 
+    // Shared anti-cheat constant: matches Config.MIN_MS_PER_POINT (300 ms/point) and ScorePlausibility.MAX_RUN_DURATION_MS (4 h).
     function validDurationForScore(dur, score) {
-      return validDurationMs(dur) && (dur == 0 || dur >= score * 300);
+      return validDurationMs(dur) && (score == 0 || dur >= score * 300);
+    }
+
+    function hasValidDurationForScore(reqData, score) {
+      return (score == 0 && (!("bestDurationMs" in reqData) || validDurationForScore(reqData.bestDurationMs, 0)))
+        || (score > 0 && "bestDurationMs" in reqData && validDurationForScore(reqData.bestDurationMs, score));
     }
 
     function validRunHash(h) {
       return h is string && h.matches('^[0-9a-f]{64}$');
+    }
+
+    // Matches ScorePlausibility.RUN_HASH_REQUIRED_ABOVE (150).
+    function validRunHashForScore(reqData, score) {
+      return (!("runHash" in reqData) || validRunHash(reqData.runHash))
+        && (!("bestRunHash" in reqData) || validRunHash(reqData.bestRunHash))
+        && (score <= 150 || ("runHash" in reqData && validRunHash(reqData.runHash)));
+    }
+
+    function validServerRate(newScore, oldScore, oldData, reqData) {
+      return "bestServerAt" in reqData
+        && reqData.bestServerAt == request.time
+        && (
+          oldScore == 0
+          || !("bestServerAt" in oldData)
+          || (oldData.bestServerAt is timestamp
+            && (newScore - oldScore) * 300 <= request.time.toMillis() - oldData.bestServerAt.toMillis())
+        );
+    }
+
+    function validServerAtOnCreate(reqData) {
+      return (!("bestServerAt" in reqData) && reqData.best == 0 && reqData.weekBest == 0)
+        || ("bestServerAt" in reqData && reqData.bestServerAt == request.time);
+    }
+
+    function validServerAtNoRewind(oldData, reqData) {
+      return !("bestServerAt" in oldData)
+        || ("bestServerAt" in reqData && (
+          reqData.bestServerAt == oldData.bestServerAt
+          || reqData.bestServerAt == request.time
+        ));
     }
 
     function validName(v) {
@@ -43,19 +80,38 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow get: if signedIn();
+      // World board (orderBy best/weekBest DESC, limit <= 50, showOnWorldBoard == true)
+      // and name search (orderBy nameLower ASC, limit <= 10, discoverable == true).
+      // Friend boards use individual document get() calls (never whereIn(documentId())).
       allow list: if signedIn()
-        && request.query.limit <= 50
-        && resource.data.discoverable == true;
+        && (
+          (
+            resource.data.showOnWorldBoard == true
+            && request.query.limit <= 50
+            && (
+              request.query.orderBy.get("best", "") == "DESC"
+              || request.query.orderBy.get("weekBest", "") == "DESC"
+            )
+          )
+          || (
+            resource.data.discoverable == true
+            && request.query.limit <= 10
+            && request.query.orderBy.get("nameLower", "") == "ASC"
+          )
+        );
 
       allow create: if isOwner(uid)
         && validName(request.resource.data.name)
         && validNameLower(request.resource.data.nameLower, request.resource.data.name)
         && request.resource.data.discoverable is bool
+        && (!("showOnWorldBoard" in request.resource.data) || request.resource.data.showOnWorldBoard is bool)
         && validCountry(request.resource.data.country)
         && validScore(request.resource.data.best)
         && validScore(request.resource.data.weekBest)
-        && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best))
-        && (!("runHash" in request.resource.data) || validRunHash(request.resource.data.runHash))
+        && request.resource.data.weekBest <= request.resource.data.best
+        && hasValidDurationForScore(request.resource.data, request.resource.data.best)
+        && validRunHashForScore(request.resource.data, request.resource.data.best)
+        && validServerAtOnCreate(request.resource.data)
         && !("hidden" in request.resource.data)
         && request.resource.data.friendCode is string
         && request.resource.data.weekId is string
@@ -65,12 +121,23 @@ service cloud.firestore {
         && validName(request.resource.data.name)
         && validNameLower(request.resource.data.nameLower, request.resource.data.name)
         && request.resource.data.discoverable is bool
+        && (!("showOnWorldBoard" in request.resource.data) || request.resource.data.showOnWorldBoard is bool)
         && validCountry(request.resource.data.country)
         && validScore(request.resource.data.best)
         && request.resource.data.best >= resource.data.best
         && validScore(request.resource.data.weekBest)
-        && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best))
-        && (!("runHash" in request.resource.data) || validRunHash(request.resource.data.runHash))
+        && request.resource.data.weekBest <= request.resource.data.best
+        && hasValidDurationForScore(request.resource.data, request.resource.data.best)
+        && validRunHashForScore(request.resource.data, request.resource.data.best)
+        && validServerAtNoRewind(resource.data, request.resource.data)
+        && (
+          request.resource.data.best <= resource.data.best
+          || validServerRate(request.resource.data.best, resource.data.best, resource.data, request.resource.data)
+        )
+        && (
+          request.resource.data.weekBest <= resource.data.weekBest
+          || validServerRate(request.resource.data.weekBest, resource.data.weekBest, resource.data, request.resource.data)
+        )
         && request.resource.data.get("hidden", false) == resource.data.get("hidden", false)
         && (
           request.resource.data.weekId != resource.data.weekId
@@ -94,32 +161,52 @@ service cloud.firestore {
 
       match /private/{docId} {
         allow read, delete: if isOwner(uid);
+        // Only the client-owned 'fcm' doc may be created/updated; server-only docs such as 'pushRate' are Admin SDK only.
         allow create, update: if isOwner(uid)
-          && (
-            docId != 'fcm'
-            || (
-              request.resource.data.keys().hasOnly([
-                'token',
-                'tzOffsetMinutes',
-                'notificationsEnabled',
-                'notifyFriendsSquads',
-                'notifyChallenges',
-                'notifyWorldRank',
-                'updatedAtMs'
-              ])
-              && request.resource.data.token is string
-              && request.resource.data.token.size() <= 512
-              && request.resource.data.tzOffsetMinutes is int
-              && request.resource.data.tzOffsetMinutes >= -840
-              && request.resource.data.tzOffsetMinutes <= 840
-              && request.resource.data.notificationsEnabled is bool
-              && request.resource.data.notifyFriendsSquads is bool
-              && request.resource.data.notifyChallenges is bool
-              && request.resource.data.notifyWorldRank is bool
-              && request.resource.data.updatedAtMs is int
-            )
-          );
+          && docId == 'fcm'
+          && request.resource.data.keys().hasOnly([
+            'token',
+            'tzOffsetMinutes',
+            'notificationsEnabled',
+            'notifyFriendsSquads',
+            'notifyChallenges',
+            'notifyWorldRank',
+            'updatedAtMs'
+          ])
+          && request.resource.data.token is string
+          && request.resource.data.token.size() <= 512
+          && request.resource.data.tzOffsetMinutes is int
+          && request.resource.data.tzOffsetMinutes >= -840
+          && request.resource.data.tzOffsetMinutes <= 840
+          && request.resource.data.notificationsEnabled is bool
+          && request.resource.data.notifyFriendsSquads is bool
+          && request.resource.data.notifyChallenges is bool
+          && request.resource.data.notifyWorldRank is bool
+          && request.resource.data.updatedAtMs is int;
       }
+    }
+
+    // Minimal non-PII index used exclusively for Firestore count() world rank aggregation
+    // so users/{uid} stays locked to tight list limits against directory scraping.
+    match /worldScores/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if signedIn() && resource.data.showOnWorldBoard == true;
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          "best", "weekBest", "weekId", "country", "showOnWorldBoard"
+        ])
+        && validScore(request.resource.data.best)
+        && validScore(request.resource.data.weekBest)
+        && request.resource.data.weekBest <= request.resource.data.best
+        && request.resource.data.weekId is string
+        && validCountry(request.resource.data.country)
+        && request.resource.data.showOnWorldBoard is bool
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.best == request.resource.data.best
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.weekBest == request.resource.data.weekBest
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.weekId == request.resource.data.weekId
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.country == request.resource.data.country
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.get("showOnWorldBoard", true) == request.resource.data.showOnWorldBoard;
+      allow delete: if isOwner(uid);
     }
 
     match /friendCodes/{code} {
@@ -205,13 +292,27 @@ service cloud.firestore {
           && validName(request.resource.data.name)
           && validScore(request.resource.data.best)
           && validScore(request.resource.data.weekBest)
-          && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best));
+          && request.resource.data.weekBest <= request.resource.data.best
+          && hasValidDurationForScore(request.resource.data, request.resource.data.best)
+          && validRunHashForScore(request.resource.data, request.resource.data.best)
+          && validServerAtOnCreate(request.resource.data);
         allow update: if isOwner(uid)
           && validName(request.resource.data.name)
           && validScore(request.resource.data.best)
           && request.resource.data.best >= resource.data.best
           && validScore(request.resource.data.weekBest)
-          && (!("bestDurationMs" in request.resource.data) || validDurationForScore(request.resource.data.bestDurationMs, request.resource.data.best))
+          && request.resource.data.weekBest <= request.resource.data.best
+          && hasValidDurationForScore(request.resource.data, request.resource.data.best)
+          && validRunHashForScore(request.resource.data, request.resource.data.best)
+          && validServerAtNoRewind(resource.data, request.resource.data)
+          && (
+            request.resource.data.best <= resource.data.best
+            || validServerRate(request.resource.data.best, resource.data.best, resource.data, request.resource.data)
+          )
+          && (
+            request.resource.data.weekBest <= resource.data.weekBest
+            || validServerRate(request.resource.data.weekBest, resource.data.weekBest, resource.data, request.resource.data)
+          )
           && (
             request.resource.data.weekId != resource.data.weekId
               || request.resource.data.weekBest >= resource.data.weekBest
@@ -293,6 +394,8 @@ service cloud.firestore {
           && request.resource.data.uid == request.auth.uid
           && validScore(request.resource.data.score)
           && request.resource.data.atMs is int
+          && request.resource.data.atMs >= request.time.toMillis() - 5000
+          && request.resource.data.atMs <= request.time.toMillis() + 5000
           && exists(/databases/$(database)/documents/challenges/$(challengeId))
           && (
             get(/databases/$(database)/documents/challenges/$(challengeId)).data.fromUid == request.auth.uid

@@ -66,3 +66,15 @@
 - [ ] On Android 13+, tap **Not Now** / Deny -> confirm app never loops the permission dialog; go to **Settings -> Notifications** -> confirm `"Open Settings"` button launches Android App Notification Settings cleanly.
 - [ ] Offline score + reconnect: score a new Best in Airplane Mode, close app, turn Wi-Fi back on, reopen Twin -> verify queued best syncs automatically to Firestore & Squad/Friends boards.
 - [ ] Check Dark Theme and `1.3x` System Font Scale on Menu, Compete, Squad Detail, Challenge, Profile, and Settings -> confirm `PLAY` remains near vertical center and zero text clipping or overlapping occurs.
+
+---
+
+## 4. Twin v11 (`F1–F6`) Real-Firebase & Device Verification Checklist
+- [ ] **X1 / Backend Connect**: Place real `app/google-services.json` and `.firebaserc`, replace `gradle.properties` placeholders (`TWIN_APPLICATION_ID`, `TWIN_ADMOB_APP_ID`, `TWIN_GAME_SERVICES_PROJECT_ID`, `TWIN_LEADERBOARD_ID`), and confirm the debug **LOCAL TEST MODE** banner disappears once real Firebase connects.
+- [ ] **F1 / Friend Board**: With Phone A and Phone B mutual friends, set Phone B's **Let people find me by name** OFF (`discoverable = false`) -> confirm Phone B still appears on Phone A's Friends leaderboard (fetched via individual `get()` calls, no `PERMISSION_DENIED`).
+- [ ] **F2 / Anti-Cheat & `private/pushRate`**: After deploying `firestore.rules`, run `cd rules-tests && npm install && npm run test:all` against the Firestore Emulator -> verify `dur == 0` for `best > 0` fails, `bestServerAt` rate checks hold, `runHash` is required above `150`, and client writes to `users/{uid}/private/pushRate` are denied.
+- [ ] **F3 / World Rank & Visibility**: After deploying `firestore.rules` and `firestore.indexes.json` (wait for all `users` + `worldScores` composite indexes to report `Enabled`), verify toggling **Let people find me by name** OFF keeps the player on World Board while hiding from name search; toggling **Show me on World Board** OFF hides from World Board while keeping name search active; and confirm truthful `count()` rank (`#N of Total`) renders outside the Top 50.
+- [ ] **F4 / Orange Button Contrast**: On a real device in both Light and Dark themes, visually confirm primary orange buttons (`#FF5A2E` Light / `#FF7A52` Dark) and equipped/unlocked orange chips show crisp white text with no legibility issues.
+- [ ] **F5 / Adaptive & Monochrome Icon**: On Android 12/13+ launchers, check circle, squircle, and teardrop icon masks plus themed monochrome mode -> verify the `TWIN` logo stays uncropped inside the safe zone.
+- [ ] **X8 / Credential Manager & FCM (Unverified on Device)**: Confirm Google Sign-In via `CredentialManagerGoogleIdTokenProvider` links/switches accounts with real release/debug SHA-1/SHA-256 registered, and verify `TwinFirebaseMessagingService` receives real push notifications after deploying `functions/`.
+

@@ -48,6 +48,7 @@ object Config {
     const val ZONE_BLEND_SEC: Double = 2.0
 
     const val SCORE_CAP: Int = 1000
+    const val MIN_MS_PER_POINT: Long = 300L
     const val OVERDRIVE_START: Int = 250
     const val OVERDRIVE_END: Int = 1000
     const val OVERDRIVE_GAP_MIN: Double = 10.5

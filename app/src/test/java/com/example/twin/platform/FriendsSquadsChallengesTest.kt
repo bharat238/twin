@@ -65,7 +65,8 @@ class FriendsSquadsChallengesTest {
 
         val weekly = backend.loadFriendsLeaderboard(LeaderboardMetric.THIS_WEEK, forceRefresh = true).getOrThrow()
         assertEquals(26, weekly.entries.size)
-        assertEquals(listOf(10, 10, 6), backend.friendQueryChunksRecorded.map { it.size })
+        assertEquals(emptyList<List<String>>(), backend.friendQueryChunksRecorded)
+        assertEquals(26, backend.friendGetsRecorded.size)
 
         // Friend 1 had old weekId so effective weekly score is 0
         val f1Weekly = weekly.entries.first { it.uid == "f_1" }
@@ -404,7 +405,12 @@ class FriendsSquadsChallengesTest {
 
         // Go offline and submit a 1000 Mastery run with shorter duration 360_000L
         backend.simulateNetworkError = true
-        val offlineRes = backend.submitBest(EngineConfig.SCORE_CAP, lifetimeRuns = 6, durationMs = 360_000L)
+        val offlineRes = backend.submitBest(
+            score = EngineConfig.SCORE_CAP,
+            lifetimeRuns = 6,
+            durationMs = 360_000L,
+            runHash = "c".repeat(64)
+        )
         assertTrue(offlineRes.isFailure)
         assertEquals(EngineConfig.SCORE_CAP, store.current().pendingBestScore)
         assertEquals(360_000L, store.current().pendingBestDurationMs)

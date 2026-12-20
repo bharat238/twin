@@ -2,6 +2,7 @@ package com.example.twin.platform.social
 
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
+import com.example.twin.domain.anticheat.ScorePlausibility
 import com.example.twin.domain.social.ActiveChallengeRun
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
@@ -21,6 +22,7 @@ import com.example.twin.domain.social.WeekClock
 import com.example.twin.platform.analytics.CrashReporter
 import com.example.twin.domain.social.countActionableIncomingChallenges
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
@@ -950,17 +952,28 @@ internal class FirebaseSocialSquadsChallenges(
         uid: String,
         weekId: String,
         weekBest: Int
-    ): Map<String, Any> = mapOf(
-        "uid" to uid,
-        "name" to cur.nickname,
-        "avatarOrb" to cur.avatarOrb,
-        "friendCode" to cur.friendCode,
-        "best" to cur.best.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
-        "weekId" to weekId,
-        "weekBest" to weekBest.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
-        "bestAtMs" to cur.bestAtMs,
-        "bestDurationMs" to cur.bestDurationMs.coerceAtLeast(0L)
-    )
+    ): Map<String, Any> {
+        val safeBest = cur.best.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+        val safeWeekBest = weekBest.coerceIn(0, safeBest)
+        return HashMap<String, Any>(12).apply {
+            put("uid", uid)
+            put("name", cur.nickname)
+            put("avatarOrb", cur.avatarOrb)
+            put("friendCode", cur.friendCode)
+            put("best", safeBest)
+            put("weekId", weekId)
+            put("weekBest", safeWeekBest)
+            put("bestAtMs", cur.bestAtMs)
+            put("bestDurationMs", cur.bestDurationMs.coerceAtLeast(0L))
+            if (safeBest > 0 || safeWeekBest > 0) {
+                put("bestServerAt", FieldValue.serverTimestamp())
+            }
+            if (ScorePlausibility.isValidRunHash(cur.bestRunHash)) {
+                put("runHash", cur.bestRunHash)
+                put("bestRunHash", cur.bestRunHash)
+            }
+        }
+    }
 }
 
 private fun parseAttemptDocs(

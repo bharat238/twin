@@ -829,7 +829,7 @@ private fun MenuActionTile(
                 Text(
                     text = badgeText,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.ExtraBold),
-                    color = com.example.twin.ui.theme.readableOnAccent(colors.orbB),
+                    color = Color.White,
                     maxLines = 1
                 )
             }

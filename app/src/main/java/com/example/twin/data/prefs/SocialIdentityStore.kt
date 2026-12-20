@@ -46,8 +46,10 @@ data class SocialLocalState(
     val createdAtMs: Long = 0L,
     val bestAtMs: Long = 0L,
     val bestDurationMs: Long = 0L,
+    val bestRunHash: String = "",
     val pendingBestScore: Int = 0,
     val pendingBestDurationMs: Long = 0L,
+    val pendingBestRunHash: String = "",
     val seenLocalProfileNotice: Boolean = false,
     val pendingInviteRaw: String = "",
     val installReferrerChecked: Boolean = false,
@@ -76,6 +78,7 @@ data class SocialLocalState(
     val pendingRequestCount: Int = 0,
     val challengeCreateTimestampsMs: List<Long> = emptyList(),
     val discoverable: Boolean = true,
+    val showOnWorldBoard: Boolean = true,
     val country: String = CountryUtils.defaultCountryCode(),
     val isGoogleLinked: Boolean = false,
     val notificationDeniedCount: Int = 0,
@@ -100,6 +103,7 @@ data class SocialLocalState(
             isLocalOnly = isLocalOnly,
             nameLower = nickname.trim().lowercase(),
             discoverable = discoverable,
+            showOnWorldBoard = showOnWorldBoard,
             country = CountryUtils.normalizeCountryCode(country),
             isGoogleLinked = isGoogleLinked
         )
@@ -150,8 +154,10 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         val CREATED_AT_MS = longPreferencesKey("created_at_ms")
         val BEST_AT_MS = longPreferencesKey("best_at_ms")
         val BEST_DURATION_MS = longPreferencesKey("best_duration_ms")
+        val BEST_RUN_HASH = stringPreferencesKey("best_run_hash")
         val PENDING_BEST = intPreferencesKey("pending_best")
         val PENDING_BEST_DURATION_MS = longPreferencesKey("pending_best_duration_ms")
+        val PENDING_BEST_RUN_HASH = stringPreferencesKey("pending_best_run_hash")
         val SEEN_LOCAL_NOTICE = booleanPreferencesKey("seen_local_notice")
         val PENDING_INVITE = stringPreferencesKey("pending_invite")
         val REFERRER_CHECKED = booleanPreferencesKey("referrer_checked")
@@ -180,6 +186,7 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         val PENDING_REQUEST_COUNT = intPreferencesKey("pending_request_count")
         val CHALLENGE_CREATE_TIMESTAMPS = stringPreferencesKey("challenge_create_timestamps")
         val DISCOVERABLE = booleanPreferencesKey("discoverable")
+        val SHOW_ON_WORLD_BOARD = booleanPreferencesKey("show_on_world_board")
         val COUNTRY = stringPreferencesKey("country")
         val IS_GOOGLE_LINKED = booleanPreferencesKey("is_google_linked")
         val NOTIF_DENIED_COUNT = intPreferencesKey("notif_denied_count")
@@ -238,8 +245,10 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
             createdAtMs = prefs[Keys.CREATED_AT_MS] ?: 0L,
             bestAtMs = prefs[Keys.BEST_AT_MS] ?: 0L,
             bestDurationMs = (prefs[Keys.BEST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
+            bestRunHash = prefs[Keys.BEST_RUN_HASH].orEmpty(),
             pendingBestScore = clampSocialScore(prefs[Keys.PENDING_BEST] ?: 0, "pendingBestScore"),
             pendingBestDurationMs = (prefs[Keys.PENDING_BEST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
+            pendingBestRunHash = prefs[Keys.PENDING_BEST_RUN_HASH].orEmpty(),
             seenLocalProfileNotice = prefs[Keys.SEEN_LOCAL_NOTICE] ?: false,
             pendingInviteRaw = prefs[Keys.PENDING_INVITE].orEmpty(),
             installReferrerChecked = prefs[Keys.REFERRER_CHECKED] ?: false,
@@ -268,6 +277,7 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
             pendingRequestCount = prefs[Keys.PENDING_REQUEST_COUNT] ?: 0,
             challengeCreateTimestampsMs = decodeLongList(prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS]),
             discoverable = prefs[Keys.DISCOVERABLE] ?: true,
+            showOnWorldBoard = prefs[Keys.SHOW_ON_WORLD_BOARD] ?: true,
             country = CountryUtils.normalizeCountryCode(prefs[Keys.COUNTRY]),
             isGoogleLinked = prefs[Keys.IS_GOOGLE_LINKED] ?: false,
             notificationDeniedCount = (prefs[Keys.NOTIF_DENIED_COUNT] ?: 0).coerceAtLeast(0),
@@ -287,8 +297,10 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         prefs[Keys.CREATED_AT_MS] = next.createdAtMs
         prefs[Keys.BEST_AT_MS] = next.bestAtMs
         prefs[Keys.BEST_DURATION_MS] = next.bestDurationMs.coerceAtLeast(0L)
+        prefs[Keys.BEST_RUN_HASH] = next.bestRunHash
         prefs[Keys.PENDING_BEST] = next.pendingBestScore.coerceIn(0, Config.SCORE_CAP)
         prefs[Keys.PENDING_BEST_DURATION_MS] = next.pendingBestDurationMs.coerceAtLeast(0L)
+        prefs[Keys.PENDING_BEST_RUN_HASH] = next.pendingBestRunHash
         prefs[Keys.SEEN_LOCAL_NOTICE] = next.seenLocalProfileNotice
         prefs[Keys.PENDING_INVITE] = next.pendingInviteRaw
         prefs[Keys.REFERRER_CHECKED] = next.installReferrerChecked
@@ -317,6 +329,7 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         prefs[Keys.PENDING_REQUEST_COUNT] = next.pendingRequestCount
         prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS] = next.challengeCreateTimestampsMs.joinToString(",")
         prefs[Keys.DISCOVERABLE] = next.discoverable
+        prefs[Keys.SHOW_ON_WORLD_BOARD] = next.showOnWorldBoard
         prefs[Keys.COUNTRY] = CountryUtils.normalizeCountryCode(next.country)
         prefs[Keys.IS_GOOGLE_LINKED] = next.isGoogleLinked
         prefs[Keys.NOTIF_DENIED_COUNT] = next.notificationDeniedCount.coerceAtLeast(0)

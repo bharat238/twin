@@ -3,6 +3,8 @@ package com.example.twin.platform.social
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
 import com.example.twin.domain.social.ActiveChallengeRun
+import com.example.twin.domain.social.BackendSelfTestStatus
+import com.example.twin.domain.social.BackendSelfTestStep
 import com.example.twin.domain.social.BackendStatusInfo
 import com.example.twin.domain.social.ChallengeAttemptOutcome
 import com.example.twin.domain.social.ChallengeRecord
@@ -101,19 +103,28 @@ class UnavailableSocialBackend(
         localBestScore: Int,
         lifetimeRuns: Int,
         country: String,
-        discoverable: Boolean
+        discoverable: Boolean,
+        showOnWorldBoard: Boolean
     ): Result<SocialProfile> = unavailable()
 
     override suspend fun updateProfile(
         nickname: String,
         avatarOrb: String,
         discoverable: Boolean?,
-        country: String?
+        country: String?,
+        showOnWorldBoard: Boolean?
     ): Result<SocialProfile> = unavailable()
 
     override suspend fun setDiscoverable(discoverable: Boolean): Result<SocialProfile> = unavailable()
 
-    override suspend fun submitBest(score: Int, lifetimeRuns: Int?, durationMs: Long): Result<Unit> = unavailable()
+    override suspend fun setShowOnWorldBoard(showOnWorldBoard: Boolean): Result<SocialProfile> = unavailable()
+
+    override suspend fun submitBest(
+        score: Int,
+        lifetimeRuns: Int?,
+        durationMs: Long,
+        runHash: String?
+    ): Result<Unit> = unavailable()
 
     override suspend fun flushPendingBest(): Result<Unit> = unavailable()
 
@@ -227,4 +238,8 @@ class UnavailableSocialBackend(
     override suspend fun syncFcmToken(token: String?): Result<Unit> = unavailable()
 
     override suspend fun clearFcmToken(): Result<Unit> = unavailable()
+
+    override suspend fun runBackendSelfTest(): List<BackendSelfTestStep> = listOf(
+        BackendSelfTestStep("Backend check", BackendSelfTestStatus.FAIL, unavailableMessage)
+    )
 }

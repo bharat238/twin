@@ -76,7 +76,7 @@ fun CommunityWorldBoardSection(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var selectedPlayerUid by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(selectedMetric, selectedScope, myCountry, refreshNonce, localRefresh, socialProfile?.uid, socialProfile?.discoverable) {
+    LaunchedEffect(selectedMetric, selectedScope, myCountry, refreshNonce, localRefresh, socialProfile?.uid, socialProfile?.showOnWorldBoard) {
         loading = true
         errorMessage = null
         val force = refreshNonce > 0 || localRefresh > 0
@@ -156,7 +156,7 @@ fun CommunityWorldBoardSection(
                     )
                 }
             }
-        } else if (currentSnap != null && !currentSnap.myDiscoverable) {
+        } else if (currentSnap != null && !currentSnap.myShowOnWorldBoard) {
             TwinCard(containerColor = colors.laneB) {
                 Column(
                     modifier = Modifier.fillMaxWidth().testTag("world_hidden_banner"),
@@ -189,7 +189,11 @@ fun CommunityWorldBoardSection(
                         modifier = Modifier.weight(1f)
                     ) {
                         TwinChip(
-                            text = "#${myRow.rank}",
+                            text = if (currentSnap.totalRankedPlayers != null) {
+                                stringResource(R.string.world_exact_rank_of_total, myRow.rank, currentSnap.totalRankedPlayers)
+                            } else {
+                                "#${myRow.rank}"
+                            },
                             containerColor = colors.card
                         )
                         Column {
@@ -223,22 +227,35 @@ fun CommunityWorldBoardSection(
                     }
                 }
             }
-        } else if (currentSnap != null && currentSnap.pointsToTop50 != null) {
+        } else if (currentSnap != null && currentSnap.myShowOnWorldBoard && (currentSnap.myExactRank != null || currentSnap.pointsToTop50 != null)) {
             TwinCard(containerColor = colors.card) {
                 Column(
                     modifier = Modifier.fillMaxWidth().testTag("world_outside_top50_card"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val exactRank = currentSnap.myExactRank
+                    val total = currentSnap.totalRankedPlayers
+                    val rankHeading = when {
+                        exactRank != null && total != null ->
+                            "${stringResource(R.string.world_my_rank_label)}: ${stringResource(R.string.world_exact_rank_of_total, exactRank, total)}"
+                        exactRank != null ->
+                            stringResource(R.string.world_exact_rank_outside_top50, exactRank)
+                        else ->
+                            stringResource(R.string.world_outside_top50)
+                    }
                     Text(
-                        text = stringResource(R.string.world_outside_top50),
+                        text = rankHeading,
                         style = MaterialTheme.typography.titleMedium,
-                        color = colors.ink
+                        color = colors.ink,
+                        modifier = Modifier.testTag("world_exact_rank_text")
                     )
-                    Text(
-                        text = stringResource(R.string.world_points_to_top50, currentSnap.pointsToTop50),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted
-                    )
+                    if (currentSnap.pointsToTop50 != null) {
+                        Text(
+                            text = stringResource(R.string.world_points_to_top50, currentSnap.pointsToTop50),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted
+                        )
+                    }
                 }
             }
         }

@@ -130,6 +130,7 @@ fun TwinButton(
     }
     val fg = when {
         !enabled -> if (colors.isDark) TwinTokens.DarkDisabledFg else TwinTokens.LightDisabledFg
+        style == TwinButtonStyle.PRIMARY || style == TwinButtonStyle.SECONDARY -> Color.White
         style == TwinButtonStyle.GHOST -> colors.ink
         else -> readableOnAccent(bg)
     }

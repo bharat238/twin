@@ -328,7 +328,7 @@ fun WorldLeaderboardBody(
                                     Text(
                                         text = initials,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (row.isMe) colors.card else colors.ink,
+                                        color = if (row.isMe) androidx.compose.ui.graphics.Color.White else colors.ink,
                                         maxLines = 1
                                     )
                                 }

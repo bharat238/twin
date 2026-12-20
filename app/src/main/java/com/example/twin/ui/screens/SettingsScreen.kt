@@ -54,6 +54,8 @@ import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudScale
 import com.example.twin.domain.model.HudStyle
 import com.example.twin.domain.model.ThemeChoice
+import com.example.twin.domain.social.BackendSelfTestStatus
+import com.example.twin.domain.social.BackendSelfTestStep
 import com.example.twin.engine.InputMode
 import com.example.twin.platform.billing.AdFreeSource
 import com.example.twin.ui.theme.LocalTwinColors
@@ -321,6 +323,14 @@ fun SettingsScreen(
                             scope.launch { container.socialBackend.setDiscoverable(enabled) }
                         },
                         testTag = "settings_discoverable_toggle"
+                    )
+                    TwinToggleRow(
+                        title = stringResource(R.string.profile_show_on_world_board_toggle),
+                        checked = socialLocal.showOnWorldBoard,
+                        onCheckedChange = { enabled ->
+                            scope.launch { container.socialBackend.setShowOnWorldBoard(enabled) }
+                        },
+                        testTag = "settings_world_board_toggle"
                     )
                 }
                 TwinToggleRow(
@@ -595,6 +605,70 @@ fun SettingsScreen(
                         ink = colors.ink,
                         muted = colors.muted
                     )
+                    var selfTestRunning by remember { mutableStateOf(false) }
+                    var selfTestSteps by remember { mutableStateOf<List<BackendSelfTestStep>>(emptyList()) }
+                    Spacer(Modifier.height(10.dp))
+                    TwinButton(
+                        text = if (selfTestRunning) {
+                            stringResource(R.string.settings_backend_selftest_running)
+                        } else {
+                            stringResource(R.string.settings_backend_selftest_btn)
+                        },
+                        enabled = !selfTestRunning,
+                        onClick = {
+                            if (selfTestRunning) return@TwinButton
+                            selfTestRunning = true
+                            scope.launch {
+                                try {
+                                    selfTestSteps = container.socialBackend.runBackendSelfTest()
+                                } finally {
+                                    selfTestRunning = false
+                                }
+                            }
+                        },
+                        style = TwinButtonStyle.GHOST,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "settings_backend_selftest_button"
+                    )
+                    if (selfTestSteps.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_backend_selftest_results"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            selfTestSteps.forEach { step ->
+                                val statusColor = when (step.status) {
+                                    BackendSelfTestStatus.PASS -> colors.orbB
+                                    BackendSelfTestStatus.FAIL -> colors.orbA
+                                    BackendSelfTestStatus.SKIP -> colors.muted
+                                }
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = step.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.ink
+                                        )
+                                        Text(
+                                            text = step.status.name,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = statusColor
+                                        )
+                                    }
+                                    Text(
+                                        text = step.detail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.muted
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

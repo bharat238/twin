@@ -10,8 +10,10 @@ import com.example.twin.engine.Config
  */
 object ScorePlausibility {
     const val MAX_SCORE: Int = Config.SCORE_CAP
-    const val MIN_MS_PER_POINT: Long = 300L
+    const val MIN_MS_PER_POINT: Long = Config.MIN_MS_PER_POINT
     const val MAX_RUN_DURATION_MS: Long = 14_400_000L // 4 hours
+    const val RUN_HASH_REQUIRED_ABOVE: Int = 150
+    const val ATTEMPT_CLOCK_SKEW_MS: Long = 5_000L
     const val FLAG_WAIT_MS: Long = 24L * 60L * 60L * 1000L
     const val CONFIRM_SCORE_RATIO: Double = 0.80
 

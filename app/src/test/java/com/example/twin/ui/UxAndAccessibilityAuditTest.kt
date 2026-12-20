@@ -45,6 +45,19 @@ class UxAndAccessibilityAuditTest {
     }
 
     @Test
+    fun primaryOrbA_usesReadableDarkInkWithWcagAaContrast() {
+        for ((label, bg) in listOf(
+            "LightOrbA" to TwinTokens.LightOrbA,
+            "DarkOrbA" to TwinTokens.DarkOrbA
+        )) {
+            val fg = readableOnAccent(bg)
+            org.junit.Assert.assertEquals(TwinTokens.LightInk, fg)
+            val ratio = BoardPalettes.contrastRatio(fg, bg)
+            assertTrue("$label foreground contrast $ratio < 4.5", ratio >= 4.5)
+        }
+    }
+
+    @Test
     fun boardPalettes_keepBarToLaneContrastAbove45AcrossAllZones() {
         for (dark in listOf(false, true)) {
             for (colorBlind in listOf(false, true)) {

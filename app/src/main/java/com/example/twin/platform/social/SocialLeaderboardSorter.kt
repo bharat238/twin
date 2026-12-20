@@ -25,6 +25,7 @@ data class RawSocialPlayer(
     val bestDurationMs: Long = 0L,
     val nameLower: String = name.trim().lowercase(),
     val discoverable: Boolean = true,
+    val showOnWorldBoard: Boolean = true,
     val country: String = SocialConfig.DEFAULT_COUNTRY_CODE,
     val squadIds: List<String> = emptyList(),
     val hidden: Boolean = false
@@ -90,11 +91,14 @@ object SocialLeaderboardSorter {
         currentWeekId: String = WeekClock.weekId(),
         limit: Int = SocialConfig.WORLD_BOARD_LIMIT,
         nowMs: Long = System.currentTimeMillis(),
-        fromCache: Boolean = false
+        fromCache: Boolean = false,
+        myShowOnWorldBoard: Boolean = true,
+        myExactRank: Int? = null,
+        totalRankedPlayers: Long? = null
     ): WorldLeaderboardSnapshot {
         val normalizedCountry = countryCode?.trim()?.uppercase()?.takeIf { it.length == 2 }
         val eligible = players.filter { p ->
-            p.discoverable &&
+            p.showOnWorldBoard &&
                 !p.hidden &&
                 p.uid !in blockedUids &&
                 (scope == WorldScope.GLOBAL || normalizedCountry == null || p.country.uppercase() == normalizedCountry)
@@ -122,12 +126,13 @@ object SocialLeaderboardSorter {
                 )
             }
         val myRow = ranked.firstOrNull { it.isMe }
-        val pointsToTop50 = if (myRow == null && ranked.size >= limit && myDiscoverable) {
+        val pointsToTop50 = if (myRow == null && ranked.size >= limit && myShowOnWorldBoard) {
             val cutoffScore = ranked.last().score
             (cutoffScore - myProfileScore + 1).coerceAtLeast(1)
         } else {
             null
         }
+        val resolvedRank = myRow?.rank ?: myExactRank
         return WorldLeaderboardSnapshot(
             entries = ranked,
             scope = scope,
@@ -136,6 +141,9 @@ object SocialLeaderboardSorter {
             myRow = myRow,
             pointsToTop50 = pointsToTop50,
             myDiscoverable = myDiscoverable,
+            myShowOnWorldBoard = myShowOnWorldBoard,
+            myExactRank = resolvedRank,
+            totalRankedPlayers = totalRankedPlayers,
             updatedAtMs = nowMs,
             fromCache = fromCache
         )

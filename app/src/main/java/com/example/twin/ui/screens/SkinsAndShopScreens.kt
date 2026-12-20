@@ -81,7 +81,6 @@ import com.example.twin.ui.theme.TwinSliderRow
 import com.example.twin.ui.theme.TwinToggleRow
 import com.example.twin.ui.theme.TwinTokens
 import com.example.twin.ui.theme.TwinTopBar
-import com.example.twin.ui.theme.readableOnAccent
 import kotlinx.coroutines.launch
 import kotlin.math.sin
 
@@ -353,7 +352,7 @@ fun SkinsScreen(
                                 stringResource(R.string.btn_equip)
                             },
                             containerColor = chipBg,
-                            textColor = if (rivalEquipped) readableOnAccent(chipBg) else colors.ink
+                            textColor = if (rivalEquipped) Color.White else colors.ink
                         )
                     }
                 }
@@ -422,7 +421,7 @@ private fun CustomColorStudioCard(
             TwinChip(
                 text = if (expanded) "HIDE" else "CUSTOMIZE",
                 containerColor = if (settings.customSkinEnabled) colors.orbB else colors.laneB,
-                textColor = if (settings.customSkinEnabled) readableOnAccent(colors.orbB) else colors.ink
+                textColor = if (settings.customSkinEnabled) Color.White else colors.ink
             )
         }
 
@@ -742,7 +741,7 @@ private fun OrbSkinGridCard(
         else -> if (colors.isDark) TwinTokens.DarkDisabledBg else TwinTokens.LightDisabledBg
     }
     val badgeFg = when {
-        equipped || (!owned && canAfford) -> readableOnAccent(badgeBg)
+        equipped || (!owned && canAfford) -> Color.White
         owned -> colors.ink
         else -> if (colors.isDark) TwinTokens.DarkDisabledFg else TwinTokens.LightDisabledFg
     }

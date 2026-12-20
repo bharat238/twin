@@ -121,7 +121,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "discoverable",
+          "fieldPath": "showOnWorldBoard",
           "order": "ASCENDING"
         },
         {
@@ -135,7 +135,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "discoverable",
+          "fieldPath": "showOnWorldBoard",
           "order": "ASCENDING"
         },
         {
@@ -153,7 +153,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "discoverable",
+          "fieldPath": "showOnWorldBoard",
           "order": "ASCENDING"
         },
         {
@@ -171,7 +171,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
-          "fieldPath": "discoverable",
+          "fieldPath": "showOnWorldBoard",
           "order": "ASCENDING"
         },
         {
@@ -185,6 +185,78 @@
         {
           "fieldPath": "weekBest",
           "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "worldScores",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "showOnWorldBoard",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "best",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "worldScores",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "showOnWorldBoard",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "weekId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "weekBest",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "worldScores",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "showOnWorldBoard",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "country",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "best",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "worldScores",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "showOnWorldBoard",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "country",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "weekId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "weekBest",
+          "order": "ASCENDING"
         }
       ]
     }

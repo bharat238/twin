@@ -95,7 +95,7 @@ class ScoreBeatingTest {
 
     @Test
     fun `checkAndRecordRankImprovement detects friend overtake with zero squads and enriches squad friend`() = runTest {
-        val now = 1_797_000_000_000L
+        var now = 1_797_000_000_000L
         val week = WeekClock.weekId(now)
         val backend = FakeSocialBackend(InMemorySocialStore(), nowMs = { now })
         val me = backend.createProfile("PlayerOne", "orb_classic", 20, 2).getOrThrow()
@@ -138,6 +138,7 @@ class ScoreBeatingTest {
 
         // loadMySquads seeds lastSquadRanks so first overtake after loading is detected
         backend.loadMySquads(forceRefresh = true).getOrThrow()
+        now += 10_000L
         backend.submitBest(score = 70, lifetimeRuns = 4, durationMs = 35_000L).getOrThrow()
         val passedSquad = backend.checkAndRecordRankImprovement(newScore = 70, previousBest = 45)
         assertNotNull(passedSquad)
