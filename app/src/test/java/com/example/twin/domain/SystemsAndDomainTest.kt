@@ -71,8 +71,11 @@ class SystemsAndDomainTest {
     }
 
     @Test
-    fun `orb catalog has 10 skins and palettes maintain bar contrast at least 4_5 to 1`() {
-        assertEquals(10, CosmeticCatalog.orbs.size)
+    fun `orb catalog includes monochrome, vibgyor, multi-color skins and maintains bar contrast at least 4_5 to 1`() {
+        assertTrue(CosmeticCatalog.orbs.size >= 20)
+        assertTrue(CosmeticCatalog.byId("orb_mono") != null)
+        assertTrue(CosmeticCatalog.byId("orb_vibgyor")?.isRainbow == true)
+        assertTrue(CosmeticCatalog.vibgyorHexes.size == 7)
         for (dark in listOf(false, true)) {
             for (cb in listOf(false, true)) {
                 for (orb in CosmeticCatalog.orbs) {
@@ -85,10 +88,20 @@ class SystemsAndDomainTest {
                 }
             }
         }
+        val customBase = BoardPalettes.basePalette(
+            orbId = "orb_classic",
+            darkTheme = true,
+            colorBlindMode = false,
+            customEnabled = true,
+            customOrbAHex = 0xFF101319,
+            customOrbBHex = 0xFFF8FAFC
+        )
+        assertTrue(BoardPalettes.contrastRatio(customBase.bar, customBase.laneA) >= 4.5)
+        assertTrue(BoardPalettes.contrastRatio(customBase.bar, customBase.laneB) >= 4.5)
     }
 
     @Test
-    fun `muted and ink text maintain at least 4_5 to 1 contrast on all light and dark surfaces`() {
+    fun `muted, ink, and disabled button text maintain at least 4_5 to 1 contrast on all light and dark surfaces`() {
         val lightSurfaces = listOf(
             "LightBg" to com.example.twin.ui.theme.TwinTokens.LightBg,
             "LightCard" to com.example.twin.ui.theme.TwinTokens.LightCard,
@@ -114,5 +127,16 @@ class SystemsAndDomainTest {
             assertTrue("DarkMuted on $name contrast $mutedRatio < 4.5", mutedRatio >= 4.5)
             assertTrue("DarkInk on $name contrast $inkRatio < 4.5", inkRatio >= 4.5)
         }
+
+        val lightDisabledContrast = BoardPalettes.contrastRatio(
+            com.example.twin.ui.theme.TwinTokens.LightDisabledFg,
+            com.example.twin.ui.theme.TwinTokens.LightDisabledBg
+        )
+        val darkDisabledContrast = BoardPalettes.contrastRatio(
+            com.example.twin.ui.theme.TwinTokens.DarkDisabledFg,
+            com.example.twin.ui.theme.TwinTokens.DarkDisabledBg
+        )
+        assertTrue("Light disabled button contrast $lightDisabledContrast < 4.5", lightDisabledContrast >= 4.5)
+        assertTrue("Dark disabled button contrast $darkDisabledContrast < 4.5", darkDisabledContrast >= 4.5)
     }
 }

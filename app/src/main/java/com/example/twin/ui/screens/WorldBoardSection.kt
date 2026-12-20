@@ -139,16 +139,14 @@ fun CommunityWorldBoardSection(
         // My rank summary / visibility prompt
         if (socialProfile == null && container.socialBackend.isAvailable) {
             TwinCard(containerColor = colors.laneA) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().testTag("world_create_profile_banner"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.world_create_profile_notice),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = colors.ink,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        color = colors.ink
                     )
                     TwinButton(
                         text = stringResource(R.string.world_open_profile_btn),

@@ -17,6 +17,8 @@ object TwinTokens {
     val LightOrbB = Color(0xFF2740FF)
     val LightBar = Color(0xFF1B1F2A)
     val LightCard = Color(0xFFFFFFFF)
+    val LightDisabledBg = Color(0xFFE0E5EC)
+    val LightDisabledFg = Color(0xFF475061)
 
     // Dark tokens
     val DarkBg = Color(0xFF0F1218)
@@ -28,6 +30,8 @@ object TwinTokens {
     val DarkOrbB = Color(0xFF6C85FF)
     val DarkBar = Color(0xFFE9ECF4)
     val DarkCard = Color(0xFF1C212B)
+    val DarkDisabledBg = Color(0xFF282E3A)
+    val DarkDisabledFg = Color(0xFFB8C0D2)
 
     // Geometry & spacing (4dp grid)
     val CardRadius = 20.dp

@@ -166,10 +166,16 @@ class TwinRepositoryImpl(
     }
 
     override suspend fun equipOrbSkin(orbId: String) = withContext(Dispatchers.IO) {
-        CosmeticCatalog.byId(orbId) ?: return@withContext
+        val skin = CosmeticCatalog.byId(orbId) ?: return@withContext
         db.withTransaction {
             val owned = db.unlockDao().getIds().toSet()
-            if (orbId !in owned) return@withTransaction
+            if (orbId !in owned) {
+                if (orbId in CosmeticCatalog.starterIds && skin.costCoins == 0) {
+                    db.unlockDao().insert(UnlockEntity(orbId, System.currentTimeMillis()))
+                } else {
+                    return@withTransaction
+                }
+            }
             val profile = db.profileDao().get() ?: ProfileEntity()
             db.profileDao().upsert(profile.copy(equippedOrbId = orbId))
         }

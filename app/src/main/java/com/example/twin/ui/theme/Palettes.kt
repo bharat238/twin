@@ -23,23 +23,29 @@ object BoardPalettes {
     fun basePalette(
         orbId: String,
         darkTheme: Boolean,
-        colorBlindMode: Boolean
+        colorBlindMode: Boolean,
+        customEnabled: Boolean = false,
+        customOrbAHex: Long = 0L,
+        customOrbBHex: Long = 0L
     ): BoardPalette {
         val orbItem = CosmeticCatalog.byId(orbId) ?: CosmeticCatalog.orbs.first()
 
         var laneA = if (colorBlindMode) Color(0xFFFDE2B8) else TwinTokens.LightLaneA
         var laneB = if (colorBlindMode) Color(0xFFCFE8FF) else TwinTokens.LightLaneB
-        var orbA = if (colorBlindMode) Color(0xFFE66100) else Color(orbItem.primaryHex)
-        var orbB = if (colorBlindMode) Color(0xFF005AB5) else Color(orbItem.secondaryHex)
+        val rawOrbA = if (customEnabled) Color(customOrbAHex) else Color(orbItem.primaryHex)
+        val rawOrbB = if (customEnabled) Color(customOrbBHex) else Color(orbItem.secondaryHex)
+        val isMonochrome = isNeutralTone(rawOrbA) && isNeutralTone(rawOrbB)
+        var orbA = if (colorBlindMode) Color(0xFFE66100) else rawOrbA
+        var orbB = if (colorBlindMode) Color(0xFF005AB5) else rawOrbB
         var bar = if (darkTheme) TwinTokens.DarkBar else TwinTokens.LightBar
 
         if (darkTheme) {
             laneA = if (colorBlindMode) Color(0xFF1F2430) else TwinTokens.DarkLaneA
             laneB = if (colorBlindMode) Color(0xFF131A29) else TwinTokens.DarkLaneB
-            if (!colorBlindMode) {
+            if (!colorBlindMode && !isMonochrome && !customEnabled) {
                 orbA = lerp(orbA, Color.White, 0.14f)
                 orbB = lerp(orbB, Color.White, 0.16f)
-            } else {
+            } else if (colorBlindMode) {
                 orbA = Color(0xFFFF8533)
                 orbB = Color(0xFF3399FF)
             }
@@ -60,6 +66,28 @@ object BoardPalettes {
             orbB = orbB,
             dividerGlow = lerp(orbA, orbB, 0.5f)
         )
+    }
+
+    /** Returns true if the color is a near-grayscale black, white, or silver tone. */
+    fun isNeutralTone(color: Color): Boolean {
+        val hi = maxOf(color.red, color.green, color.blue)
+        val lo = minOf(color.red, color.green, color.blue)
+        return (hi - lo) < 0.08f
+    }
+
+    /** Smoothly samples the 7-color VIBGYOR rainbow spectrum for a cyclic phase in 0f..1f. */
+    fun vibgyorColor(phase: Float): Color = multiColorAt(CosmeticCatalog.vibgyorHexes, phase)
+
+    /** Smoothly samples a repeating list of ARGB hex stops for a cyclic phase in 0f..1f. */
+    fun multiColorAt(hexes: List<Long>, phase: Float): Color {
+        if (hexes.isEmpty()) return TwinTokens.LightOrbA
+        if (hexes.size == 1) return Color(hexes[0])
+        val wrapped = ((phase % 1f) + 1f) % 1f
+        val scaled = wrapped * hexes.size
+        val idx = scaled.toInt() % hexes.size
+        val next = (idx + 1) % hexes.size
+        val frac = scaled - scaled.toInt()
+        return lerp(Color(hexes[idx]), Color(hexes[next]), frac)
     }
 
     /** Applies Zone transformation (Dawn, Dusk, Neon, Void, Prism) preserving contrast >= 4.5:1. */

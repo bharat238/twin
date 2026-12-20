@@ -1695,7 +1695,7 @@ private fun ChallengeSummaryRow(
                     TwinChip(
                         text = stringResource(R.string.btn_play),
                         containerColor = colors.orbB,
-                        textColor = Color.White
+                        textColor = com.example.twin.ui.theme.readableOnAccent(colors.orbB)
                     )
                 }
             }

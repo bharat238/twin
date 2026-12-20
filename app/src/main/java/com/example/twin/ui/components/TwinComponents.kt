@@ -123,16 +123,18 @@ fun TwinButton(
     val shape = RoundedCornerShape(TwinTokens.ButtonRadius)
 
     val bg = when {
-        !enabled -> colors.muted.copy(alpha = 0.35f)
+        !enabled -> if (colors.isDark) TwinTokens.DarkDisabledBg else TwinTokens.LightDisabledBg
         style == TwinButtonStyle.PRIMARY -> colors.orbA
         style == TwinButtonStyle.SECONDARY -> colors.orbB
         else -> colors.card
     }
     val fg = when {
-        !enabled -> colors.ink.copy(alpha = 0.5f)
+        !enabled -> if (colors.isDark) TwinTokens.DarkDisabledFg else TwinTokens.LightDisabledFg
         style == TwinButtonStyle.GHOST -> colors.ink
         else -> readableOnAccent(bg)
     }
+    val borderColor = if (enabled) colors.ink else colors.muted.copy(alpha = 0.65f)
+    val shadowColor = if (enabled) colors.ink else colors.muted.copy(alpha = 0.4f)
 
     Box(
         modifier = modifier
@@ -143,7 +145,7 @@ fun TwinButton(
                 .matchParentSize()
                 .offset(y = shadowY)
                 .clip(shape)
-                .background(colors.ink)
+                .background(shadowColor)
         )
         Box(
             modifier = Modifier
@@ -152,7 +154,7 @@ fun TwinButton(
                 .offset(y = shift)
                 .clip(shape)
                 .background(bg)
-                .border(TwinTokens.OutlineWidth, colors.ink, shape)
+                .border(TwinTokens.OutlineWidth, borderColor, shape)
                 .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                 .clickable(
                     enabled = enabled,
@@ -465,7 +467,12 @@ fun TwinConfirmDialog(
         text = { Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.muted) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(confirmText.uppercase(), style = MaterialTheme.typography.labelLarge, color = colors.orbB)
+                val confirmColor = if (BoardPalettes.contrastRatio(colors.orbB, colors.card) >= 4.5) {
+                    colors.orbB
+                } else {
+                    colors.ink
+                }
+                Text(confirmText.uppercase(), style = MaterialTheme.typography.labelLarge, color = confirmColor)
             }
         },
         dismissButton = {

@@ -15,6 +15,7 @@ import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudScale
 import com.example.twin.domain.model.HudStyle
+import com.example.twin.domain.model.OrbTrailStyle
 import com.example.twin.domain.model.ThemeChoice
 import com.example.twin.domain.repo.SettingsRepository
 import com.example.twin.engine.Config
@@ -68,6 +69,11 @@ class SettingsStore(private val context: Context) : SettingsRepository {
         val AD_FREE_SOURCE = stringPreferencesKey("ad_free_source")
         val AD_FREE_VERIFIED_MS = longPreferencesKey("ad_free_verified_ms")
         val LAST_AD_FREE_UPSELL_MS = longPreferencesKey("last_ad_free_upsell_ms")
+        val CUSTOM_SKIN_ENABLED = booleanPreferencesKey("custom_skin_enabled")
+        val CUSTOM_ORB_A_HEX = longPreferencesKey("custom_orb_a_hex")
+        val CUSTOM_ORB_B_HEX = longPreferencesKey("custom_orb_b_hex")
+        val CUSTOM_RAINBOW_MODE = booleanPreferencesKey("custom_rainbow_mode")
+        val CUSTOM_TRAIL_STYLE = stringPreferencesKey("custom_trail_style")
     }
 
     override val settings: Flow<GameSettings> = context.twinSettingsDataStore.data.map { prefs ->
@@ -113,7 +119,12 @@ class SettingsStore(private val context: Context) : SettingsRepository {
         playGamesAutoSignInDeclined = prefs[Keys.PGS_DECLINED] ?: false,
         adFreeSource = prefs[Keys.AD_FREE_SOURCE] ?: "NONE",
         adFreeLastVerifiedAtMs = prefs[Keys.AD_FREE_VERIFIED_MS] ?: 0L,
-        lastAdFreeUpsellMs = prefs[Keys.LAST_AD_FREE_UPSELL_MS] ?: 0L
+        lastAdFreeUpsellMs = prefs[Keys.LAST_AD_FREE_UPSELL_MS] ?: 0L,
+        customSkinEnabled = prefs[Keys.CUSTOM_SKIN_ENABLED] ?: false,
+        customOrbAHex = prefs[Keys.CUSTOM_ORB_A_HEX] ?: 0xFFFF5A2E,
+        customOrbBHex = prefs[Keys.CUSTOM_ORB_B_HEX] ?: 0xFF2740FF,
+        customRainbowMode = prefs[Keys.CUSTOM_RAINBOW_MODE] ?: false,
+        customTrailStyle = parseEnum(prefs[Keys.CUSTOM_TRAIL_STYLE], OrbTrailStyle.RIBBON)
     )
 
     override suspend fun update(transform: (GameSettings) -> GameSettings) {
@@ -160,6 +171,11 @@ class SettingsStore(private val context: Context) : SettingsRepository {
             prefs[Keys.AD_FREE_SOURCE] = next.adFreeSource
             prefs[Keys.AD_FREE_VERIFIED_MS] = next.adFreeLastVerifiedAtMs
             prefs[Keys.LAST_AD_FREE_UPSELL_MS] = next.lastAdFreeUpsellMs
+            prefs[Keys.CUSTOM_SKIN_ENABLED] = next.customSkinEnabled
+            prefs[Keys.CUSTOM_ORB_A_HEX] = next.customOrbAHex
+            prefs[Keys.CUSTOM_ORB_B_HEX] = next.customOrbBHex
+            prefs[Keys.CUSTOM_RAINBOW_MODE] = next.customRainbowMode
+            prefs[Keys.CUSTOM_TRAIL_STYLE] = next.customTrailStyle.name
             }
         }
     }

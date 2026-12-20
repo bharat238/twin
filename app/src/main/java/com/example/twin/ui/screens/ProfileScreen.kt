@@ -118,12 +118,25 @@ fun OrbAvatarCircle(
             .then(if (desc != null) Modifier.semantics { contentDescription = desc } else Modifier),
         contentAlignment = Alignment.Center
     ) {
+        val multiColors = if (skin.paletteColors.size >= 2) {
+            skin.paletteColors.map { Color(it) }
+        } else {
+            listOf(Color(skin.primaryHex), Color(skin.secondaryHex))
+        }
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawArc(
-                color = Color(skin.secondaryHex),
-                startAngle = -45f,
-                sweepAngle = 180f,
-                useCenter = true
+            val sweep = 360f / multiColors.size
+            multiColors.forEachIndexed { idx, c ->
+                drawArc(
+                    color = c,
+                    startAngle = -90f + idx * sweep,
+                    sweepAngle = sweep + 1f,
+                    useCenter = true
+                )
+            }
+            // Subtle center badge disc so initial stays legible even on black & white or rainbow skins
+            drawCircle(
+                color = Color(0xCC0F1218),
+                radius = this.size.minDimension * 0.31f
             )
         }
         Text(

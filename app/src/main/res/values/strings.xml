@@ -457,4 +457,17 @@
     <string name="world_retry_btn">Retry</string>
     <string name="score_pending_check">Score pending check</string>
     <string name="score_pending_check_detail">Saved on this device. It will post after verification or a confirming run.</string>
+
+    <!-- Custom Color Studio -->
+    <string name="skins_studio_title">Custom Color Studio</string>
+    <string name="skins_studio_subtitle">Mix any colors, Black &amp; White, or VIBGYOR rainbow.</string>
+    <string name="skins_studio_enable">Use Custom Colors</string>
+    <string name="skins_studio_rainbow">VIBGYOR Rainbow Cycle</string>
+    <string name="skins_studio_rainbow_sub">Animates orbs and trails through the spectrum</string>
+    <string name="skins_studio_orb_a">Orb A Color</string>
+    <string name="skins_studio_orb_b">Orb B Color</string>
+    <string name="skins_studio_hue">Hue</string>
+    <string name="skins_studio_trail">Trail Style</string>
+    <string name="skins_studio_reset">Reset to Skin</string>
+    <string name="skins_studio_presets">Quick Combos</string>
 </resources>

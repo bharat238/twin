@@ -72,21 +72,49 @@ fun BoardCanvas(
     val zonePalettes = remember(
         profile.equippedOrbId,
         colors.isDark,
-        settings.colorBlindPalette
+        settings.colorBlindPalette,
+        settings.customSkinEnabled,
+        settings.customOrbAHex,
+        settings.customOrbBHex
     ) {
         val base = BoardPalettes.basePalette(
             orbId = profile.equippedOrbId,
             darkTheme = colors.isDark,
-            colorBlindMode = settings.colorBlindPalette
+            colorBlindMode = settings.colorBlindPalette,
+            customEnabled = settings.customSkinEnabled,
+            customOrbAHex = settings.customOrbAHex,
+            customOrbBHex = settings.customOrbBHex
         )
         Array(5) { idx ->
             BoardPalettes.forZone(base, idx, colors.isDark, settings.colorBlindPalette)
         }
     }
 
-    val trailStyle = remember(profile.equippedOrbId) {
-        CosmeticCatalog.byId(profile.equippedOrbId)?.trailStyle ?: OrbTrailStyle.DOTS
+    val equippedSkin = remember(profile.equippedOrbId) {
+        CosmeticCatalog.byId(profile.equippedOrbId)
     }
+    val trailStyle = remember(settings.customSkinEnabled, settings.customTrailStyle, equippedSkin) {
+        if (settings.customSkinEnabled) settings.customTrailStyle
+        else equippedSkin?.trailStyle ?: OrbTrailStyle.DOTS
+    }
+    val dynamicPaletteHexes = remember(
+        settings.colorBlindPalette,
+        settings.customSkinEnabled,
+        settings.customRainbowMode,
+        equippedSkin
+    ) {
+        when {
+            settings.colorBlindPalette -> emptyList()
+            settings.customSkinEnabled && settings.customRainbowMode -> CosmeticCatalog.vibgyorHexes
+            !settings.customSkinEnabled && equippedSkin?.isRainbow == true -> CosmeticCatalog.vibgyorHexes
+            !settings.customSkinEnabled && (equippedSkin?.paletteColors?.size ?: 0) >= 3 -> equippedSkin?.paletteColors.orEmpty()
+            else -> emptyList()
+        }
+    }
+    val isRainbowAnimated = !settings.colorBlindPalette && (
+        (settings.customSkinEnabled && settings.customRainbowMode) ||
+            (!settings.customSkinEnabled && equippedSkin?.isRainbow == true)
+        )
 
     // Preallocated geometry values (zero allocations inside draw)
     val barCorner = remember { CornerRadius(Config.BAR_CORNER_RADIUS.toFloat(), Config.BAR_CORNER_RADIUS.toFloat()) }
@@ -282,6 +310,8 @@ fun BoardCanvas(
                                 bestDashEffect = bestDashEffect,
                                 settings = settings,
                                 trailStyle = trailStyle,
+                                dynamicPaletteHexes = dynamicPaletteHexes,
+                                isRainbowAnimated = isRainbowAnimated,
                                 barCorner = barCorner,
                                 ringStroke = ringStroke,
                                 orbOutlineStroke = orbOutlineStroke,
@@ -305,6 +335,8 @@ fun BoardCanvas(
                         bestDashEffect = bestDashEffect,
                         settings = settings,
                         trailStyle = trailStyle,
+                        dynamicPaletteHexes = dynamicPaletteHexes,
+                        isRainbowAnimated = isRainbowAnimated,
                         barCorner = barCorner,
                         ringStroke = ringStroke,
                         orbOutlineStroke = orbOutlineStroke,
@@ -337,6 +369,8 @@ private fun DrawScope.drawBoardContent(
     bestDashEffect: PathEffect,
     settings: GameSettings,
     trailStyle: OrbTrailStyle,
+    dynamicPaletteHexes: List<Long>,
+    isRainbowAnimated: Boolean,
     barCorner: CornerRadius,
     ringStroke: Stroke,
     orbOutlineStroke: Stroke,
@@ -453,6 +487,22 @@ private fun DrawScope.drawBoardContent(
         }
     }
 
+    val colorPhase = if (isRainbowAnimated && !settings.reducedMotion) {
+        ((snap.elapsedPlaySec * 0.28) % 1.0).toFloat()
+    } else {
+        0f
+    }
+    val liveOrbAColor = if (isRainbowAnimated) {
+        BoardPalettes.multiColorAt(dynamicPaletteHexes, colorPhase)
+    } else {
+        pal.orbA
+    }
+    val liveOrbBColor = if (isRainbowAnimated) {
+        BoardPalettes.multiColorAt(dynamicPaletteHexes, colorPhase + 0.5f)
+    } else {
+        pal.orbB
+    }
+
     if (!settings.reducedMotion && snap.trail.count > 0) {
         val trail = snap.trail
         val cap = trail.capacity
@@ -464,12 +514,22 @@ private fun DrawScope.drawBoardContent(
             val rTrail = if (trailStyle == OrbTrailStyle.RIBBON) snap.orbR * (0.4f + 0.5f * frac) else snap.orbR
             val ax = trail.ax[bufIdx].toFloat()
             val bx = trail.bx[bufIdx].toFloat()
-            if (trailStyle == OrbTrailStyle.RINGS) {
-                drawCircle(pal.orbA.copy(alpha = alpha), rTrail, Offset(ax, orbScreenY), style = ringStroke)
-                drawCircle(pal.orbB.copy(alpha = alpha), rTrail, Offset(bx, orbScreenY), style = ringStroke)
+            val trailColorA = if (dynamicPaletteHexes.size >= 3) {
+                BoardPalettes.multiColorAt(dynamicPaletteHexes, colorPhase + (1f - frac) * 0.85f)
             } else {
-                drawCircle(pal.orbA.copy(alpha = alpha), rTrail, Offset(ax, orbScreenY))
-                drawCircle(pal.orbB.copy(alpha = alpha), rTrail, Offset(bx, orbScreenY))
+                liveOrbAColor
+            }
+            val trailColorB = if (dynamicPaletteHexes.size >= 3) {
+                BoardPalettes.multiColorAt(dynamicPaletteHexes, colorPhase + 0.5f + (1f - frac) * 0.85f)
+            } else {
+                liveOrbBColor
+            }
+            if (trailStyle == OrbTrailStyle.RINGS) {
+                drawCircle(trailColorA.copy(alpha = alpha), rTrail, Offset(ax, orbScreenY), style = ringStroke)
+                drawCircle(trailColorB.copy(alpha = alpha), rTrail, Offset(bx, orbScreenY), style = ringStroke)
+            } else {
+                drawCircle(trailColorA.copy(alpha = alpha), rTrail, Offset(ax, orbScreenY))
+                drawCircle(trailColorB.copy(alpha = alpha), rTrail, Offset(bx, orbScreenY))
             }
         }
     }
@@ -481,10 +541,13 @@ private fun DrawScope.drawBoardContent(
     val orbACenter = Offset(snap.orbAX, orbScreenY)
     val orbBCenter = Offset(snap.orbBX, orbScreenY)
 
-    drawCircle(pal.orbA.copy(alpha = orbAlpha), snap.orbR, orbACenter)
+    val notchColorA = if (BoardPalettes.relativeLuminance(liveOrbAColor) > 0.65) Color(0xFF101319) else Color.White
+    val dotColorB = if (BoardPalettes.relativeLuminance(liveOrbBColor) > 0.65) Color(0xFF101319) else Color.White
+
+    drawCircle(liveOrbAColor.copy(alpha = orbAlpha), snap.orbR, orbACenter)
     drawCircle(pal.bar.copy(alpha = orbAlpha * 0.85f), snap.orbR, orbACenter, style = orbOutlineStroke)
     drawArc(
-        color = Color.White.copy(alpha = orbAlpha * 0.92f),
+        color = notchColorA.copy(alpha = orbAlpha * 0.92f),
         startAngle = 120f,
         sweepAngle = 150f,
         useCenter = false,
@@ -493,9 +556,9 @@ private fun DrawScope.drawBoardContent(
         style = notchStroke
     )
 
-    drawCircle(pal.orbB.copy(alpha = orbAlpha), snap.orbR, orbBCenter)
+    drawCircle(liveOrbBColor.copy(alpha = orbAlpha), snap.orbR, orbBCenter)
     drawCircle(pal.bar.copy(alpha = orbAlpha * 0.85f), snap.orbR, orbBCenter, style = orbOutlineStroke)
-    drawCircle(Color.White.copy(alpha = orbAlpha * 0.92f), snap.orbR * 0.30f, orbBCenter)
+    drawCircle(dotColorB.copy(alpha = orbAlpha * 0.92f), snap.orbR * 0.30f, orbBCenter)
 
     if (!settings.reducedMotion) {
         val pPool = snap.particles
@@ -504,7 +567,13 @@ private fun DrawScope.drawBoardContent(
             val p = pPool.items[i]
             if (!p.active) continue
             val t = (p.ageSec / p.lifeSec).toFloat().coerceIn(0f, 1f)
-            val pColor = if (p.lane == 0) pal.orbA else pal.orbB
+            val pColor = if (dynamicPaletteHexes.size >= 3) {
+                BoardPalettes.multiColorAt(dynamicPaletteHexes, colorPhase + i * 0.17f)
+            } else if (p.lane == 0) {
+                liveOrbAColor
+            } else {
+                liveOrbBColor
+            }
             val py = p.y.toFloat() + oyOffset
             when (p.kind) {
                 1 -> {

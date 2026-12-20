@@ -50,7 +50,12 @@ data class GameSettings(
     val playGamesAutoSignInDeclined: Boolean = false,
     val adFreeSource: String = "NONE",
     val adFreeLastVerifiedAtMs: Long = 0L,
-    val lastAdFreeUpsellMs: Long = 0L
+    val lastAdFreeUpsellMs: Long = 0L,
+    val customSkinEnabled: Boolean = false,
+    val customOrbAHex: Long = 0xFFFF5A2E,
+    val customOrbBHex: Long = 0xFF2740FF,
+    val customRainbowMode: Boolean = false,
+    val customTrailStyle: OrbTrailStyle = OrbTrailStyle.RIBBON
 )
 
 data class RunSummary(
@@ -93,5 +98,7 @@ data class OrbSkin(
     val colorBlindSafe: Boolean,
     val primaryHex: Long,
     val secondaryHex: Long,
-    val trailStyle: OrbTrailStyle = OrbTrailStyle.DOTS
+    val trailStyle: OrbTrailStyle = OrbTrailStyle.DOTS,
+    val paletteColors: List<Long> = emptyList(),
+    val isRainbow: Boolean = false
 )

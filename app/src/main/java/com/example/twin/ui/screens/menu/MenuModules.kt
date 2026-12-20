@@ -590,19 +590,25 @@ fun ChallengeFriendCard(
                 }
             }
         }
+        val sendBg = when {
+            isLocked -> if (colors.isDark) com.example.twin.ui.theme.TwinTokens.DarkDisabledBg else com.example.twin.ui.theme.TwinTokens.LightDisabledBg
+            else -> colors.orbB
+        }
+        val sendFg = when {
+            isLocked -> if (colors.isDark) com.example.twin.ui.theme.TwinTokens.DarkDisabledFg else com.example.twin.ui.theme.TwinTokens.LightDisabledFg
+            else -> com.example.twin.ui.theme.readableOnAccent(sendBg)
+        }
         Box(
             modifier = Modifier
                 .defaultMinSize(minWidth = 76.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (isLocked) colors.muted.copy(alpha = 0.55f) else colors.orbB)
-                .border(2.dp, colors.ink, RoundedCornerShape(12.dp))
+                .background(sendBg)
+                .border(2.dp, if (isLocked) colors.muted.copy(alpha = 0.65f) else colors.ink, RoundedCornerShape(12.dp))
                 .clickable(enabled = !inFlight, role = Role.Button, onClick = onSendClick)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .testTag("menu_challenge_send"),
             contentAlignment = Alignment.Center
         ) {
-            val sendBg = if (isLocked) colors.muted.copy(alpha = 0.55f) else colors.orbB
-            val sendFg = if (isLocked) Color.White else com.example.twin.ui.theme.readableOnAccent(sendBg)
             if (inFlight) {
                 CircularProgressIndicator(
                     color = sendFg,
