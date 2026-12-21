@@ -29,7 +29,7 @@ class TwinFirebaseMessagingService : FirebaseMessagingService() {
         val app = applicationContext as? TwinApplication ?: return
         val data = message.data
         val type = data["type"].orEmpty().lowercase()
-        val deepLink = data["deepLink"].orEmpty().ifBlank { defaultDeepLinkFor(type) }
+        val deepLink = sanitizeDeepLink(data["deepLink"], type)
         val title = message.notification?.title ?: data["title"].orEmpty()
         val body = message.notification?.body ?: data["body"].orEmpty()
         if (title.isBlank() || body.isBlank()) return
@@ -63,9 +63,11 @@ class TwinFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     companion object {
+        val ALLOWED_COMPETE_TABS: Set<String> = setOf("world", "friends", "squads")
+
         fun channelForType(type: String): ReminderChannel = when (type.lowercase()) {
             "challenge", "challenge_created" -> ReminderChannel.CHALLENGES
-            "friend_request", "friend_accepted", "friend_passed" -> ReminderChannel.FRIENDS
+            "friend_request", "friend_accepted", "friend_passed", "gift_received" -> ReminderChannel.FRIENDS
             else -> ReminderChannel.REMINDERS
         }
 
@@ -73,15 +75,31 @@ class TwinFirebaseMessagingService : FirebaseMessagingService() {
             "challenge", "challenge_created" -> ReminderKind.CHALLENGE_EXPIRING
             "friend_request" -> ReminderKind.FRIEND_REQUESTS_WAITING
             "friend_passed" -> ReminderKind.FRIEND_PASSED
+            "gift_received" -> ReminderKind.GIFT_RECEIVED
             "world_rank" -> ReminderKind.WORLD_RANK
             else -> ReminderKind.FRIEND_REQUESTS_WAITING
         }
 
         fun defaultDeepLinkFor(type: String): String = when (type.lowercase()) {
-            "challenge", "challenge_created", "friend_request", "friend_accepted", "friend_passed" ->
+            "challenge", "challenge_created", "friend_request", "friend_accepted", "friend_passed", "gift_received" ->
                 "twin://compete?tab=friends"
             "squad" -> "twin://compete?tab=squads"
             else -> "twin://compete?tab=world"
+        }
+
+        fun sanitizeDeepLink(raw: String?, type: String): String {
+            val candidate = raw?.trim().orEmpty()
+            if (candidate.isEmpty()) return defaultDeepLinkFor(type)
+            val parsed = runCatching { android.net.Uri.parse(candidate) }.getOrNull()
+                ?: return defaultDeepLinkFor(type)
+            val scheme = parsed.scheme?.lowercase()
+            val host = parsed.host?.lowercase()
+            val tab = parsed.getQueryParameter("tab")?.lowercase()
+            return if (scheme == "twin" && host == "compete" && tab in ALLOWED_COMPETE_TABS) {
+                "twin://compete?tab=$tab"
+            } else {
+                defaultDeepLinkFor(type)
+            }
         }
     }
 }

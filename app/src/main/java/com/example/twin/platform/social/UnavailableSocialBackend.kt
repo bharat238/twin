@@ -12,6 +12,7 @@ import com.example.twin.domain.social.FriendLookupResult
 import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GiftRecord
 import com.example.twin.domain.social.GoogleSignInResult
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.PassedRivalInfo
@@ -74,6 +75,9 @@ class UnavailableSocialBackend(
 
     private val _incomingChallengeCount = MutableStateFlow(0)
     override val incomingChallengeCount: StateFlow<Int> = _incomingChallengeCount.asStateFlow()
+
+    private val _incomingGiftCount = MutableStateFlow(0)
+    override val incomingGiftCount: StateFlow<Int> = _incomingGiftCount.asStateFlow()
 
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
@@ -238,6 +242,14 @@ class UnavailableSocialBackend(
     override suspend fun syncFcmToken(token: String?): Result<Unit> = unavailable()
 
     override suspend fun clearFcmToken(): Result<Unit> = unavailable()
+
+    override suspend fun sendGift(toUid: String): Result<GiftRecord> = unavailable()
+
+    override suspend fun loadIncomingGifts(forceRefresh: Boolean): Result<List<GiftRecord>> = unavailable()
+
+    override suspend fun loadSentGiftRecipientUidsToday(forceRefresh: Boolean): Result<Set<String>> = unavailable()
+
+    override suspend fun claimGift(giftId: String): Result<GiftRecord> = unavailable()
 
     override suspend fun runBackendSelfTest(): List<BackendSelfTestStep> = listOf(
         BackendSelfTestStep("Backend check", BackendSelfTestStatus.FAIL, unavailableMessage)

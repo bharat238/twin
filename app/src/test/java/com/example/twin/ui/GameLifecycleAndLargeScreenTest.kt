@@ -146,10 +146,16 @@ class GameLifecycleAndLargeScreenTest {
         pump(6)
         composeRule.onNodeWithTag("settings_age_notice", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("settings_privacy_policy_button", useUnmergedTree = true).assertExists()
+        app.container.developerTools.lock()
+        pump(4)
+        composeRule.onNodeWithTag("settings_backend_status_card", useUnmergedTree = true).assertDoesNotExist()
+        app.container.developerTools.unlock()
+        pump(6)
         composeRule.onNodeWithTag("settings_backend_status_card", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("settings_backend_backend_value", useUnmergedTree = true)
             .assertTextContains("Backend: FAKE", substring = true)
         composeRule.onNodeWithTag("settings_backend_last_read_value", useUnmergedTree = true).assertExists()
+        app.container.developerTools.lock()
 
         // Switch to GameScreen on wide 840x600dp window and verify canvas + HUD + active play
         activeScreen = "game"

@@ -991,3 +991,170 @@ test('F3: decoupled showOnWorldBoard vs discoverable and non-PII worldScores cou
   await assertSucceeds(alice.doc('worldScores/alice').delete());
 });
 
+test('P3: users/{uid} rejects zero duration for positive score, spoofed uid, mutable friendCode/flagged, rewound bestServerAt, invalid lifetimeRuns, and private PII fields', async () => {
+  const alice = authedDb('alice');
+  const baseUser = (overrides = {}) => ({
+    uid: 'alice',
+    name: 'Alice',
+    nameLower: 'alice',
+    discoverable: false,
+    showOnWorldBoard: false,
+    country: 'US',
+    avatarOrb: 'orb_classic',
+    friendCode: 'TW-ALICE1',
+    best: 10,
+    weekId: '2026-W51',
+    weekBest: 10,
+    lifetimeRuns: 3,
+    bestDurationMs: 4_000,
+    bestServerAt: FieldValue.serverTimestamp(),
+    ...overrides
+  });
+
+  // Positive score with duration == 0 is rejected
+  await assertFails(alice.doc('users/alice').set(baseUser({ best: 10, weekBest: 10, bestDurationMs: 0 })));
+  await assertFails(alice.doc('users/alice').set(baseUser({ best: 10, weekBest: 10, bestDurationMs: 2_999 })));
+
+  // Spoofed uid on create is rejected
+  await assertFails(alice.doc('users/alice').set(baseUser({ uid: 'bob' })));
+
+  // Setting flagged on create is rejected
+  await assertFails(alice.doc('users/alice').set(baseUser({ flagged: false })));
+  await assertFails(alice.doc('users/alice').set(baseUser({ flagged: true })));
+
+  // Negative or non-int lifetimeRuns is rejected
+  await assertFails(alice.doc('users/alice').set(baseUser({ lifetimeRuns: -1 })));
+  await assertFails(alice.doc('users/alice').set(baseUser({ lifetimeRuns: '3' })));
+
+  // Private/PII fields on public users/{uid} are rejected on create
+  await assertFails(alice.doc('users/alice').set(baseUser({ email: 'alice@example.com' })));
+  await assertFails(alice.doc('users/alice').set(baseUser({ fcmToken: 'tok_123' })));
+  await assertFails(alice.doc('users/alice').set(baseUser({ token: 'tok_123' })));
+
+  // Forged bestServerAt timestamp on create is rejected
+  await assertFails(
+    alice.doc('users/alice').set(baseUser({ bestServerAt: Timestamp.fromMillis(Date.now() - 86_400_000) }))
+  );
+
+  // Owner mismatch on create is rejected; score == 0 with duration == 0 succeeds for owner
+  await assertFails(alice.doc('users/zero').set(baseUser({
+    uid: 'zero', best: 0, weekBest: 0, bestDurationMs: 0, bestServerAt: FieldValue.serverTimestamp()
+  })));
+
+  const zeroUser = authedDb('zero');
+  await assertSucceeds(zeroUser.doc('users/zero').set(baseUser({
+    uid: 'zero', best: 0, weekBest: 0, bestDurationMs: 0, bestServerAt: FieldValue.serverTimestamp()
+  })));
+  await assertSucceeds(alice.doc('users/alice').set(baseUser()));
+
+  // Update rejections: spoofed uid, changing friendCode, setting flagged, rewinding/faking bestServerAt, PII fields
+  await assertFails(alice.doc('users/alice').update({ uid: 'bob' }));
+  await assertFails(alice.doc('users/alice').update({ friendCode: 'TW-OTHER1' }));
+  await assertFails(alice.doc('users/alice').update({ flagged: true }));
+  await assertFails(alice.doc('users/alice').update({ lifetimeRuns: -2 }));
+  await assertFails(alice.doc('users/alice').update({ email: 'alice@example.com' }));
+  await assertFails(alice.doc('users/alice').update({ fcmToken: 'tok_456' }));
+  await assertFails(alice.doc('users/alice').update({ token: 'tok_456' }));
+  await assertFails(alice.doc('users/alice').update({ bestServerAt: Timestamp.fromMillis(1_000) }));
+
+  // Clearing a moderator-set flagged bit is rejected
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('users/alice').update({ flagged: true });
+  });
+  await assertFails(alice.doc('users/alice').update({ flagged: false }));
+  await assertSucceeds(alice.doc('users/alice').update({ name: 'Alice2', nameLower: 'alice2', flagged: true }));
+
+  // worldScores rejects extra private/PII fields
+  await assertFails(alice.doc('worldScores/alice').set({
+    best: 10,
+    weekBest: 10,
+    weekId: '2026-W51',
+    country: 'US',
+    showOnWorldBoard: false,
+    email: 'alice@example.com'
+  }));
+  await assertFails(alice.doc('worldScores/alice').set({
+    best: 10,
+    weekBest: 10,
+    weekId: '2026-W51',
+    country: 'US',
+    showOnWorldBoard: false,
+    fcmToken: 'tok_456'
+  }));
+});
+
+test('P6: gifts enforces mutual friends, server day key, exact coinAmount 25, single daily send, and single claim by receiver', async () => {
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+  const charlie = authedDb('charlie');
+  const now = new Date();
+  const dayKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
+  const giftId = `alice_bob_${dayKey}`;
+
+  // Seed mutual friendship between alice and bob only
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const admin = ctx.firestore();
+    await admin.doc('users/alice/friends/bob').set({ uid: 'bob', addedAtMs: Date.now() });
+    await admin.doc('users/bob/friends/alice').set({ uid: 'alice', addedAtMs: Date.now() });
+  });
+
+  const baseGift = (overrides = {}) => ({
+    fromUid: 'alice',
+    toUid: 'bob',
+    fromName: 'Alice',
+    fromOrb: 'orb_classic',
+    dayKey,
+    coinAmount: 25,
+    status: 'PENDING',
+    createdAtMs: Date.now(),
+    ...overrides
+  });
+
+  // Non-mutual / stranger rejected
+  await assertFails(alice.doc(`gifts/alice_charlie_${dayKey}`).set(baseGift({ toUid: 'charlie' })));
+  // Self-gift rejected
+  await assertFails(alice.doc(`gifts/alice_alice_${dayKey}`).set(baseGift({ toUid: 'alice' })));
+  // Inflated coinAmount rejected
+  await assertFails(alice.doc(giftId).set(baseGift({ coinAmount: 100 })));
+  // Spoofed dayKey rejected
+  await assertFails(alice.doc(`gifts/alice_bob_2099-01-01`).set(baseGift({ dayKey: '2099-01-01' })));
+  // Extra field rejected
+  await assertFails(alice.doc(giftId).set(baseGift({ extra: 'nope' })));
+
+  // Valid mutual-friend gift succeeds
+  await assertSucceeds(alice.doc(giftId).set(baseGift()));
+
+  // Duplicate gift on same day fails (create-only doc ID)
+  await assertFails(alice.doc(giftId).set(baseGift()));
+
+  // Exact Kotlin query shapes succeed for owner/receiver; stranger denied
+  await assertSucceeds(
+    bob.collection('gifts')
+      .where('toUid', '==', 'bob')
+      .where('status', '==', 'PENDING')
+      .orderBy('createdAtMs', 'desc')
+      .limit(20)
+      .get()
+  );
+  await assertSucceeds(
+    alice.collection('gifts')
+      .where('fromUid', '==', 'alice')
+      .where('dayKey', '==', dayKey)
+      .limit(50)
+      .get()
+  );
+  await assertFails(charlie.collection('gifts').limit(20).get());
+
+  // Sender and stranger cannot claim bob's gift
+  await assertFails(alice.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+  await assertFails(charlie.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+
+  // Bob claims once; second claim fails
+  await assertSucceeds(bob.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+  await assertFails(bob.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+
+  // Cleanup delete allowed for receiver/sender only
+  await assertFails(charlie.doc(giftId).delete());
+  await assertSucceeds(bob.doc(giftId).delete());
+});
+

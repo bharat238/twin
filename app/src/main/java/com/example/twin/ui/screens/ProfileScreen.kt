@@ -83,6 +83,8 @@ import com.example.twin.domain.social.NicknameValidator
 import com.example.twin.domain.social.SocialErrorReason
 import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.WeekClock
+import com.example.twin.platform.share.ShareCardLauncher
+import com.example.twin.platform.share.ShareCardSpec
 import com.example.twin.platform.social.GoogleIdTokenOutcome
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinButton
@@ -189,6 +191,7 @@ fun CreateProfileForm(
     defaultOrb: String,
     onCreated: () -> Unit,
     onRestored: ((String) -> Unit)? = null,
+    isGoogleLinked: Boolean = false,
     actionScope: CoroutineScope? = null,
     modifier: Modifier = Modifier
 ) {
@@ -210,6 +213,7 @@ fun CreateProfileForm(
     var googleBusy by remember { mutableStateOf(false) }
     var googleError by remember { mutableStateOf<String?>(null) }
     var googleConnectedNeedsProfile by remember { mutableStateOf(false) }
+    val showGoogleConnectedBadge = googleConnectedNeedsProfile || isGoogleLinked
     var collisionPrompt by remember { mutableStateOf<GoogleSignInResult.CollisionNeedsSwitch?>(null) }
 
     val validation = remember(nickname, blockedWords) { NicknameValidator.validate(nickname, blockedWords) }
@@ -289,7 +293,7 @@ fun CreateProfileForm(
                 modifier = Modifier.testTag("profile_coins_local_notice")
             )
             Spacer(Modifier.height(8.dp))
-            if (googleConnectedNeedsProfile) {
+            if (showGoogleConnectedBadge) {
                 TwinChip(
                     text = stringResource(R.string.google_signin_connected_badge),
                     containerColor = colors.laneB,
@@ -341,7 +345,7 @@ fun CreateProfileForm(
                 }
             }
         }
-        if (!googleConnectedNeedsProfile) {
+        if (!showGoogleConnectedBadge) {
             Text(
                 text = stringResource(R.string.google_signin_or_without),
                 style = MaterialTheme.typography.labelMedium,
@@ -647,6 +651,7 @@ fun ProfileScreen(
                             showPostCreateCodePrompt = false
                             restoredBannerMessage = context.getString(R.string.google_account_restored_banner, restoredName)
                         },
+                        isGoogleLinked = localState.isGoogleLinked,
                         actionScope = scope
                     )
                 }
@@ -827,11 +832,16 @@ fun ProfileScreen(
                                     link,
                                     prof.name
                                 )
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, msg)
-                                }
-                                runCatching { context.startActivity(Intent.createChooser(intent, context.getString(R.string.profile_share_invite))) }
+                                ShareCardLauncher.share(
+                                    context = context,
+                                    spec = ShareCardSpec.FriendInviteCard(
+                                        playerName = prof.name,
+                                        friendCode = prof.friendCode,
+                                        bestScore = shareScore
+                                    ),
+                                    message = msg,
+                                    chooserTitle = context.getString(R.string.profile_share_invite)
+                                )
                             },
                             modifier = Modifier.weight(1f),
                             testTag = "profile_share_invite_button"

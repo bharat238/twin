@@ -2,7 +2,8 @@ export type PushType =
   | "challenge_created"
   | "friend_request"
   | "friend_accepted"
-  | "friend_passed";
+  | "friend_passed"
+  | "gift_received";
 
 export interface FcmPrefsDoc {
   token?: string;
@@ -51,6 +52,8 @@ export function collapseKeyForType(type: PushType): string {
       return "twin_friend_request";
     case "friend_passed":
       return "twin_friend_passed";
+    case "gift_received":
+      return "twin_gift";
   }
 }
 
@@ -65,13 +68,17 @@ export function evaluatePushEligibility(params: {
   prefs: FcmPrefsDoc | undefined;
   rate: PushRateDoc | undefined;
   nowMs: number;
+  isBlocked?: boolean;
 }): { allowed: boolean; reason?: string; dayKey: string; nextCount: number } {
-  const { type, actorUid, recipientUid, prefs, rate, nowMs } = params;
+  const { type, actorUid, recipientUid, prefs, rate, nowMs, isBlocked } = params;
   const tzOffset = prefs?.tzOffsetMinutes ?? 0;
   const { hour24, dayKey } = localTimeInfo(nowMs, tzOffset);
 
   if (!recipientUid || actorUid === recipientUid) {
     return { allowed: false, reason: "self_action", dayKey, nextCount: rate?.count ?? 0 };
+  }
+  if (isBlocked) {
+    return { allowed: false, reason: "blocked", dayKey, nextCount: rate?.count ?? 0 };
   }
   if (!prefs?.token || prefs.token.trim().length === 0) {
     return { allowed: false, reason: "missing_token", dayKey, nextCount: rate?.count ?? 0 };

@@ -1,6 +1,8 @@
 package com.example.twin.ui.screens
 
 import android.content.Intent
+import com.example.twin.platform.share.ShareCardLauncher
+import com.example.twin.platform.share.ShareCardSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -82,6 +84,7 @@ import com.example.twin.domain.social.FriendRequest
 import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GiftRecord
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
@@ -233,18 +236,7 @@ fun CompeteScreen(
                     }
                 )
 
-                if (BuildConfig.DEBUG && !container.socialBackend.isRealBackend && container.socialBackend.isAvailable) {
-                    TwinCard(
-                        containerColor = colors.laneA,
-                        modifier = Modifier.testTag("local_test_mode_banner")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.local_test_mode_banner),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.ink
-                        )
-                    }
-                }
+                container.developerTools.CompeteBanner(container = container)
 
                 TwinSegmentedControl(
                     options = listOf(
@@ -475,6 +467,12 @@ private fun FriendsTabBody(
     var challenges by remember { mutableStateOf<List<ChallengeRecord>>(emptyList()) }
     var challengesLoadFailed by remember { mutableStateOf(false) }
     var challengeBusyUid by remember { mutableStateOf<String?>(null) }
+    var incomingGifts by remember { mutableStateOf<List<GiftRecord>>(emptyList()) }
+    var sentGiftUids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var giftsLoading by remember { mutableStateOf(true) }
+    var giftsLoadFailed by remember { mutableStateOf(false) }
+    var busyGiftId by remember { mutableStateOf<String?>(null) }
+    var sendingGiftUid by remember { mutableStateOf<String?>(null) }
     var nameQuery by remember { mutableStateOf("") }
     var searchNonce by remember { mutableIntStateOf(0) }
     var searchLoading by remember { mutableStateOf(false) }
@@ -535,8 +533,40 @@ private fun FriendsTabBody(
         }
     }
 
+    fun triggerSendGift(entry: FriendEntry) {
+        container.audioEngine.playUiTap()
+        if (sendingGiftUid != null || entry.uid in sentGiftUids) return
+        sendingGiftUid = entry.uid
+        scope.launch {
+            container.socialBackend.sendGift(entry.uid)
+                .onSuccess { gift ->
+                    sentGiftUids = sentGiftUids + entry.uid
+                    snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.gifts_sent_toast, gift.coinAmount, entry.name),
+                        duration = SnackbarDuration.Short
+                    )
+                }
+                .onFailure { err ->
+                    val reason = (err as? SocialException)?.reason
+                    val msg = when (reason) {
+                        SocialErrorReason.FRIEND_REQUIRED -> context.getString(R.string.gifts_mutual_required)
+                        SocialErrorReason.ALREADY_REQUESTED -> {
+                            sentGiftUids = sentGiftUids + entry.uid
+                            context.getString(R.string.gifts_already_sent_today)
+                        }
+                        SocialErrorReason.RATE_LIMITED -> context.getString(R.string.gifts_daily_limit)
+                        SocialErrorReason.NETWORK_ERROR -> context.getString(R.string.gifts_offline)
+                        else -> err.message ?: context.getString(R.string.gifts_offline)
+                    }
+                    snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                }
+            sendingGiftUid = null
+        }
+    }
+
     LaunchedEffect(hasProfile, metric, refreshNonce) {
         loadingFriends = true
+        giftsLoading = true
         val force = refreshNonce > 0
         val reqRes = container.socialBackend.loadFriendRequests(forceRefresh = force)
         reqRes.onSuccess { reqs ->
@@ -551,6 +581,16 @@ private fun FriendsTabBody(
         val chRes = container.socialBackend.loadMyChallenges(forceRefresh = force)
         challengesLoadFailed = chRes.isFailure || res.isFailure
         challenges = chRes.getOrDefault(emptyList())
+        val giftRes = container.socialBackend.loadIncomingGifts(forceRefresh = force)
+        giftRes.onSuccess {
+            incomingGifts = it
+            giftsLoadFailed = false
+        }.onFailure {
+            giftsLoadFailed = true
+        }
+        container.socialBackend.loadSentGiftRecipientUidsToday(forceRefresh = force)
+            .onSuccess { sentGiftUids = it }
+        giftsLoading = false
         loadingFriends = false
     }
 
@@ -940,15 +980,16 @@ private fun FriendsTabBody(
                     } else {
                         context.getString(R.string.friend_share_message, code, link)
                     }
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, msg)
-                    }
-                    runCatching {
-                        context.startActivity(
-                            Intent.createChooser(intent, context.getString(R.string.profile_share_invite))
-                        )
-                    }
+                    ShareCardLauncher.share(
+                        context = context,
+                        spec = ShareCardSpec.FriendInviteCard(
+                            playerName = myName,
+                            friendCode = code,
+                            bestScore = myBestScore
+                        ),
+                        message = msg,
+                        chooserTitle = context.getString(R.string.profile_share_invite)
+                    )
                 },
                 style = TwinButtonStyle.SECONDARY,
                 modifier = Modifier.weight(1f),
@@ -1098,11 +1139,14 @@ private fun FriendsTabBody(
                         rank = index + 1,
                         entry = entry,
                         challengeBusy = challengeBusyUid == entry.uid,
+                        giftBusy = sendingGiftUid == entry.uid,
+                        sentGiftToday = entry.uid in sentGiftUids,
                         onInspect = {
                             container.audioEngine.playUiTap()
                             detailTarget = entry.uid to FriendRequestSource.CODE
                         },
                         onChallenge = { triggerFriendChallenge(entry) },
+                        onSendGift = { triggerSendGift(entry) },
                         onRemove = { confirmRemoveEntry = entry },
                         onBlock = { confirmBlockEntry = entry },
                         onReport = { reportTargetEntry = entry }
@@ -1145,6 +1189,144 @@ private fun FriendsTabBody(
     val finishedViews = remember(challengeViews) {
         challengeViews.filter {
             it.waitingFor == ChallengeWaitingFor.DONE || it.expired
+        }
+    }
+
+    TwinCard(modifier = Modifier.testTag("compete_gifts_section")) {
+        Text(
+            text = stringResource(R.string.gifts_section_title).uppercase(),
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.ink
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = stringResource(R.string.gifts_local_coins_note),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.muted
+        )
+        Spacer(Modifier.height(8.dp))
+        when {
+            giftsLoading && incomingGifts.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("gifts_loading"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.orbA, modifier = Modifier.size(28.dp))
+                }
+            }
+            giftsLoadFailed && incomingGifts.isEmpty() -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.gifts_offline),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("gifts_offline_error")
+                    )
+                    TextButton(
+                        onClick = { onRefresh() },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("gifts_retry_button")
+                    ) {
+                        Text(stringResource(R.string.friends_search_retry).uppercase(), color = colors.orbA)
+                    }
+                }
+            }
+            incomingGifts.isEmpty() -> {
+                Text(
+                    text = stringResource(R.string.gifts_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    modifier = Modifier.testTag("gifts_empty_text")
+                )
+            }
+            else -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    incomingGifts.forEach { gift ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.bg)
+                                .border(1.5.dp, colors.ink, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("gift_row_${gift.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OrbAvatarCircle(
+                                orbId = gift.fromOrb,
+                                label = gift.fromName,
+                                size = 38.dp,
+                                desc = gift.fromName
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.gifts_from_label, gift.fromName),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = stringResource(R.string.gifts_reward_amount, gift.coinAmount),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.orbB
+                                )
+                            }
+                            TwinButton(
+                                text = stringResource(R.string.gifts_claim_btn),
+                                onClick = {
+                                    if (busyGiftId != null) return@TwinButton
+                                    container.audioEngine.playUiTap()
+                                    busyGiftId = gift.id
+                                    scope.launch {
+                                        container.socialBackend.claimGift(gift.id)
+                                            .onSuccess { claimed ->
+                                                val credited = container.twinRepository.addGiftCoins(claimed.coinAmount)
+                                                container.audioEngine.playUnlock()
+                                                incomingGifts = incomingGifts.filterNot { it.id == claimed.id }
+                                                snackbarHostState.showSnackbar(
+                                                    message = context.getString(
+                                                        R.string.gifts_claimed_toast,
+                                                        credited,
+                                                        claimed.fromName
+                                                    ),
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                            }
+                                            .onFailure { err ->
+                                                val reason = (err as? SocialException)?.reason
+                                                if (reason == SocialErrorReason.ALREADY_ADDED) {
+                                                    incomingGifts = incomingGifts.filterNot { it.id == gift.id }
+                                                }
+                                                snackbarHostState.showSnackbar(
+                                                    message = err.message ?: context.getString(R.string.gifts_offline),
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                            }
+                                        busyGiftId = null
+                                    }
+                                },
+                                enabled = busyGiftId == null,
+                                minHeight = 48.dp,
+                                modifier = Modifier.width(104.dp),
+                                testTag = "gift_claim_${gift.id}"
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1449,8 +1631,11 @@ private fun FriendStandingRow(
     rank: Int,
     entry: FriendEntry,
     challengeBusy: Boolean,
+    giftBusy: Boolean,
+    sentGiftToday: Boolean,
     onInspect: () -> Unit,
     onChallenge: () -> Unit,
+    onSendGift: () -> Unit,
     onRemove: () -> Unit,
     onBlock: () -> Unit,
     onReport: () -> Unit
@@ -1580,15 +1765,28 @@ private fun FriendStandingRow(
         if (!entry.isMe) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                TwinButton(
+                    text = if (sentGiftToday) {
+                        stringResource(R.string.gifts_sent_today)
+                    } else {
+                        stringResource(R.string.gifts_send_btn)
+                    },
+                    onClick = onSendGift,
+                    enabled = !giftBusy && !sentGiftToday,
+                    style = TwinButtonStyle.SECONDARY,
+                    minHeight = 48.dp,
+                    modifier = Modifier.weight(0.85f),
+                    testTag = "friend_gift_${entry.uid}"
+                )
                 TwinButton(
                     text = stringResource(R.string.friend_challenge_btn),
                     onClick = onChallenge,
                     enabled = !challengeBusy,
                     style = TwinButtonStyle.SECONDARY,
                     minHeight = 48.dp,
-                    modifier = Modifier.widthIn(min = 128.dp),
+                    modifier = Modifier.weight(1.15f),
                     testTag = "friend_challenge_${entry.uid}"
                 )
             }

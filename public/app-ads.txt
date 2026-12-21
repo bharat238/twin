@@ -1,0 +1,3 @@
+# TODO: Replace this placeholder line with your real AdMob app-ads.txt entry from:
+# AdMob -> Apps -> View all apps -> app-ads.txt
+# Format: google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0

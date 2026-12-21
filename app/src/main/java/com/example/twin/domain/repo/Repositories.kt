@@ -33,5 +33,6 @@ interface TwinRepository {
     suspend fun purchaseOrbSkin(orbId: String): Boolean
     suspend fun equipOrbSkin(orbId: String)
     suspend fun syncChallengeWinMilestone(totalWins: Int): Boolean
+    suspend fun addGiftCoins(amount: Int): Int
     suspend fun resetLocalProgress()
 }

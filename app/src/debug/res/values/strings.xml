@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Debug-only developer tools strings (excluded from release builds) -->
+    <string name="settings_dev_options_title">Developer options</string>
+    <string name="settings_dev_hud_toggle">Show FPS HUD overlay</string>
+    <string name="settings_dev_hide_btn">Hide developer options</string>
+    <string name="settings_dev_unlocked_hint">Developer options unlocked for this session</string>
+
+    <string name="settings_notif_test_btn">Send test notification (Debug)</string>
+    <string name="settings_notif_test_sent">Test notification sent</string>
+    <string name="settings_notif_test_blocked">Permission required — enable notifications first</string>
+    <string name="notif_test_title">Twin Test Notification</string>
+    <string name="notif_test_body">Notifications are working! Tap to open Compete.</string>
+
+    <string name="settings_backend_status_title">Backend Status (Debug)</string>
+    <string name="settings_backend_label">Backend</string>
+    <string name="settings_backend_value_format">Backend: %1$s (real=%2$s)</string>
+    <string name="settings_backend_project_label">Firebase project</string>
+    <string name="settings_backend_uid_label">UID prefix</string>
+    <string name="settings_backend_appcheck_label">App Check</string>
+    <string name="settings_backend_error_label">Last error</string>
+    <string name="settings_backend_last_read_label">Last successful read</string>
+    <string name="settings_backend_last_read_just_now">Just now</string>
+    <string name="settings_backend_last_read_seconds">%1$ds ago</string>
+    <string name="settings_backend_last_read_minutes">%1$dm ago</string>
+    <string name="settings_backend_last_read_hours">%1$dh ago</string>
+    <string name="settings_backend_none">None</string>
+    <string name="settings_backend_selftest_btn">Self-test</string>
+    <string name="settings_backend_selftest_running">Running…</string>
+    <string name="local_test_mode_banner">Local test mode - friends on other phones will not see you</string>
+</resources>

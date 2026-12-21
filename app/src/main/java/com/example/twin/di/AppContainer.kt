@@ -35,6 +35,8 @@ import com.example.twin.platform.social.FirebaseSocialBackend
 import com.example.twin.platform.social.GoogleIdTokenProvider
 import com.example.twin.platform.social.SocialBackend
 import com.example.twin.platform.social.UnavailableSocialBackend
+import com.example.twin.ui.debug.DefaultDeveloperTools
+import com.example.twin.ui.debug.DeveloperTools
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,7 +56,8 @@ class AppContainer(
     val useRealBilling: Boolean = BuildConfig.ENABLE_REAL_BILLING,
     val useRealPlayGames: Boolean = BuildConfig.ENABLE_REAL_PLAY_GAMES,
     val useRealSocial: Boolean = BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL,
-    val isReleaseBuild: Boolean = !BuildConfig.DEBUG
+    val isReleaseBuild: Boolean = !BuildConfig.DEBUG,
+    val developerTools: DeveloperTools = DefaultDeveloperTools
 ) {
     constructor(context: Context, useRealSdks: Boolean) : this(
         context = context,
@@ -62,7 +65,8 @@ class AppContainer(
         useRealBilling = useRealSdks && BuildConfig.ENABLE_REAL_BILLING,
         useRealPlayGames = useRealSdks && BuildConfig.ENABLE_REAL_PLAY_GAMES,
         useRealSocial = useRealSdks && BuildConfig.HAS_GOOGLE_SERVICES_JSON && BuildConfig.ENABLE_REAL_SOCIAL,
-        isReleaseBuild = !BuildConfig.DEBUG
+        isReleaseBuild = !BuildConfig.DEBUG,
+        developerTools = DefaultDeveloperTools
     )
 
     private val appContext = context.applicationContext

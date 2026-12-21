@@ -10,6 +10,7 @@ import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.SocialErrorReason
 import com.example.twin.domain.social.SocialException
 import com.example.twin.platform.notifications.ReminderChannel
+import com.example.twin.platform.notifications.ReminderKind
 import com.example.twin.platform.notifications.TwinFirebaseMessagingService
 import com.example.twin.platform.notifications.TwinNotificationHelper
 import com.example.twin.platform.notifications.TwinReminderPolicy
@@ -89,9 +90,36 @@ class PushAndNotificationsTest {
         assertEquals(ReminderChannel.FRIENDS, TwinFirebaseMessagingService.channelForType("friend_request"))
         assertEquals(ReminderChannel.FRIENDS, TwinFirebaseMessagingService.channelForType("friend_accepted"))
         assertEquals(ReminderChannel.FRIENDS, TwinFirebaseMessagingService.channelForType("friend_passed"))
+        assertEquals(ReminderChannel.FRIENDS, TwinFirebaseMessagingService.channelForType("gift_received"))
+        assertEquals(ReminderKind.GIFT_RECEIVED, TwinFirebaseMessagingService.kindForType("gift_received"))
         assertEquals("twin://compete?tab=friends", TwinFirebaseMessagingService.defaultDeepLinkFor("challenge_created"))
+        assertEquals("twin://compete?tab=friends", TwinFirebaseMessagingService.defaultDeepLinkFor("gift_received"))
         assertEquals("twin://compete?tab=squads", TwinFirebaseMessagingService.defaultDeepLinkFor("squad"))
         assertEquals("twin://compete?tab=world", TwinFirebaseMessagingService.defaultDeepLinkFor("world_rank"))
+    }
+
+    @Test
+    fun fcmServiceSanitizeDeepLink_allowsOnlyValidCompeteTabs() {
+        assertEquals(
+            "twin://compete?tab=squads",
+            TwinFirebaseMessagingService.sanitizeDeepLink("twin://compete?tab=squads", "friend_request")
+        )
+        assertEquals(
+            "twin://compete?tab=friends",
+            TwinFirebaseMessagingService.sanitizeDeepLink("twin://compete?tab=friends&extra=ignored", "world_rank")
+        )
+        assertEquals(
+            "twin://compete?tab=friends",
+            TwinFirebaseMessagingService.sanitizeDeepLink("https://evil.example/phish", "gift_received")
+        )
+        assertEquals(
+            "twin://compete?tab=squads",
+            TwinFirebaseMessagingService.sanitizeDeepLink("twin://compete?tab=unknown", "squad")
+        )
+        assertEquals(
+            "twin://compete?tab=friends",
+            TwinFirebaseMessagingService.sanitizeDeepLink("   ", "challenge_created")
+        )
     }
 
     @Test

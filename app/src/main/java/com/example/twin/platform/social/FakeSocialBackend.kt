@@ -21,7 +21,10 @@ import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestStatus
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GiftRecord
+import com.example.twin.domain.social.GiftStatus
 import com.example.twin.domain.social.GoogleSignInResult
+import com.example.twin.domain.social.UtcDayClock
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
@@ -79,6 +82,7 @@ class FakeSocialWorld {
     internal val privateDocsByUid = LinkedHashMap<String, LinkedHashMap<String, Map<String, Any?>>>()
     internal val bestServerAtMsByUid = LinkedHashMap<String, Long>()
     internal val bestRunHashByUid = LinkedHashMap<String, String>()
+    internal val gifts = LinkedHashMap<String, GiftRecord>()
     val submittedReports = mutableListOf<Triple<String, String, ReportReason>>()
 
     internal data class FakeFcmDoc(
@@ -154,6 +158,9 @@ class FakeSocialBackend(
 
     private val _incomingChallengeCount = MutableStateFlow(0)
     override val incomingChallengeCount: StateFlow<Int> = _incomingChallengeCount.asStateFlow()
+
+    private val _incomingGiftCount = MutableStateFlow(0)
+    override val incomingGiftCount: StateFlow<Int> = _incomingGiftCount.asStateFlow()
 
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
@@ -706,8 +713,17 @@ class FakeSocialBackend(
         if (idToken.isBlank()) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Could not re-authenticate account"))
         }
-        forceNextDeleteRequiresReauth = false
         val cur = store.current()
+        val linkedToken = if (cur.uid.isNotBlank()) world.uidToGoogleToken[cur.uid] else null
+        if (linkedToken != null && linkedToken != idToken) {
+            return@withLock Result.failure(
+                SocialException(
+                    SocialErrorReason.REAUTH_REQUIRED,
+                    "Please choose the same Google account linked to this profile."
+                )
+            )
+        }
+        forceNextDeleteRequiresReauth = false
         val resolvedUid = cur.uid.ifBlank { world.googleTokenToUid[idToken].orEmpty() }
         val resolvedPlayer = if (resolvedUid.isNotBlank()) usersByUid[resolvedUid] else null
         val resolvedCode = cur.friendCode.ifBlank { resolvedPlayer?.friendCode.orEmpty() }
@@ -763,6 +779,7 @@ class FakeSocialBackend(
         _pendingRequestPreviewName.value = null
         _outgoingPendingUids.value = emptySet()
         _incomingChallengeCount.value = 0
+        _incomingGiftCount.value = 0
     }
 
     override suspend fun signInOrLinkWithGoogle(
@@ -809,12 +826,11 @@ class FakeSocialBackend(
                 }
             }
 
-            if (confirmSwitch || (cur.uid.isNotBlank() && existingGoogleUid != cur.uid)) {
-                clearInMemoryStateLocked()
-                store.clearIdentityAndCaches()
-            }
-
             if (existingGoogleUid == null) {
+                if (confirmSwitch || cur.uid.isNotBlank()) {
+                    clearInMemoryStateLocked()
+                    store.clearIdentityAndCaches()
+                }
                 val newUid = "fake_${UUID.randomUUID().toString().replace("-", "").take(12)}"
                 world.googleTokenToUid[idToken] = newUid
                 world.uidToGoogleToken[newUid] = idToken
@@ -823,6 +839,10 @@ class FakeSocialBackend(
                 updateBackendStatus(uid = newUid, clearError = true)
                 Result.success(GoogleSignInResult.NeedsNewProfile(newUid))
             } else {
+                if (confirmSwitch || (cur.uid.isNotBlank() && existingGoogleUid != cur.uid)) {
+                    clearInMemoryStateLocked()
+                    store.clearIdentityAndCaches()
+                }
                 val cloudPlayer = usersByUid[existingGoogleUid]
                 if (cloudPlayer == null) {
                     store.update { it.copy(uid = existingGoogleUid, isGoogleLinked = true) }
@@ -2497,6 +2517,106 @@ class FakeSocialBackend(
         }
         memoryFriendsCache = null
         memoryWorldCache.clear()
+    }
+
+    override suspend fun sendGift(toUid: String): Result<GiftRecord> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (!cur.hasProfile() || cur.uid.isBlank()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Create a profile first"))
+        }
+        if (toUid.isBlank()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Player not found"))
+        }
+        if (toUid == cur.uid) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Cannot gift yourself"))
+        }
+        if (toUid in cur.blockedUids) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "Player is blocked"))
+        }
+        val iHaveThem = toUid in friendEdges[cur.uid].orEmpty()
+        val theyHaveMe = cur.uid in friendEdges[toUid].orEmpty()
+        if (!iHaveThem || !theyHaveMe) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.FRIEND_REQUIRED, "You can only gift mutual friends"))
+        }
+        val now = nowMs()
+        val dayKey = UtcDayClock.dayKey(now)
+        val giftId = UtcDayClock.giftId(cur.uid, toUid, dayKey)
+        if (world.gifts.containsKey(giftId)) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.ALREADY_REQUESTED, "Already sent a gift to this friend today"))
+        }
+        val sentCountToday = world.gifts.values.count { it.fromUid == cur.uid && it.dayKey == dayKey }
+        if (sentCountToday >= SocialConfig.GIFT_MAX_SENDS_PER_DAY) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.RATE_LIMITED, "Daily gift limit reached"))
+        }
+        val record = GiftRecord(
+            id = giftId,
+            fromUid = cur.uid,
+            toUid = toUid,
+            fromName = cur.nickname,
+            fromOrb = cur.avatarOrb,
+            dayKey = dayKey,
+            coinAmount = SocialConfig.GIFT_COIN_AMOUNT,
+            status = GiftStatus.PENDING,
+            createdAtMs = now
+        )
+        world.gifts[giftId] = record
+        Result.success(record)
+    }
+
+    override suspend fun loadIncomingGifts(forceRefresh: Boolean): Result<List<GiftRecord>> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (cur.uid.isBlank()) {
+            return@withLock Result.success(emptyList())
+        }
+        val list = world.gifts.values
+            .filter { it.toUid == cur.uid && it.status == GiftStatus.PENDING && it.fromUid !in cur.blockedUids }
+            .sortedByDescending { it.createdAtMs }
+            .take(SocialConfig.GIFT_LIST_LIMIT)
+        _incomingGiftCount.value = list.size
+        Result.success(list)
+    }
+
+    override suspend fun loadSentGiftRecipientUidsToday(forceRefresh: Boolean): Result<Set<String>> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (cur.uid.isBlank()) {
+            return@withLock Result.success(emptySet())
+        }
+        val dayKey = UtcDayClock.dayKey(nowMs())
+        val sent = world.gifts.values
+            .filter { it.fromUid == cur.uid && it.dayKey == dayKey }
+            .map { it.toUid }
+            .toSet()
+        Result.success(sent)
+    }
+
+    override suspend fun claimGift(giftId: String): Result<GiftRecord> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        val existing = world.gifts[giftId]
+            ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Gift not found"))
+        if (existing.toUid != cur.uid) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Not your gift"))
+        }
+        if (existing.status != GiftStatus.PENDING) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.ALREADY_ADDED, "Gift already claimed"))
+        }
+        val claimed = existing.copy(status = GiftStatus.CLAIMED, claimedAtMs = nowMs())
+        world.gifts[giftId] = claimed
+        _incomingGiftCount.value = world.gifts.values.count {
+            it.toUid == cur.uid && it.status == GiftStatus.PENDING && it.fromUid !in cur.blockedUids
+        }
+        Result.success(claimed)
     }
 
     override suspend fun runBackendSelfTest(): List<BackendSelfTestStep> = mutex.withLock {

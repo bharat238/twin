@@ -58,6 +58,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.twin.platform.share.ShareCardLauncher
+import com.example.twin.platform.share.ShareCardSpec
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudStyle
@@ -825,11 +827,15 @@ fun GameOverOverlay(
                     onClick = {
                         val shareText = context.getString(R.string.share_message, uiState.score)
                         val title = context.getString(R.string.share_chooser_title)
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, shareText)
-                        }
-                        runCatching { context.startActivity(Intent.createChooser(intent, title)) }
+                        ShareCardLauncher.share(
+                            context = context,
+                            spec = ShareCardSpec.ScoreCard(
+                                score = uiState.score,
+                                bestScore = maxOf(uiState.bestScore, uiState.score)
+                            ),
+                            message = shareText,
+                            chooserTitle = title
+                        )
                     },
                     style = TwinButtonStyle.GHOST,
                     enabled = unlocked,

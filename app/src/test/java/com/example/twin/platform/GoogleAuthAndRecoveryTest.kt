@@ -195,6 +195,47 @@ class GoogleAuthAndRecoveryTest {
         assertTrue(unavail.signOutSocial().isFailure)
     }
 
+    @Test
+    fun `P4 failed confirmSwitch keeps existing local profile and caches intact`() = runBlocking {
+        val world = FakeSocialWorld()
+        val store = InMemorySocialStore()
+        val backend = FakeSocialBackend(store = store, nowMs = { 1_760_000_000_000L }, world = world)
+        val local = backend.createProfile("KeepMe", "orb_classic", 42, 5, country = "US").getOrThrow()
+
+        backend.simulateNetworkError = true
+        val offlineRes = backend.signInOrLinkWithGoogle("google_token_other", confirmSwitch = true)
+        assertTrue(offlineRes.isFailure)
+        assertEquals(local.uid, backend.profile.value?.uid)
+        assertEquals("KeepMe", store.current().nickname)
+
+        backend.simulateNetworkError = false
+        val blankRes = backend.signInOrLinkWithGoogle("   ", confirmSwitch = true)
+        assertTrue(blankRes.isFailure)
+        assertEquals(local.uid, backend.profile.value?.uid)
+        assertEquals("KeepMe", store.current().nickname)
+    }
+
+    @Test
+    fun `P4 reauthenticateWithGoogleAndDelete rejects wrong Google account without deleting profile`() = runBlocking {
+        val world = FakeSocialWorld()
+        val store = InMemorySocialStore()
+        val backend = FakeSocialBackend(store = store, nowMs = { 1_760_000_000_000L }, world = world)
+        val prof = backend.createProfile("LinkedOwner", "orb_teal", 88, 7).getOrThrow()
+        backend.signInOrLinkWithGoogle("google_token_owner").getOrThrow()
+
+        backend.forceNextDeleteRequiresReauth = true
+        val wrongAccount = backend.reauthenticateWithGoogleAndDelete("google_token_someone_else")
+        assertTrue(wrongAccount.isFailure)
+        assertEquals(SocialErrorReason.REAUTH_REQUIRED, (wrongAccount.exceptionOrNull() as? SocialException)?.reason)
+        assertEquals(prof.uid, backend.profile.value?.uid)
+        assertTrue(store.current().hasProfile())
+
+        backend.reauthenticateWithGoogleAndDelete("google_token_owner").getOrThrow()
+        assertNull(backend.profile.value)
+        assertFalse(store.current().hasProfile())
+    }
+
     private suspend fun backendChallengeCount(backend: FakeSocialBackend): Int =
         backend.loadMyChallenges(forceRefresh = true).getOrDefault(emptyList()).size
 }
+

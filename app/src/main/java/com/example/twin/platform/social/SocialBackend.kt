@@ -11,6 +11,7 @@ import com.example.twin.domain.social.FriendLookupResult
 import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GiftRecord
 import com.example.twin.domain.social.GoogleSignInResult
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.PassedRivalInfo
@@ -42,6 +43,7 @@ interface SocialBackend {
     val pendingRequestPreviewName: StateFlow<String?>
     val outgoingPendingUids: StateFlow<Set<String>>
     val incomingChallengeCount: StateFlow<Int>
+    val incomingGiftCount: StateFlow<Int>
     val activeChallenge: StateFlow<ActiveChallengeRun?>
     val lastChallengeOutcome: StateFlow<ChallengeAttemptOutcome?>
     val lastPassedRival: StateFlow<PassedRivalInfo?>
@@ -146,6 +148,12 @@ interface SocialBackend {
     // M5: Optional FCM push token (owner-only users/{uid}/private/fcm)
     suspend fun syncFcmToken(token: String? = null): Result<Unit>
     suspend fun clearFcmToken(): Result<Unit>
+
+    // P6: Friend Gifts
+    suspend fun sendGift(toUid: String): Result<GiftRecord>
+    suspend fun loadIncomingGifts(forceRefresh: Boolean = false): Result<List<GiftRecord>>
+    suspend fun loadSentGiftRecipientUidsToday(forceRefresh: Boolean = false): Result<Set<String>>
+    suspend fun claimGift(giftId: String): Result<GiftRecord>
 
     // F1: Debug connection diagnostic (does not mutate scores)
     suspend fun runBackendSelfTest(): List<BackendSelfTestStep> = emptyList()

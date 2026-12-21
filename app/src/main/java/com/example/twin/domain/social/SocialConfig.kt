@@ -56,4 +56,8 @@ object SocialConfig {
     const val REMINDER_STALE_DATA_MS = 48L * 60L * 60L * 1000L
     const val REMINDER_EXPIRING_SOON_MS = 6L * 60L * 60L * 1000L
     const val REMINDER_COMEBACK_IDLE_MS = 3L * 24L * 60L * 60L * 1000L
+
+    const val GIFT_COIN_AMOUNT = 25
+    const val GIFT_MAX_SENDS_PER_DAY = 10
+    const val GIFT_LIST_LIMIT = 20
 }

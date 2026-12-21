@@ -141,17 +141,6 @@ object TwinNotificationHelper {
         }.getOrDefault(false)
     }
 
-    fun postTestNotification(context: Context): Boolean {
-        val candidate = ReminderCandidate(
-            kind = ReminderKind.CHALLENGE_EXPIRING,
-            channel = ReminderChannel.CHALLENGES,
-            title = context.getString(R.string.notif_test_title),
-            body = context.getString(R.string.notif_test_body),
-            deepLinkUri = "twin://compete?tab=friends"
-        )
-        return postReminder(context, candidate)
-    }
-
     fun cancelChannelNotification(context: Context, channel: ReminderChannel) {
         runCatching {
             NotificationManagerCompat.from(context).cancel(notificationIdFor(channel))

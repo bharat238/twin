@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delete Your Twin Account &amp; Data</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #fafafa;
+      --surface: #ffffff;
+      --text: #18181b;
+      --muted: #52525b;
+      --border: #d4d4d8;
+      --code-bg: #f4f4f5;
+      --accent: #2563eb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #09090b;
+        --surface: #18181b;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --border: #3f3f46;
+        --code-bg: #27272a;
+        --accent: #60a5fa;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 64px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.65;
+    }
+    main {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 32px 28px;
+    }
+    h1 { margin-top: 0; font-size: 1.85rem; line-height: 1.25; }
+    h2 { margin-top: 2rem; font-size: 1.25rem; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    h3 { margin-top: 1.25rem; font-size: 1.05rem; }
+    p, li { color: var(--text); }
+    ul, ol { padding-left: 1.4rem; }
+    li { margin-bottom: 0.45rem; }
+    code {
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.9em;
+    }
+    a { color: var(--accent); }
+    .meta { color: var(--muted); font-size: 0.95rem; margin-bottom: 1.5rem; }
+    .meta p { margin: 0.2rem 0; color: var(--muted); }
+    footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.9rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Delete Your Twin Account &amp; Data</h1>
+    <div class="meta">
+      <p><strong>App:</strong> Twin</p>
+      <p><strong>Developer:</strong> <code>[DEVELOPER NAME]</code></p>
+      <p><strong>Support Email:</strong> <code>[CONTACT EMAIL]</code></p>
+      <p><strong>Last Updated:</strong> <code>[EFFECTIVE DATE]</code></p>
+    </div>
+
+    <h2>Option 1: Delete Directly Inside the App (Immediate)</h2>
+    <p>Solo play in Twin does not require an account. If you created an optional <strong>Player Profile</strong> (via Firebase Anonymous Auth or Sign in with Google), you can delete it permanently in-app:</p>
+    <ol>
+      <li>Open <strong>Twin</strong>.</li>
+      <li>From the <strong>Menu</strong>, tap your <strong>Profile avatar</strong> in the top bar.</li>
+      <li>Scroll down and tap <strong>Delete My Profile</strong>.</li>
+      <li>Confirm both prompts (<strong>Delete Forever</strong>). If you signed in with Google and Firebase asks for a recent login, confirm your Google sign-in to complete deletion.</li>
+    </ol>
+
+    <h3>What is deleted immediately</h3>
+    <ul>
+      <li>Your public player profile (<code>users/{uid}</code>: nickname, orb avatar, country flag code, friend code, scores, run metadata).</li>
+      <li>Your notification settings &amp; push token document (<code>users/{uid}/private/fcm</code>), if present.</li>
+      <li>Your friend code mapping (<code>friendCodes/{code}</code>), owned friend edges (<code>users/{uid}/friends</code>), and block list (<code>users/{uid}/blocked</code>).</li>
+      <li>Your outgoing friend requests and squad member entries.</li>
+      <li>Your Firebase Authentication account and local run records on this device.</li>
+    </ul>
+
+    <h3>What stays or must be cleared separately</h3>
+    <ul>
+      <li><strong>Local game data</strong> (best score, virtual coins, unlocked orb skins, and preferences) stays on your device. To erase it, open <strong>Settings &rarr; Reset Local Progress</strong> or uninstall Twin.</li>
+      <li><strong>Google Play Games Services</strong> scores and gamertag activity are managed in your Google Account / Play Games settings.</li>
+      <li><strong>Abuse reports</strong> submitted by or about accounts are retained separately as minimal moderation records until reviewed.</li>
+      <li><strong>Sign Out</strong> (instead of Delete My Profile) clears this device's session and cached social data while keeping your cloud backup intact.</li>
+    </ul>
+
+    <h2>Option 2: Request Deletion Help Without the App</h2>
+    <p>If you no longer have access to the device where you used Twin, email <strong><code>[CONTACT EMAIL]</code></strong> with:</p>
+    <ul>
+      <li>Subject: <code>Twin Account Deletion Request</code></li>
+      <li>Your approximate <strong>Friend Code</strong> (e.g., <code>TW-XXXXXX</code>) or <strong>nickname</strong></li>
+    </ul>
+    <p>Because Twin does not read or store your Google email address, legal name, or phone number, manual deletion requests may require verifying your Friend Code or account details. We will respond within <code>[RESPONSE WINDOW, e.g. 7 days]</code>.</p>
+
+    <footer>
+      <a href="./privacy.html">Privacy Policy</a> &middot; Fill in the bracketed placeholders before deploying with Firebase Hosting.
+    </footer>
+  </main>
+</body>
+</html>

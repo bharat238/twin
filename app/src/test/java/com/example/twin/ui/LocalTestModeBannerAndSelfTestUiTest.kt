@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -15,6 +16,9 @@ import com.example.twin.ui.screens.CompeteScreen
 import com.example.twin.ui.screens.SettingsScreen
 import com.example.twin.ui.theme.TwinTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,8 +42,20 @@ class LocalTestModeBannerAndSelfTestUiTest {
         }
     }
 
+    @Before
+    fun setUp() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        app.container.developerTools.lock()
+    }
+
+    @After
+    fun tearDown() {
+        val app = ApplicationProvider.getApplicationContext<TwinApplication>()
+        app.container.developerTools.lock()
+    }
+
     @Test
-    fun `debug FAKE backend shows Local test mode banner on Compete and Friends tabs`() {
+    fun `debug FAKE backend hides Local test mode banner until Developer options unlocked`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         composeRule.setContent {
             TwinTheme {
@@ -56,12 +72,20 @@ class LocalTestModeBannerAndSelfTestUiTest {
             }
         }
         pump(10)
+        assertTrue(
+            "Banner must stay hidden while developer options are locked",
+            composeRule.onAllNodesWithTag("local_test_mode_banner", useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
+
+        app.container.developerTools.unlock()
+        pump(10)
         composeRule.onNodeWithTag("local_test_mode_banner").assertIsDisplayed()
         composeRule.onNodeWithText("Local test mode - friends on other phones will not see you").assertIsDisplayed()
     }
 
     @Test
-    fun `debug Backend Status card runs Self-test and renders step results`() {
+    fun `debug Backend Status card unlocks after 7 taps and runs Self-test`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         runBlocking { app.container.socialBackend.ensureSignedIn() }
         composeRule.setContent {
@@ -77,6 +101,30 @@ class LocalTestModeBannerAndSelfTestUiTest {
             }
         }
         pump(8)
+        assertTrue(
+            composeRule.onAllNodesWithTag("settings_backend_status_card", useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            composeRule.onAllNodesWithTag("settings_notif_test_button", useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
+
+        val versionNode = composeRule.onNodeWithTag("settings_version_label").performScrollTo()
+        repeat(6) {
+            versionNode.performClick()
+        }
+        pump(4)
+        assertTrue(
+            "Developer options must stay locked after 6 taps",
+            composeRule.onAllNodesWithTag("settings_backend_status_card", useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
+        versionNode.performClick()
+        pump(8)
+
+        composeRule.onNodeWithTag("settings_developer_options_card", useUnmergedTree = true)
+            .assertExists()
         composeRule.onNodeWithTag("settings_backend_selftest_button")
             .performScrollTo()
             .assertIsDisplayed()
@@ -84,5 +132,8 @@ class LocalTestModeBannerAndSelfTestUiTest {
         pump(12)
         composeRule.onNodeWithTag("settings_backend_selftest_results", useUnmergedTree = true)
             .assertExists()
+        composeRule.onNodeWithTag("settings_notif_test_button")
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 }

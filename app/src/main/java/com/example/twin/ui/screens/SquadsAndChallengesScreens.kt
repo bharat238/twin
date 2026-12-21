@@ -1,6 +1,8 @@
 package com.example.twin.ui.screens
 
 import android.content.Intent
+import com.example.twin.platform.share.ShareCardLauncher
+import com.example.twin.platform.share.ShareCardSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -284,15 +286,16 @@ fun SquadDetailScreen(
                                         curDetail.code,
                                         link
                                     )
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, msg)
-                                    }
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent.createChooser(intent, context.getString(R.string.profile_share_invite))
-                                        )
-                                    }
+                                    ShareCardLauncher.share(
+                                        context = context,
+                                        spec = ShareCardSpec.SquadInviteCard(
+                                            squadName = curDetail.name,
+                                            squadCode = curDetail.code,
+                                            memberCount = curDetail.memberCount
+                                        ),
+                                        message = msg,
+                                        chooserTitle = context.getString(R.string.profile_share_invite)
+                                    )
                                 },
                                 style = TwinButtonStyle.SECONDARY,
                                 modifier = Modifier.weight(1f),

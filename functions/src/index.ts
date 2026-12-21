@@ -25,10 +25,15 @@ async function sendControlledPush(params: {
 
   const fcmRef = db.doc(`users/${recipientUid}/private/fcm`);
   const rateRef = db.doc(`users/${recipientUid}/private/pushRate`);
+  const blockedRef = db.doc(`users/${recipientUid}/blocked/${actorUid}`);
   const nowMs = Date.now();
 
   const decision = await db.runTransaction(async (tx) => {
-    const [fcmSnap, rateSnap] = await Promise.all([tx.get(fcmRef), tx.get(rateRef)]);
+    const [fcmSnap, rateSnap, blockedSnap] = await Promise.all([
+      tx.get(fcmRef),
+      tx.get(rateRef),
+      tx.get(blockedRef)
+    ]);
     const prefs = fcmSnap.exists ? (fcmSnap.data() as FcmPrefsDoc) : undefined;
     const rate = rateSnap.exists ? (rateSnap.data() as PushRateDoc) : undefined;
     const result = evaluatePushEligibility({
@@ -37,7 +42,8 @@ async function sendControlledPush(params: {
       recipientUid,
       prefs,
       rate,
-      nowMs
+      nowMs,
+      isBlocked: blockedSnap.exists
     });
     if (!result.allowed || !prefs?.token) {
       return { sent: false as const, token: "" };
@@ -122,7 +128,8 @@ export const onFriendRequestAccepted = onDocumentUpdated("friendRequests/{reqId}
   if (!fromUid || !toUid || fromUid === toUid) return;
 
   const accepterSnap = await db.doc(`users/${toUid}`).get();
-  const accepterName = accepterSnap.data()?.name ?? "Your friend";
+  const rawName = accepterSnap.data()?.name;
+  const accepterName = typeof rawName === "string" && rawName.trim().length > 0 ? rawName : "Your friend";
   await sendControlledPush({
     recipientUid: fromUid,
     actorUid: toUid,
@@ -166,4 +173,27 @@ export const onUserBestUpdated = onDocumentUpdated("users/{uid}", async (event) 
       }
     })
   );
+});
+
+export const onGiftCreated = onDocumentCreated("gifts/{giftId}", async (event) => {
+  const data = event.data?.data();
+  if (!data) return;
+  const toUid = typeof data.toUid === "string" ? data.toUid : "";
+  const fromUid = typeof data.fromUid === "string" ? data.fromUid : "";
+  if (!toUid || !fromUid || toUid === fromUid) return;
+
+  const fromName = typeof data.fromName === "string" && data.fromName.trim().length > 0
+    ? data.fromName
+    : "A friend";
+  const coinAmount = typeof data.coinAmount === "number" && data.coinAmount > 0
+    ? Math.trunc(data.coinAmount)
+    : 25;
+  await sendControlledPush({
+    recipientUid: toUid,
+    actorUid: fromUid,
+    type: "gift_received",
+    title: `${fromName} sent you a gift!`,
+    body: `Open Twin to claim +${coinAmount} coins.`,
+    deepLink: "twin://compete?tab=friends"
+  });
 });

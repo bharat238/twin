@@ -60,3 +60,10 @@ Debug and automated test builds use `FakeSocialBackend` whenever `app/google-ser
 **CI-Safe Production IDs (Never Commit Real Secrets/IDs):** Place production `TWIN_*` properties in `~/.gradle/gradle.properties` or pass `-PTWIN_...` / `ORG_GRADLE_PROJECT_TWIN_*`. Release builds fail `:app:checkReleaseIds` if placeholder or sample AdMob IDs (`3940256099942544`, `0000000000000000`, `REPLACE_WITH_*`) or `aistudio` / `example` package IDs are left without `-PallowTestIds=true`. Run `./scripts/verify_release.sh` against the built `.aab`/`.apk` before uploading.
 
 Execute all items in `docs/TEST_PLAN.md` on two physical phones via Google Play Internal Testing before rolling out to Closed Testing / Production.
+
+## G. Post-v14 Feature Verification (P5–P8)
+- **PNG Share Cards (P5):** Confirm `FileProvider` (`${applicationId}.fileprovider`) shares rendered PNG cards + caption cleanly to WhatsApp/Messages on a physical phone, with `text/plain` fallback.
+- **Friend Gifts (P6):** After deploying `firestore.rules` and `firestore.indexes.json`, verify two mutual friends can send/receive/claim `+25` local coins once per UTC day (`gifts` composite indexes `Enabled`).
+- **Push Notifications (P7):** Only after enabling Blaze + budget alert, run `cd functions && npm install && npm run build && npm test` and manually deploy `firebase deploy --only functions` (`onChallengeCreated`, `onFriendRequestCreated`, `onFriendRequestAccepted`, `onUserBestUpdated`, `onGiftCreated`). Test foreground/background tray taps, quiet hours (`22:00–08:00`), blocked-user suppression, and the 3/day cap on two phones.
+- **Score Replay Verifier (P8, optional):** Build and run `tools/verifier/VerifierCli.kt` with `kotlinc` (see `docs/SCORE_VERIFIER.md`) if you later add server-verified leaderboard rankings.
+

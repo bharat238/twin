@@ -198,6 +198,17 @@ class TwinRepositoryImpl(
         }
     }
 
+    override suspend fun addGiftCoins(amount: Int): Int = withContext(Dispatchers.IO) {
+        val safeAmount = amount.coerceIn(0, SocialConfig.GIFT_COIN_AMOUNT)
+        if (safeAmount == 0) return@withContext 0
+        db.withTransaction {
+            val profile = db.profileDao().get() ?: ProfileEntity()
+            val updated = saturatingAddInt(profile.coins.coerceAtLeast(0), safeAmount)
+            db.profileDao().upsert(profile.copy(coins = updated))
+            safeAmount
+        }
+    }
+
     override suspend fun resetLocalProgress() = withContext(Dispatchers.IO) {
         db.withTransaction {
             db.runDao().clearAll()

@@ -89,6 +89,26 @@ if bad_pct:
     print(f"Unescaped percent format in strings.xml: {bad_pct}")
     sys.exit(1)
 
+# P0: Main strings must not leak debug/test UI text
+forbidden_strings = ['Debug', 'Test notification', 'Local test mode', 'Self-test']
+leaked = [(k, v) for k, v in smap.items() if any(tok.lower() in v.lower() for tok in forbidden_strings)]
+if leaked:
+    print(f"Developer strings leaked in main strings.xml: {leaked}")
+    sys.exit(1)
+
+# P5/P7: Sensitive components must remain android:exported="false"
+for tag, target_name in [
+    ('service', '.twin.platform.notifications.TwinFirebaseMessagingService'),
+    ('provider', 'androidx.core.content.FileProvider'),
+]:
+    found = [el for el in app.findall(tag) if el.attrib.get('{http://schemas.android.com/apk/res/android}name') == target_name]
+    if not found:
+        print(f"Missing {tag} {target_name} in AndroidManifest.xml")
+        sys.exit(1)
+    if found[0].attrib.get('{http://schemas.android.com/apk/res/android}exported') != 'false':
+        print(f"{tag} {target_name} must set android:exported=false")
+        sys.exit(1)
+
 print(f"Manifest permissions OK ({len(perms)}), app_name='{app_name}' ({len(app_name)} chars), strings={len(smap)}")
 PY
 then
@@ -108,7 +128,10 @@ for doc in \
   docs/POLICY_AUDIT.md \
   docs/RELEASE_CHECKLIST.md \
   docs/QA_REPORT.md \
-  docs/SECURITY.md; do
+  docs/SECURITY.md \
+  docs/CONNECT_FIREBASE.md \
+  docs/RELEASE_PIPELINE.md \
+  docs/SCORE_VERIFIER.md; do
   [[ -f "$doc" ]] || MISSING_DOCS+=("$doc")
 done
 if [[ ${#MISSING_DOCS[@]} -eq 0 ]]; then
@@ -120,6 +143,7 @@ fi
 # 3. JS syntax checks for rules tests, scripts, and optional Cloud Functions
 if command -v node >/dev/null 2>&1; then
   if node --check rules-tests/rules.test.js \
+    && node --check rules-tests/index_coverage.test.js \
     && node --check scripts/e2e_two_users.js \
     && node --check scripts/review_reports.js \
     && node --check scripts/replay_check.js \
@@ -128,8 +152,15 @@ if command -v node >/dev/null 2>&1; then
   else
     fail "JS syntax checks"
   fi
+  if node --test rules-tests/index_coverage.test.js >/dev/null \
+    && node --test functions/test/pushPolicy.test.js >/dev/null; then
+    pass "Zero-dependency Node contract tests (index coverage & push policy)"
+  else
+    fail "Zero-dependency Node contract tests (index coverage or push policy)"
+  fi
 else
   not_run "JS syntax checks (node not installed)"
+  not_run "Zero-dependency Node contract tests (node not installed)"
 fi
 
 # 4. Android JVM & Robolectric unit tests
@@ -156,7 +187,9 @@ fi
 
 # 6. Signed release artifact inspection (scripts/verify_release.sh)
 if [[ -n "$ARTIFACT" ]]; then
-  if bash scripts/verify_release.sh "$ARTIFACT"; then
+  if [[ "$ARTIFACT" == *.aab && "$ARTIFACT" == *friends-beta* ]]; then
+    fail "Refusing friends-beta AAB ($ARTIFACT): test-ID builds must never be uploaded to Play"
+  elif bash scripts/verify_release.sh "$ARTIFACT"; then
     pass "Signed release artifact verification ($ARTIFACT)"
   else
     fail "Signed release artifact verification ($ARTIFACT)"
@@ -169,6 +202,45 @@ elif [[ -f "app/build/outputs/bundle/release/app-release.aab" || -f "app/build/o
   fi
 else
   not_run "Signed release AAB/APK verification (build :app:bundleRelease with production IDs & google-services.json first)"
+fi
+
+# 7. Release pipeline files exist
+if [[ -f ".github/workflows/build-apk.yml" && -f "docs/RELEASE_PIPELINE.md" ]]; then
+  pass "GitHub Actions release workflow and docs/RELEASE_PIPELINE.md present"
+else
+  fail "Missing .github/workflows/build-apk.yml or docs/RELEASE_PIPELINE.md"
+fi
+
+# 8. Pure-Kotlin replay verifier & share FileProvider XML check (P5 / P8)
+if python3 - <<'PY'
+import os, sys
+
+required = [
+    'app/src/main/res/xml/file_paths.xml',
+    'app/src/main/java/com/example/twin/domain/anticheat/RunReplayVerifier.kt',
+    'app/src/main/java/com/example/twin/domain/anticheat/RunRecordCodec.kt',
+    'tools/verifier/VerifierCli.kt',
+]
+missing = [p for p in required if not os.path.isfile(p)]
+if missing:
+    print(f"Missing required files: {missing}")
+    sys.exit(1)
+
+for folder in [
+    'app/src/main/java/com/example/twin/engine',
+    'app/src/main/java/com/example/twin/domain/anticheat',
+]:
+    for name in sorted(os.listdir(folder)):
+        if name.endswith('.kt'):
+            txt = open(os.path.join(folder, name), encoding='utf-8').read()
+            if 'import android.' in txt:
+                print(f"Disallowed android import in pure Kotlin file {folder}/{name}")
+                sys.exit(1)
+PY
+then
+  pass "Share FileProvider config and pure-Kotlin score verifier checks (P5/P8)"
+else
+  fail "Share FileProvider config or pure-Kotlin score verifier check"
 fi
 
 echo "=== Summary: PASS=$PASS_COUNT FAIL=$FAIL_COUNT NOT_RUN=$NOT_RUN_COUNT ==="

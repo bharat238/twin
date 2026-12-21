@@ -360,6 +360,37 @@ data class BackendStatusInfo(
     val lastSuccessfulReadAtMs: Long? = null
 )
 
+enum class GiftStatus {
+    PENDING,
+    CLAIMED
+}
+
+data class GiftRecord(
+    val id: String,
+    val fromUid: String,
+    val toUid: String,
+    val fromName: String,
+    val fromOrb: String,
+    val dayKey: String,
+    val coinAmount: Int,
+    val status: GiftStatus,
+    val createdAtMs: Long,
+    val claimedAtMs: Long? = null
+)
+
+object UtcDayClock {
+    fun dayKey(nowMs: Long = System.currentTimeMillis()): String {
+        val date = java.time.Instant.ofEpochMilli(nowMs)
+            .atZone(java.time.ZoneOffset.UTC)
+            .toLocalDate()
+        return "%04d-%02d-%02d".format(java.util.Locale.US, date.year, date.monthValue, date.dayOfMonth)
+    }
+
+    fun giftId(fromUid: String, toUid: String, dayKey: String): String =
+        "${fromUid}_${toUid}_${dayKey}"
+}
+
+
 enum class BackendSelfTestStatus {
     PASS,
     FAIL,

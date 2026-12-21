@@ -358,7 +358,7 @@
     <string name="notif_channel_challenges">Challenges</string>
     <string name="notif_channel_challenges_desc">Incoming and expiring Twin challenges</string>
     <string name="notif_channel_friends">Friends</string>
-    <string name="notif_channel_friends_desc">Friend requests, accepts, and friend score overtakes</string>
+    <string name="notif_channel_friends_desc">Friend requests, accepts, gifts, and friend score overtakes</string>
     <string name="notif_channel_reminders">Rankings &amp; Squads</string>
     <string name="notif_channel_reminders_desc">Weekly squad reset reminders and world rank updates</string>
     <string name="notif_explainer_title">Stay in the Loop?</string>
@@ -374,29 +374,7 @@
     <string name="settings_notif_world">World Rank Updates</string>
     <string name="settings_notif_quiet_hours">Quiet hours: 22:00 – 08:00 local · Daily reminders &amp; inbox badge</string>
     <string name="settings_notif_open_system">Notifications blocked in Android Settings — Open Settings</string>
-    <string name="settings_notif_test_btn">Send test notification (Debug)</string>
-    <string name="settings_notif_test_sent">Test notification sent</string>
-    <string name="settings_notif_test_blocked">Permission required — enable notifications first</string>
-    <string name="notif_test_title">Twin Test Notification</string>
-    <string name="notif_test_body">Notifications are working! Tap to open Compete.</string>
-
-    <!-- Debug Backend Status (V0, hidden in release) -->
-    <string name="settings_backend_status_title">Backend Status (Debug)</string>
-    <string name="settings_backend_label">Backend</string>
-    <string name="settings_backend_value_format">Backend: %1$s (real=%2$s)</string>
-    <string name="settings_backend_project_label">Firebase project</string>
-    <string name="settings_backend_uid_label">UID prefix</string>
-    <string name="settings_backend_appcheck_label">App Check</string>
-    <string name="settings_backend_error_label">Last error</string>
-    <string name="settings_backend_last_read_label">Last successful read</string>
-    <string name="settings_backend_last_read_just_now">Just now</string>
-    <string name="settings_backend_last_read_seconds">%1$ds ago</string>
-    <string name="settings_backend_last_read_minutes">%1$dm ago</string>
-    <string name="settings_backend_last_read_hours">%1$dh ago</string>
-    <string name="settings_backend_none">None</string>
-    <string name="settings_backend_selftest_btn">Self-test</string>
-    <string name="settings_backend_selftest_running">Running…</string>
-    <string name="local_test_mode_banner">Local test mode - friends on other phones will not see you</string>
+    <string name="settings_version_format">Version %1$s (Build %2$d)</string>
 
     <!-- Google Sign-In, Recovery, Visibility & View Player (M2) -->
     <string name="google_signin_btn">Sign in with Google</string>
@@ -405,6 +383,10 @@
     <string name="google_signin_coins_local">Coins and orbs stay on this phone.</string>
     <string name="google_signin_missing_config">Google Sign-In is not set up on this build yet.</string>
     <string name="google_signin_failed">Google Sign-In failed. Check your connection and try again.</string>
+    <string name="google_signin_no_account">No Google account found on this device. Add one in Android Settings and try again.</string>
+    <string name="google_signin_unavailable">Google Sign-In is unavailable on this device. Check Google Play services and try again.</string>
+    <string name="google_signin_interrupted">Google Sign-In was interrupted. Please try again.</string>
+    <string name="google_reauth_wrong_account">Please choose the same Google account linked to this profile.</string>
     <string name="google_signin_connected_badge">Google account connected — finish your profile below.</string>
     <string name="google_account_section_title">Google Account &amp; Backup</string>
     <string name="google_account_link_btn">Link Google Account</string>
@@ -476,4 +458,26 @@
     <string name="skins_studio_trail">Trail Style</string>
     <string name="skins_studio_reset">Reset to Skin</string>
     <string name="skins_studio_presets">Quick Combos</string>
+    <string name="share_card_score_heading">SCORE</string>
+    <string name="share_card_best_label">BEST %1$d</string>
+    <string name="share_card_challenge_heading">BEAT MY SCORE</string>
+    <string name="share_card_friend_heading">ADD ME ON TWIN</string>
+    <string name="share_card_squad_heading">JOIN MY SQUAD</string>
+    <string name="share_card_squad_members">%1$d MEMBERS</string>
+    <string name="share_card_code_label">CODE</string>
+    <string name="share_card_tagline">Two orbs, one finger.</string>
+    <string name="gifts_section_title">Friend Gifts</string>
+    <string name="gifts_empty">No gifts waiting right now. Send one to a friend below!</string>
+    <string name="gifts_offline">Could not load gifts right now. Check your connection.</string>
+    <string name="gifts_from_label">From %1$s</string>
+    <string name="gifts_reward_amount">+%1$d coins</string>
+    <string name="gifts_claim_btn">Claim</string>
+    <string name="gifts_claimed_toast">Claimed +%1$d coins from %2$s!</string>
+    <string name="gifts_send_btn">Gift</string>
+    <string name="gifts_sent_today">Sent</string>
+    <string name="gifts_sent_toast">Sent a +%1$d coin gift to %2$s!</string>
+    <string name="gifts_already_sent_today">You already sent a gift to this friend today.</string>
+    <string name="gifts_daily_limit">Daily gift limit reached (10 per day).</string>
+    <string name="gifts_mutual_required">You can only gift mutual friends.</string>
+    <string name="gifts_local_coins_note">Gifts add coins only on your device.</string>
 </resources>

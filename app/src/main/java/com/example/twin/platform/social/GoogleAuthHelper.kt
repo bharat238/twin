@@ -10,6 +10,10 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -33,6 +37,26 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+internal fun mapCredentialException(context: Context, error: GetCredentialException): GoogleIdTokenOutcome {
+    Log.w("TwinGoogleAuth", "Credential Manager error type=${error.type} msg=${error.errorMessage}")
+    return when (error) {
+        is GetCredentialCancellationException -> GoogleIdTokenOutcome.Cancelled
+        is NoCredentialException -> GoogleIdTokenOutcome.Failure(
+            context.getString(R.string.google_signin_no_account)
+        )
+        is GetCredentialProviderConfigurationException,
+        is GetCredentialUnsupportedException -> GoogleIdTokenOutcome.Failure(
+            context.getString(R.string.google_signin_unavailable)
+        )
+        is GetCredentialInterruptedException -> GoogleIdTokenOutcome.Failure(
+            context.getString(R.string.google_signin_interrupted)
+        )
+        else -> GoogleIdTokenOutcome.Failure(
+            context.getString(R.string.google_signin_failed)
+        )
+    }
 }
 
 class CredentialManagerGoogleIdTokenProvider : GoogleIdTokenProvider {
@@ -78,22 +102,14 @@ class CredentialManagerGoogleIdTokenProvider : GoogleIdTokenProvider {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("TwinGoogleAuth", "Google Sign-In cancelled by user")
-            GoogleIdTokenOutcome.Cancelled
         } catch (e: GoogleIdTokenParsingException) {
-            GoogleIdTokenOutcome.Failure(
-                e.message ?: context.getString(R.string.google_signin_failed)
-            )
+            Log.w("TwinGoogleAuth", "Google ID token parsing failed: ${e.javaClass.simpleName}")
+            GoogleIdTokenOutcome.Failure(context.getString(R.string.google_signin_failed))
         } catch (e: GetCredentialException) {
-            GoogleIdTokenOutcome.Failure(
-                e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
-                    ?: context.getString(R.string.google_signin_failed)
-            )
+            mapCredentialException(context, e)
         } catch (e: Exception) {
-            GoogleIdTokenOutcome.Failure(
-                e.message ?: context.getString(R.string.google_signin_failed)
-            )
+            Log.w("TwinGoogleAuth", "Unexpected Google Sign-In failure: ${e.javaClass.simpleName}")
+            GoogleIdTokenOutcome.Failure(context.getString(R.string.google_signin_failed))
         }
     }
 

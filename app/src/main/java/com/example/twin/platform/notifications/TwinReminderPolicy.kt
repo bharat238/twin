@@ -19,6 +19,7 @@ enum class ReminderKind {
     SQUAD_SUNDAY_FINALE,
     WORLD_RANK,
     FRIEND_REQUESTS_WAITING,
+    GIFT_RECEIVED,
     COMEBACK_IDLE
 }
 

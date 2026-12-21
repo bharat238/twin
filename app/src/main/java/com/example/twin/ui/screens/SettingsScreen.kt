@@ -54,8 +54,6 @@ import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudScale
 import com.example.twin.domain.model.HudStyle
 import com.example.twin.domain.model.ThemeChoice
-import com.example.twin.domain.social.BackendSelfTestStatus
-import com.example.twin.domain.social.BackendSelfTestStep
 import com.example.twin.engine.InputMode
 import com.example.twin.platform.billing.AdFreeSource
 import com.example.twin.ui.theme.LocalTwinColors
@@ -290,7 +288,6 @@ fun SettingsScreen(
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 )
             }
-            var testNotifFeedback by remember { mutableStateOf<String?>(null) }
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                 osNotificationsAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -412,29 +409,7 @@ fun SettingsScreen(
                         testTag = "settings_notif_system_button"
                     )
                 }
-                if (com.example.BuildConfig.DEBUG) {
-                    Spacer(Modifier.height(8.dp))
-                    TwinButton(
-                        text = stringResource(R.string.settings_notif_test_btn),
-                        onClick = {
-                            val sent = com.example.twin.platform.notifications.TwinNotificationHelper
-                                .postTestNotification(context)
-                            testNotifFeedback = context.getString(
-                                if (sent) R.string.settings_notif_test_sent else R.string.settings_notif_test_blocked
-                            )
-                        },
-                        style = TwinButtonStyle.SECONDARY,
-                        testTag = "settings_notif_test_button"
-                    )
-                    testNotifFeedback?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.muted,
-                            modifier = Modifier.padding(top = 4.dp).testTag("settings_notif_test_feedback")
-                        )
-                    }
-                }
+                container.developerTools.NotificationTestSection(container = container)
             }
 
             val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
@@ -535,142 +510,44 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_age_notice")
                 )
                 Spacer(Modifier.height(8.dp))
+                val devUnlocked by container.developerTools.unlocked.collectAsStateWithLifecycle()
+                var versionTapCount by remember { mutableIntStateOf(0) }
                 Text(
-                    text = "Version 1.0.0 (Build 1)" + if (showDebugOverlay) " · DEBUG HUD ON" else "",
+                    text = stringResource(
+                        R.string.settings_version_format,
+                        BuildConfig.VERSION_NAME,
+                        BuildConfig.VERSION_CODE
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.muted,
                     modifier = Modifier
                         .fillMaxWidth()
                         .combinedClickable(
-                            onClick = {},
-                            onLongClick = onToggleDebugOverlay
+                            onClick = {
+                                if (container.developerTools.isSupported && !devUnlocked) {
+                                    versionTapCount += 1
+                                    if (versionTapCount >= 7) {
+                                        versionTapCount = 0
+                                        container.developerTools.unlock()
+                                    }
+                                }
+                            },
+                            onLongClick = {
+                                if (container.developerTools.isSupported && devUnlocked) {
+                                    onToggleDebugOverlay()
+                                }
+                            }
                         )
                         .padding(vertical = 8.dp)
                         .testTag("settings_version_label")
                 )
             }
 
-            if (BuildConfig.DEBUG) {
-                val backendStatus by container.socialBackend.backendStatus.collectAsStateWithLifecycle()
-                TwinCard(modifier = Modifier.testTag("settings_backend_status_card")) {
-                    Text(
-                        text = stringResource(R.string.settings_backend_status_title).uppercase(),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.ink
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    BackendStatusRow(
-                        label = stringResource(R.string.settings_backend_label),
-                        value = stringResource(
-                            R.string.settings_backend_value_format,
-                            backendStatus.backendLabel,
-                            if (backendStatus.isRealBackend) "true" else "false"
-                        ),
-                        valueTag = "settings_backend_backend_value",
-                        ink = colors.ink,
-                        muted = colors.muted
-                    )
-                    BackendStatusRow(
-                        label = stringResource(R.string.settings_backend_project_label),
-                        value = backendStatus.firebaseProjectId ?: stringResource(R.string.settings_backend_none),
-                        valueTag = "settings_backend_project_value",
-                        ink = colors.ink,
-                        muted = colors.muted
-                    )
-                    BackendStatusRow(
-                        label = stringResource(R.string.settings_backend_uid_label),
-                        value = backendStatus.uidPrefix ?: stringResource(R.string.settings_backend_none),
-                        valueTag = "settings_backend_uid_value",
-                        ink = colors.ink,
-                        muted = colors.muted
-                    )
-                    BackendStatusRow(
-                        label = stringResource(R.string.settings_backend_appcheck_label),
-                        value = backendStatus.appCheckStatus,
-                        valueTag = "settings_backend_appcheck_value",
-                        ink = colors.ink,
-                        muted = colors.muted
-                    )
-                    BackendStatusRow(
-                        label = stringResource(R.string.settings_backend_error_label),
-                        value = backendStatus.lastError ?: stringResource(R.string.settings_backend_none),
-                        valueTag = "settings_backend_error_value",
-                        ink = colors.ink,
-                        muted = colors.muted
-                    )
-                    BackendStatusRow(
-                        label = stringResource(R.string.settings_backend_last_read_label),
-                        value = formatLastSuccessfulRead(backendStatus.lastSuccessfulReadAtMs),
-                        valueTag = "settings_backend_last_read_value",
-                        ink = colors.ink,
-                        muted = colors.muted
-                    )
-                    var selfTestRunning by remember { mutableStateOf(false) }
-                    var selfTestSteps by remember { mutableStateOf<List<BackendSelfTestStep>>(emptyList()) }
-                    Spacer(Modifier.height(10.dp))
-                    TwinButton(
-                        text = if (selfTestRunning) {
-                            stringResource(R.string.settings_backend_selftest_running)
-                        } else {
-                            stringResource(R.string.settings_backend_selftest_btn)
-                        },
-                        enabled = !selfTestRunning,
-                        onClick = {
-                            if (selfTestRunning) return@TwinButton
-                            selfTestRunning = true
-                            scope.launch {
-                                try {
-                                    selfTestSteps = container.socialBackend.runBackendSelfTest()
-                                } finally {
-                                    selfTestRunning = false
-                                }
-                            }
-                        },
-                        style = TwinButtonStyle.GHOST,
-                        modifier = Modifier.fillMaxWidth(),
-                        testTag = "settings_backend_selftest_button"
-                    )
-                    if (selfTestSteps.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_backend_selftest_results"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            selfTestSteps.forEach { step ->
-                                val statusColor = when (step.status) {
-                                    BackendSelfTestStatus.PASS -> colors.orbB
-                                    BackendSelfTestStatus.FAIL -> colors.orbA
-                                    BackendSelfTestStatus.SKIP -> colors.muted
-                                }
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = step.label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.ink
-                                        )
-                                        Text(
-                                            text = step.status.name,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = statusColor
-                                        )
-                                    }
-                                    Text(
-                                        text = step.detail,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.muted
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            container.developerTools.SettingsDeveloperCard(
+                container = container,
+                showDebugOverlay = showDebugOverlay,
+                onToggleDebugOverlay = onToggleDebugOverlay
+            )
         }
     }
 
@@ -724,47 +601,5 @@ fun SettingsScreen(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun BackendStatusRow(
-    label: String,
-    value: String,
-    valueTag: String,
-    ink: androidx.compose.ui.graphics.Color,
-    muted: androidx.compose.ui.graphics.Color
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = muted,
-            modifier = Modifier.padding(end = 12.dp)
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelLarge,
-            color = ink,
-            modifier = Modifier.testTag(valueTag)
-        )
-    }
-}
-
-@Composable
-private fun formatLastSuccessfulRead(atMs: Long?): String {
-    if (atMs == null || atMs <= 0L) return stringResource(R.string.settings_backend_none)
-    val elapsedSec = ((System.currentTimeMillis() - atMs).coerceAtLeast(0L) / 1_000L).toInt()
-    return when {
-        elapsedSec < 5 -> stringResource(R.string.settings_backend_last_read_just_now)
-        elapsedSec < 60 -> stringResource(R.string.settings_backend_last_read_seconds, elapsedSec)
-        elapsedSec < 3_600 -> stringResource(R.string.settings_backend_last_read_minutes, elapsedSec / 60)
-        else -> stringResource(R.string.settings_backend_last_read_hours, elapsedSec / 3_600)
     }
 }

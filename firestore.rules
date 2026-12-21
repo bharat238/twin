@@ -19,7 +19,7 @@ service cloud.firestore {
 
     // Shared anti-cheat constant: matches Config.MIN_MS_PER_POINT (300 ms/point) and ScorePlausibility.MAX_RUN_DURATION_MS (4 h).
     function validDurationForScore(dur, score) {
-      return validDurationMs(dur) && (score == 0 || dur >= score * 300);
+      return validDurationMs(dur) && (score == 0 || (dur > 0 && dur >= score * 300));
     }
 
     function hasValidDurationForScore(reqData, score) {
@@ -78,6 +78,17 @@ service cloud.firestore {
       return v is string && v.matches('^[A-Z]{2}$');
     }
 
+    function noPrivateFields(reqData) {
+      return !("email" in reqData)
+        && !("fcmToken" in reqData)
+        && !("token" in reqData);
+    }
+
+    function validLifetimeRuns(reqData) {
+      return !("lifetimeRuns" in reqData)
+        || (reqData.lifetimeRuns is int && reqData.lifetimeRuns >= 0);
+    }
+
     match /users/{uid} {
       allow get: if signedIn();
       // World board (orderBy best/weekBest DESC, limit <= 50, showOnWorldBoard == true)
@@ -113,6 +124,10 @@ service cloud.firestore {
         && validRunHashForScore(request.resource.data, request.resource.data.best)
         && validServerAtOnCreate(request.resource.data)
         && !("hidden" in request.resource.data)
+        && !("flagged" in request.resource.data)
+        && (!("uid" in request.resource.data) || request.resource.data.uid == uid)
+        && noPrivateFields(request.resource.data)
+        && validLifetimeRuns(request.resource.data)
         && request.resource.data.friendCode is string
         && request.resource.data.weekId is string
         && (!("squadIds" in request.resource.data) || (request.resource.data.squadIds is list && request.resource.data.squadIds.size() <= 5));
@@ -139,6 +154,10 @@ service cloud.firestore {
           || validServerRate(request.resource.data.weekBest, resource.data.weekBest, resource.data, request.resource.data)
         )
         && request.resource.data.get("hidden", false) == resource.data.get("hidden", false)
+        && request.resource.data.get("flagged", false) == resource.data.get("flagged", false)
+        && (!("uid" in request.resource.data) || request.resource.data.uid == uid)
+        && noPrivateFields(request.resource.data)
+        && validLifetimeRuns(request.resource.data)
         && (
           request.resource.data.weekId != resource.data.weekId
             || request.resource.data.weekBest >= resource.data.weekBest
@@ -415,6 +434,53 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if signedIn()
         && get(/databases/$(database)/documents/challenges/$(resource.data.challengeId)).data.fromUid == request.auth.uid;
+    }
+
+    function pad2(n) {
+      return n < 10 ? "0" + string(n) : string(n);
+    }
+
+    function currentUtcDayKey() {
+      return string(request.time.year()) + "-" + pad2(request.time.month()) + "-" + pad2(request.time.day());
+    }
+
+    match /gifts/{giftId} {
+      allow get: if signedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow list: if signedIn()
+        && request.query.limit <= 50
+        && (
+          (resource.data.toUid == request.auth.uid && resource.data.status == "PENDING")
+          || resource.data.fromUid == request.auth.uid
+        );
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          "fromUid", "toUid", "fromName", "fromOrb", "dayKey", "coinAmount", "status", "createdAtMs"
+        ])
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid is string
+        && request.resource.data.toUid != request.auth.uid
+        && validName(request.resource.data.fromName)
+        && request.resource.data.fromOrb is string
+        && request.resource.data.dayKey == currentUtcDayKey()
+        && giftId == request.auth.uid + "_" + request.resource.data.toUid + "_" + request.resource.data.dayKey
+        && request.resource.data.coinAmount == 25
+        && request.resource.data.status == "PENDING"
+        && request.resource.data.createdAtMs is int
+        && request.resource.data.createdAtMs >= request.time.toMillis() - 600000
+        && request.resource.data.createdAtMs <= request.time.toMillis() + 600000
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$(request.resource.data.toUid))
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.toUid)/friends/$(request.auth.uid));
+      allow update: if signedIn()
+        && resource.data.toUid == request.auth.uid
+        && resource.data.status == "PENDING"
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "claimedAtMs"])
+        && request.resource.data.status == "CLAIMED"
+        && request.resource.data.claimedAtMs is int
+        && request.resource.data.claimedAtMs >= request.time.toMillis() - 600000
+        && request.resource.data.claimedAtMs <= request.time.toMillis() + 600000;
+      allow delete: if signedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
     }
 
     function challengeIdFromResource() {

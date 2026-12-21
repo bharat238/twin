@@ -1,0 +1,232 @@
+name: Build Signed Release APK/AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Artifact format to build (apk for friends/sideload, aab for Google Play)"
+        type: choice
+        default: apk
+        options:
+          - apk
+          - aab
+      allow_test_ids:
+        description: "Allow test AdMob IDs and missing google-services.json (FRIENDS-BETA APK only; never upload to Play)"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve build parameters
+        id: params
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            BUILD_TYPE="${{ inputs.build_type }}"
+            ALLOW_TEST_IDS="${{ inputs.allow_test_ids }}"
+          else
+            # Tag builds (v*) always produce a production AAB without test IDs.
+            BUILD_TYPE="aab"
+            ALLOW_TEST_IDS="false"
+          fi
+
+          if [[ "$BUILD_TYPE" == "aab" && "$ALLOW_TEST_IDS" == "true" ]]; then
+            echo "::error::Refusing to build an AAB with allow_test_ids=true. Test IDs are allowed for friends-beta APKs only and must never be uploaded to Google Play."
+            exit 1
+          fi
+
+          if [[ "$ALLOW_TEST_IDS" == "true" ]]; then
+            ARTIFACT_LABEL="twin-friends-beta-release-apk"
+            GRADLE_EXTRA="-PallowTestIds=true"
+          elif [[ "$BUILD_TYPE" == "aab" ]]; then
+            ARTIFACT_LABEL="twin-release-aab"
+            GRADLE_EXTRA=""
+          else
+            ARTIFACT_LABEL="twin-release-apk"
+            GRADLE_EXTRA=""
+          fi
+
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+          echo "allow_test_ids=$ALLOW_TEST_IDS" >> "$GITHUB_OUTPUT"
+          echo "artifact_label=$ARTIFACT_LABEL" >> "$GITHUB_OUTPUT"
+          echo "gradle_extra=$GRADLE_EXTRA" >> "$GITHUB_OUTPUT"
+          echo "Build config: build_type=$BUILD_TYPE allow_test_ids=$ALLOW_TEST_IDS artifact=$ARTIFACT_LABEL"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        shell: bash
+        run: chmod +x gradlew
+
+      - name: Decode signing keystore and Firebase config from secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ALLOW_TEST_IDS: ${{ steps.params.outputs.allow_test_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${ANDROID_KEYSTORE_BASE64}" ]]; then
+            echo "::error::Missing required GitHub secret: ANDROID_KEYSTORE_BASE64"
+            exit 1
+          fi
+          if [[ -z "${KEYSTORE_PASSWORD}" || -z "${KEY_PASSWORD}" ]]; then
+            echo "::error::Missing required GitHub secrets: KEYSTORE_PASSWORD and/or KEY_PASSWORD"
+            exit 1
+          fi
+          if [[ -n "${KEY_ALIAS}" && "${KEY_ALIAS}" != "upload" ]]; then
+            echo "::error::app/build.gradle.kts signingConfigs.release uses keyAlias 'upload', but KEY_ALIAS secret is '$KEY_ALIAS'. Recreate/re-alias the keystore with alias 'upload' (see docs/RELEASE_PIPELINE.md)."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/release-upload.jks"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 -d > "${KEYSTORE_FILE}"
+          if [[ ! -s "${KEYSTORE_FILE}" ]]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
+          if [[ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]]; then
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '[:space:]' | base64 -d > app/google-services.json
+            if [[ ! -s app/google-services.json ]]; then
+              echo "::error::Decoded app/google-services.json is empty."
+              exit 1
+            fi
+          elif [[ "${ALLOW_TEST_IDS}" == "true" ]]; then
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 is not set; building FRIENDS-BETA APK without Firebase (friends/online features unavailable)."
+          else
+            echo "::error::Missing required GitHub secret: GOOGLE_SERVICES_JSON_BASE64 (required unless allow_test_ids=true for a friends-beta APK)."
+            exit 1
+          fi
+
+      - name: Run unit tests
+        shell: bash
+        run: ./gradlew :app:testDebugUnitTest --max-workers=1 --console=plain
+
+      - name: Build signed release artifact
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/release-upload.jks
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          BUILD_TYPE: ${{ steps.params.outputs.build_type }}
+          GRADLE_EXTRA: ${{ steps.params.outputs.gradle_extra }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_TYPE" == "aab" ]]; then
+            ./gradlew :app:bundleRelease ${GRADLE_EXTRA} --console=plain
+            ARTIFACT_PATH="app/build/outputs/bundle/release/app-release.aab"
+          else
+            ./gradlew :app:assembleRelease ${GRADLE_EXTRA} --console=plain
+            ARTIFACT_PATH="app/build/outputs/apk/release/app-release.apk"
+          fi
+          if [[ ! -f "$ARTIFACT_PATH" ]]; then
+            echo "::error::Expected release artifact not found at $ARTIFACT_PATH"
+            exit 1
+          fi
+          echo "artifact_path=$ARTIFACT_PATH" >> "$GITHUB_ENV"
+
+      - name: Print artifact checksum and signing certificate fingerprints
+        env:
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          BUILD_TYPE: ${{ steps.params.outputs.build_type }}
+          ALLOW_TEST_IDS: ${{ steps.params.outputs.allow_test_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE_SHA256="$(sha256sum "$ARTIFACT_PATH" | awk '{print $1}')"
+          ALIAS="${KEY_ALIAS:-upload}"
+
+          echo "### Twin Release Artifact" >> "$GITHUB_STEP_SUMMARY"
+          echo "- File: \`$ARTIFACT_PATH\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Type: \`$BUILD_TYPE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Allow test IDs (FRIENDS-BETA): \`$ALLOW_TEST_IDS\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Artifact SHA-256: \`$FILE_SHA256\`" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Artifact SHA-256: $FILE_SHA256"
+
+          APKSIGNER_BIN=""
+          if [[ -n "${ANDROID_SDK_ROOT:-}" && -d "${ANDROID_SDK_ROOT}/build-tools" ]]; then
+            APKSIGNER_BIN="$(find "${ANDROID_SDK_ROOT}/build-tools" -name apksigner -type f | sort -V | tail -n 1 || true)"
+          fi
+
+          if [[ "$BUILD_TYPE" == "apk" && -n "$APKSIGNER_BIN" ]]; then
+            echo "=== apksigner verify --print-certs ==="
+            CERTS_OUT="$("$APKSIGNER_BIN" verify --print-certs "$ARTIFACT_PATH")"
+            echo "$CERTS_OUT"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            echo "$CERTS_OUT" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "=== keytool certificate fingerprints (alias: $ALIAS) ==="
+            KEYTOOL_OUT="$(keytool -list -v -keystore "${GITHUB_WORKSPACE}/release-upload.jks" -storepass "${STORE_PASSWORD}" -alias "${ALIAS}" | grep -E "Owner:|Alias name:|SHA1:|SHA256:" || true)"
+            echo "$KEYTOOL_OUT"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            echo "$KEYTOOL_OUT" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [[ "$ALLOW_TEST_IDS" == "true" ]]; then
+            echo "::warning::FRIENDS-BETA APK built with allow_test_ids=true. Share directly with testers only — DO NOT upload to Google Play."
+            echo "> **Warning:** Built with \`allow_test_ids=true\` (friends-beta). Do NOT upload to Google Play." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Run release gate verification (production builds)
+        if: steps.params.outputs.allow_test_ids != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/release_gate.sh --skip-tests --artifact "$ARTIFACT_PATH"
+
+      - name: Rename friends-beta APK clearly
+        if: steps.params.outputs.allow_test_ids == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BETA_PATH="app/build/outputs/apk/release/twin-friends-beta-release.apk"
+          cp "$ARTIFACT_PATH" "$BETA_PATH"
+          echo "artifact_path=$BETA_PATH" >> "$GITHUB_ENV"
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.params.outputs.artifact_label }}
+          path: ${{ env.artifact_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove decoded secrets
+        if: always()
+        shell: bash
+        run: rm -f "${GITHUB_WORKSPACE}/release-upload.jks" app/google-services.json

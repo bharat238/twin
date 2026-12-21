@@ -21,7 +21,10 @@ import com.example.twin.domain.social.FriendRequestSource
 import com.example.twin.domain.social.FriendRequestStatus
 import com.example.twin.domain.social.FriendRequestsSnapshot
 import com.example.twin.domain.social.FriendsLeaderboardSnapshot
+import com.example.twin.domain.social.GiftRecord
+import com.example.twin.domain.social.GiftStatus
 import com.example.twin.domain.social.GoogleSignInResult
+import com.example.twin.domain.social.UtcDayClock
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.NicknameValidationResult
 import com.example.twin.domain.social.NicknameValidator
@@ -48,6 +51,7 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.GoogleAuthProvider
@@ -68,6 +72,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+private const val REAUTH_MAX_AGE_MS = 5 * 60 * 1000L
 
 /**
  * Production Firebase Auth (anonymous) + Firestore + App Check implementation of [SocialBackend].
@@ -116,6 +122,9 @@ class FirebaseSocialBackend(
 
     private val _incomingChallengeCount = MutableStateFlow(0)
     override val incomingChallengeCount: StateFlow<Int> = _incomingChallengeCount.asStateFlow()
+
+    private val _incomingGiftCount = MutableStateFlow(0)
+    override val incomingGiftCount: StateFlow<Int> = _incomingGiftCount.asStateFlow()
 
     private val _activeChallenge = MutableStateFlow<ActiveChallengeRun?>(null)
     override val activeChallenge: StateFlow<ActiveChallengeRun?> = _activeChallenge.asStateFlow()
@@ -754,6 +763,19 @@ class FirebaseSocialBackend(
             val uid = authUser?.uid ?: cur.uid
             return@withLock runCatching {
                 if (uid.isNotBlank()) {
+                    val isGoogleLinked = authUser?.providerData?.any {
+                        it.providerId == GoogleAuthProvider.PROVIDER_ID
+                    } == true
+                    if (isGoogleLinked) {
+                        val lastSignInMs = authUser?.metadata?.lastSignInTimestamp ?: 0L
+                        val ageMs = System.currentTimeMillis() - lastSignInMs
+                        if (lastSignInMs <= 0L || ageMs > REAUTH_MAX_AGE_MS) {
+                            throw SocialException(
+                                SocialErrorReason.REAUTH_REQUIRED,
+                                "Please confirm with Google to finish deleting your account"
+                            )
+                        }
+                    }
                     deleteFirestoreProfileDocs(uid, cur)
                     if (authUser != null) {
                         try {
@@ -786,7 +808,19 @@ class FirebaseSocialBackend(
                 val cred = GoogleAuthProvider.getCredential(idToken, null)
                 val existingUser = auth().currentUser
                 val authedUser = if (existingUser != null) {
-                    existingUser.reauthenticate(cred).await()
+                    try {
+                        existingUser.reauthenticate(cred).await()
+                    } catch (e: Exception) {
+                        if (e is FirebaseAuthUserCollisionException ||
+                            e is FirebaseAuthInvalidCredentialsException
+                        ) {
+                            throw SocialException(
+                                SocialErrorReason.REAUTH_REQUIRED,
+                                "Please choose the same Google account linked to this profile."
+                            )
+                        }
+                        throw e
+                    }
                     existingUser
                 } else {
                     auth().signInWithCredential(cred).await().user
@@ -898,12 +932,13 @@ class FirebaseSocialBackend(
             }
 
             return@withLock runCatching {
-                if (confirmSwitch || currentUser != null) {
+                val previousUid = currentUser?.uid
+                val signInRes = auth().signInWithCredential(cred).await()
+                val uid = signInRes.user?.uid ?: error("Google sign-in returned null user")
+                if (confirmSwitch || (previousUid != null && previousUid != uid)) {
                     clearInMemoryStateLocked()
                     store.clearIdentityAndCaches()
                 }
-                val signInRes = auth().signInWithCredential(cred).await()
-                val uid = signInRes.user?.uid ?: error("Google sign-in returned null user")
                 val userSnap = firestore.collection("users").document(uid).get().await()
                 if (!userSnap.exists()) {
                     store.update { it.copy(uid = uid, isGoogleLinked = true) }
@@ -1092,6 +1127,7 @@ class FirebaseSocialBackend(
         _pendingRequestPreviewName.value = null
         _outgoingPendingUids.value = emptySet()
         _incomingChallengeCount.value = 0
+        _incomingGiftCount.value = 0
     }
 
     override suspend fun markLocalProfileNoticeSeen() {
@@ -1966,6 +2002,182 @@ class FirebaseSocialBackend(
         return when (err) {
             is FirebaseFirestoreException -> "${err.code.name}: ${err.message ?: "error"}"
             else -> "${err.javaClass.simpleName}: ${err.message ?: "error"}"
+        }
+    }
+
+    override suspend fun sendGift(toUid: String): Result<GiftRecord> = withContext(Dispatchers.IO) {
+        if (toUid.isBlank()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Player not found"))
+        }
+        val uid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
+        if (toUid == uid) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Cannot gift yourself"))
+        }
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Create a profile first"))
+        }
+        if (toUid in cur.blockedUids) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.BLOCKED_USER, "Player is blocked"))
+        }
+        return@withContext runCatching {
+            val firestore = db()
+            val now = System.currentTimeMillis()
+            val dayKey = UtcDayClock.dayKey(now)
+            val sentToday = firestore.collection("gifts")
+                .whereEqualTo("fromUid", uid)
+                .whereEqualTo("dayKey", dayKey)
+                .limit(SocialConfig.GIFT_MAX_SENDS_PER_DAY.toLong() + 1L)
+                .get()
+                .await()
+                .documents
+            val giftId = UtcDayClock.giftId(uid, toUid, dayKey)
+            if (sentToday.any { it.id == giftId }) {
+                throw SocialException(SocialErrorReason.ALREADY_REQUESTED, "Already sent a gift to this friend today")
+            }
+            if (sentToday.size >= SocialConfig.GIFT_MAX_SENDS_PER_DAY) {
+                throw SocialException(SocialErrorReason.RATE_LIMITED, "Daily gift limit reached")
+            }
+            val payload = mapOf(
+                "fromUid" to uid,
+                "toUid" to toUid,
+                "fromName" to cur.nickname.take(SocialConfig.NICKNAME_MAX_LENGTH),
+                "fromOrb" to cur.avatarOrb,
+                "dayKey" to dayKey,
+                "coinAmount" to SocialConfig.GIFT_COIN_AMOUNT,
+                "status" to GiftStatus.PENDING.name,
+                "createdAtMs" to now
+            )
+            try {
+                firestore.collection("gifts").document(giftId).set(payload).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    throw SocialException(SocialErrorReason.FRIEND_REQUIRED, "You can only gift mutual friends")
+                }
+                if (e.code == FirebaseFirestoreException.Code.ALREADY_EXISTS) {
+                    throw SocialException(SocialErrorReason.ALREADY_REQUESTED, "Already sent a gift to this friend today")
+                }
+                throw e
+            }
+            GiftRecord(
+                id = giftId,
+                fromUid = uid,
+                toUid = toUid,
+                fromName = cur.nickname,
+                fromOrb = cur.avatarOrb,
+                dayKey = dayKey,
+                coinAmount = SocialConfig.GIFT_COIN_AMOUNT,
+                status = GiftStatus.PENDING,
+                createdAtMs = now
+            )
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
+    }
+
+    override suspend fun loadIncomingGifts(forceRefresh: Boolean): Result<List<GiftRecord>> = withContext(Dispatchers.IO) {
+        val uid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
+        val blocked = store.current().blockedUids
+        return@withContext runCatching {
+            val docs = db().collection("gifts")
+                .whereEqualTo("toUid", uid)
+                .whereEqualTo("status", GiftStatus.PENDING.name)
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(SocialConfig.GIFT_LIST_LIMIT.toLong())
+                .get()
+                .await()
+                .documents
+            recordBackendReadSuccess()
+            val list = docs.mapNotNull { doc ->
+                val fromUid = doc.getString("fromUid") ?: return@mapNotNull null
+                if (fromUid in blocked) return@mapNotNull null
+                val coinAmount = (doc.getLong("coinAmount") ?: SocialConfig.GIFT_COIN_AMOUNT.toLong())
+                    .toInt()
+                    .coerceIn(0, SocialConfig.GIFT_COIN_AMOUNT)
+                GiftRecord(
+                    id = doc.id,
+                    fromUid = fromUid,
+                    toUid = doc.getString("toUid") ?: uid,
+                    fromName = doc.getString("fromName") ?: "Player",
+                    fromOrb = doc.getString("fromOrb") ?: "orb_classic",
+                    dayKey = doc.getString("dayKey") ?: UtcDayClock.dayKey(),
+                    coinAmount = coinAmount,
+                    status = GiftStatus.PENDING,
+                    createdAtMs = doc.getLong("createdAtMs") ?: 0L,
+                    claimedAtMs = doc.getLong("claimedAtMs")
+                )
+            }
+            _incomingGiftCount.value = list.size
+            list
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
+    }
+
+    override suspend fun loadSentGiftRecipientUidsToday(forceRefresh: Boolean): Result<Set<String>> = withContext(Dispatchers.IO) {
+        val uid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
+        val dayKey = UtcDayClock.dayKey()
+        return@withContext runCatching {
+            val docs = db().collection("gifts")
+                .whereEqualTo("fromUid", uid)
+                .whereEqualTo("dayKey", dayKey)
+                .limit(50L)
+                .get()
+                .await()
+                .documents
+            recordBackendReadSuccess()
+            docs.mapNotNull { it.getString("toUid") }.toSet()
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
+        }
+    }
+
+    override suspend fun claimGift(giftId: String): Result<GiftRecord> = withContext(Dispatchers.IO) {
+        val uid = ensureSignedInInternal().getOrElse { return@withContext Result.failure(it) }
+        if (giftId.isBlank()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Gift not found"))
+        }
+        return@withContext runCatching {
+            val ref = db().collection("gifts").document(giftId)
+            val now = System.currentTimeMillis()
+            val claimed = db().runTransaction { tx ->
+                val snap = tx.get(ref)
+                if (!snap.exists()) {
+                    throw SocialException(SocialErrorReason.NOT_FOUND, "Gift not found")
+                }
+                val toUid = snap.getString("toUid") ?: ""
+                if (toUid != uid) {
+                    throw SocialException(SocialErrorReason.PERMISSION_DENIED, "Not your gift")
+                }
+                val status = snap.getString("status") ?: ""
+                if (status != GiftStatus.PENDING.name) {
+                    throw SocialException(SocialErrorReason.ALREADY_ADDED, "Gift already claimed")
+                }
+                tx.update(ref, mapOf("status" to GiftStatus.CLAIMED.name, "claimedAtMs" to now))
+                val coinAmount = (snap.getLong("coinAmount") ?: SocialConfig.GIFT_COIN_AMOUNT.toLong())
+                    .toInt()
+                    .coerceIn(0, SocialConfig.GIFT_COIN_AMOUNT)
+                GiftRecord(
+                    id = snap.id,
+                    fromUid = snap.getString("fromUid") ?: "",
+                    toUid = toUid,
+                    fromName = snap.getString("fromName") ?: "Player",
+                    fromOrb = snap.getString("fromOrb") ?: "orb_classic",
+                    dayKey = snap.getString("dayKey") ?: UtcDayClock.dayKey(now),
+                    coinAmount = coinAmount,
+                    status = GiftStatus.CLAIMED,
+                    createdAtMs = snap.getLong("createdAtMs") ?: 0L,
+                    claimedAtMs = now
+                )
+            }.await()
+            _incomingGiftCount.value = (_incomingGiftCount.value - 1).coerceAtLeast(0)
+            claimed
+        }.onFailure {
+            recordBackendError(it)
+            crashReporter?.recordNonFatal(it)
         }
     }
 
