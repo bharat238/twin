@@ -34,7 +34,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,6 +55,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+
+private val CardShape = RoundedCornerShape(TwinTokens.CardRadius)
+private val ButtonShape = RoundedCornerShape(TwinTokens.ButtonRadius)
+private val PillShape = RoundedCornerShape(999.dp)
+private val SegmentedOuterShape = RoundedCornerShape(12.dp)
+private val SegmentedItemShape = RoundedCornerShape(9.dp)
+private val ProgressShape = RoundedCornerShape(8.dp)
 
 /**
  * Thick ink-outlined card with hard offset shadow matching Twin_Demo.html (Section 16).
@@ -69,23 +77,22 @@ fun TwinCard(
     contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(TwinTokens.CardRadius)
     Box(modifier = modifier) {
         if (shadowOffset > 0.dp) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .offset(y = shadowOffset)
-                    .clip(shape)
+                    .graphicsLayer { translationY = shadowOffset.toPx() }
+                    .clip(CardShape)
                     .background(shadowColor)
             )
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(shape)
+                .clip(CardShape)
                 .background(containerColor)
-                .border(borderWidth, borderColor, shape)
+                .border(borderWidth, borderColor, CardShape)
                 .padding(contentPadding),
             content = content
         )
@@ -110,17 +117,11 @@ fun TwinButton(
     val colors = LocalTwinColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val shift by animateDpAsState(
-        targetValue = if (pressed && enabled) TwinTokens.ButtonPressedShift else 0.dp,
-        animationSpec = tween(durationMillis = 65),
-        label = "btn_shift"
+    val pressProgress by animateFloatAsState(
+        targetValue = if (pressed && enabled) 1f else 0f,
+        animationSpec = tween(durationMillis = 55),
+        label = "btn_press"
     )
-    val shadowY by animateDpAsState(
-        targetValue = if (pressed && enabled) 1.dp else TwinTokens.ButtonShadowOffset,
-        animationSpec = tween(durationMillis = 65),
-        label = "btn_shadow"
-    )
-    val shape = RoundedCornerShape(TwinTokens.ButtonRadius)
 
     val bg = when {
         !enabled -> if (colors.isDark) TwinTokens.DarkDisabledBg else TwinTokens.LightDisabledBg
@@ -144,18 +145,24 @@ fun TwinButton(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .offset(y = shadowY)
-                .clip(shape)
+                .graphicsLayer {
+                    val rest = TwinTokens.ButtonShadowOffset.toPx()
+                    val pressedY = 1.dp.toPx()
+                    translationY = rest + (pressedY - rest) * pressProgress
+                }
+                .clip(ButtonShape)
                 .background(shadowColor)
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = minHeight)
-                .offset(y = shift)
-                .clip(shape)
+                .graphicsLayer {
+                    translationY = TwinTokens.ButtonPressedShift.toPx() * pressProgress
+                }
+                .clip(ButtonShape)
                 .background(bg)
-                .border(TwinTokens.OutlineWidth, borderColor, shape)
+                .border(TwinTokens.OutlineWidth, borderColor, ButtonShape)
                 .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                 .clickable(
                     enabled = enabled,
@@ -270,12 +277,11 @@ fun TwinChip(
     textColor: Color = LocalTwinColors.current.ink
 ) {
     val colors = LocalTwinColors.current
-    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = modifier
-            .clip(shape)
+            .clip(PillShape)
             .background(containerColor)
-            .border(2.dp, colors.ink, shape)
+            .border(2.dp, colors.ink, PillShape)
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
@@ -370,13 +376,12 @@ fun <T> TwinSegmentedControl(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTwinColors.current
-    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(SegmentedOuterShape)
             .background(colors.bg)
-            .border(2.dp, colors.ink, shape)
+            .border(2.dp, colors.ink, SegmentedOuterShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -386,7 +391,7 @@ fun <T> TwinSegmentedControl(
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(SegmentedItemShape)
                     .background(if (active) colors.ink else Color.Transparent)
                     .clickable { onSelect(item) }
                     .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -411,14 +416,13 @@ fun TwinProgressBar(
     fillColor: Color = LocalTwinColors.current.orbB
 ) {
     val colors = LocalTwinColors.current
-    val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(12.dp)
-            .clip(shape)
+            .clip(ProgressShape)
             .background(colors.bg)
-            .border(2.dp, colors.ink, shape)
+            .border(2.dp, colors.ink, ProgressShape)
     ) {
         Box(
             modifier = Modifier
@@ -434,9 +438,9 @@ fun LockedBadge(text: String, modifier: Modifier = Modifier) {
     val colors = LocalTwinColors.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(PillShape)
             .background(colors.bg)
-            .border(2.dp, colors.ink, RoundedCornerShape(999.dp))
+            .border(2.dp, colors.ink, PillShape)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)

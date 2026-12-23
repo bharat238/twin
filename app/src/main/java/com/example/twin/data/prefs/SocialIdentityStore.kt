@@ -19,14 +19,24 @@ import com.example.twin.domain.social.SocialProfile
 import com.example.twin.domain.social.SquadSummary
 import com.example.twin.domain.social.WeekClock
 import com.example.twin.engine.Config
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -140,7 +150,19 @@ class InMemorySocialStore(initial: SocialLocalState = SocialLocalState()) : Soci
     }
 }
 
-class SocialIdentityStore(private val context: Context) : SocialStore {
+class SocialIdentityStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onDecode: (() -> Unit)? = null
+) : SocialStore {
+
+    constructor(context: Context) : this(
+        dataStore = context.twinSocialDataStore,
+        decodeDispatcher = Dispatchers.Default,
+        ioDispatcher = Dispatchers.IO,
+        onDecode = null
+    )
 
     private object Keys {
         val UID = stringPreferencesKey("uid")
@@ -193,42 +215,184 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         val FCM_TOKEN = stringPreferencesKey("fcm_token")
     }
 
-    override val state: Flow<SocialLocalState> = context.twinSocialDataStore.data.map { readState(it) }
+    private val scope = CoroutineScope(SupervisorJob() + decodeDispatcher)
+    private val decodeMutex = Mutex()
+    private val lastWriteEpoch = AtomicLong(0L)
+    private val stateFlow = MutableStateFlow<SocialLocalState?>(null)
 
-    override suspend fun current(): SocialLocalState = state.first()
+    @Volatile
+    private var cachedPrefs: Preferences? = null
+
+    @Volatile
+    private var cachedState: SocialLocalState? = null
+
+    init {
+        scope.launch {
+            dataStore.data
+                .distinctUntilChanged()
+                .map { prefs -> prefs to lastWriteEpoch.get() }
+                .collectLatest { (prefs, seenEpoch) ->
+                    decodeAndPublish(prefs, seenEpoch)
+                }
+        }
+    }
+
+    override val state: Flow<SocialLocalState> = stateFlow.filterNotNull()
+
+    override suspend fun current(): SocialLocalState {
+        stateFlow.value?.let { return it }
+        return withContext(decodeDispatcher) { stateFlow.filterNotNull().first() }
+    }
 
     override suspend fun update(transform: (SocialLocalState) -> SocialLocalState) {
-        withContext(Dispatchers.IO) {
-            context.twinSocialDataStore.edit { prefs ->
-                val cur = readState(prefs)
-                writeState(prefs, transform(cur))
+        withContext(ioDispatcher) {
+            var curState: SocialLocalState? = null
+            var nextState: SocialLocalState? = null
+            var didWrite = false
+            val committedPrefs = dataStore.edit { prefs ->
+                val cur = resolveCurrent(prefs)
+                val next = normalizeForWrite(cur, transform(cur))
+                curState = cur
+                nextState = next
+                if (next != cur) {
+                    didWrite = true
+                    writeChangedState(prefs, cur, next)
+                }
+            }
+            if (didWrite && nextState != null) {
+                decodeMutex.withLock {
+                    lastWriteEpoch.incrementAndGet()
+                    cachedPrefs = committedPrefs
+                    cachedState = nextState
+                    stateFlow.value = nextState
+                }
+            } else if (curState != null && stateFlow.value == null) {
+                decodeMutex.withLock {
+                    if (stateFlow.value == null) {
+                        cachedPrefs = committedPrefs
+                        cachedState = curState
+                        stateFlow.value = curState
+                    }
+                }
             }
         }
     }
 
     override suspend fun clearIdentityAndCaches() {
-        withContext(Dispatchers.IO) {
-            context.twinSocialDataStore.edit { prefs ->
-                val cur = readState(prefs)
-                prefs.clear()
-                writeState(
-                    prefs,
-                    SocialLocalState(
-                        installReferrerChecked = cur.installReferrerChecked,
-                        notificationsEnabled = cur.notificationsEnabled,
-                        notifyFriendsSquads = cur.notifyFriendsSquads,
-                        notifyChallenges = cur.notifyChallenges,
-                        notifyWorldRank = cur.notifyWorldRank,
-                        lastAppOpenedDayIst = cur.lastAppOpenedDayIst,
-                        lastAppOpenedMs = cur.lastAppOpenedMs,
-                        notificationDeniedCount = cur.notificationDeniedCount
-                    )
+        withContext(ioDispatcher) {
+            var cleared: SocialLocalState? = null
+            val committedPrefs = dataStore.edit { prefs ->
+                val cur = resolveCurrent(prefs)
+                val next = SocialLocalState(
+                    installReferrerChecked = cur.installReferrerChecked,
+                    notificationsEnabled = cur.notificationsEnabled,
+                    notifyFriendsSquads = cur.notifyFriendsSquads,
+                    notifyChallenges = cur.notifyChallenges,
+                    notifyWorldRank = cur.notifyWorldRank,
+                    lastAppOpenedDayIst = cur.lastAppOpenedDayIst,
+                    lastAppOpenedMs = cur.lastAppOpenedMs,
+                    notificationDeniedCount = cur.notificationDeniedCount
                 )
+                prefs.clear()
+                writeChangedState(prefs, prev = null, next = next)
+                cleared = next
+            }
+            if (cleared != null) {
+                decodeMutex.withLock {
+                    lastWriteEpoch.incrementAndGet()
+                    cachedPrefs = committedPrefs
+                    cachedState = cleared
+                    stateFlow.value = cleared
+                }
             }
         }
     }
 
+    private suspend fun decodeAndPublish(prefs: Preferences, seenEpoch: Long) {
+        decodeMutex.withLock {
+            if (seenEpoch < lastWriteEpoch.get()) return
+            if (cachedState != null && cachedPrefs?.asMap() == prefs.asMap()) return
+            val decoded = withContext(decodeDispatcher) { readState(prefs) }
+            cachedPrefs = prefs
+            cachedState = decoded
+            stateFlow.value = decoded
+        }
+    }
+
+    private fun resolveCurrent(prefs: Preferences): SocialLocalState {
+        val snapState = cachedState
+        val snapPrefs = cachedPrefs
+        if (snapState != null && snapPrefs != null && snapPrefs.asMap() == prefs.asMap()) {
+            return snapState
+        }
+        return readState(prefs)
+    }
+
+    private fun normalizeForWrite(prev: SocialLocalState, raw: SocialLocalState): SocialLocalState {
+        val clampedFriends = if (raw.friendsCache !== prev.friendsCache &&
+            raw.friendsCache.any { it.score !in 0..Config.SCORE_CAP || it.bestDurationMs < 0L || it.country != CountryUtils.normalizeCountryCode(it.country) }
+        ) {
+            raw.friendsCache.map { e ->
+                e.copy(
+                    score = e.score.coerceIn(0, Config.SCORE_CAP),
+                    bestDurationMs = e.bestDurationMs.coerceAtLeast(0L),
+                    country = CountryUtils.normalizeCountryCode(e.country)
+                )
+            }
+        } else {
+            raw.friendsCache
+        }
+        val clampedSquads = if (raw.squadsCache !== prev.squadsCache &&
+            raw.squadsCache.any {
+                it.myScore !in 0..Config.SCORE_CAP ||
+                    (it.topPlayerScore != null && it.topPlayerScore !in 0..Config.SCORE_CAP) ||
+                    (it.lastWeekWinnerScore != null && it.lastWeekWinnerScore !in 0..Config.SCORE_CAP)
+            }
+        ) {
+            raw.squadsCache.map { s ->
+                s.copy(
+                    myScore = s.myScore.coerceIn(0, Config.SCORE_CAP),
+                    topPlayerScore = s.topPlayerScore?.coerceIn(0, Config.SCORE_CAP),
+                    lastWeekWinnerScore = s.lastWeekWinnerScore?.coerceIn(0, Config.SCORE_CAP)
+                )
+            }
+        } else {
+            raw.squadsCache
+        }
+        val clampedChallenges = if (raw.challengesCache !== prev.challengesCache &&
+            raw.challengesCache.any { c ->
+                c.targetScore !in 0..Config.SCORE_CAP ||
+                    c.attemptsByUid.values.any { list -> list.any { it !in 0..Config.SCORE_CAP } }
+            }
+        ) {
+            raw.challengesCache.map { c ->
+                c.copy(
+                    targetScore = c.targetScore.coerceIn(0, Config.SCORE_CAP),
+                    attemptsByUid = c.attemptsByUid.mapValues { (_, list) ->
+                        list.map { it.coerceIn(0, Config.SCORE_CAP) }
+                    }
+                )
+            }
+        } else {
+            raw.challengesCache
+        }
+        return raw.copy(
+            best = raw.best.coerceIn(0, Config.SCORE_CAP),
+            weekBest = raw.weekBest.coerceIn(0, Config.SCORE_CAP),
+            lifetimeRuns = raw.lifetimeRuns.coerceAtLeast(0),
+            bestDurationMs = raw.bestDurationMs.coerceAtLeast(0L),
+            pendingBestScore = raw.pendingBestScore.coerceIn(0, Config.SCORE_CAP),
+            pendingBestDurationMs = raw.pendingBestDurationMs.coerceAtLeast(0L),
+            country = CountryUtils.normalizeCountryCode(raw.country),
+            notificationDeniedCount = raw.notificationDeniedCount.coerceAtLeast(0),
+            friendsCache = clampedFriends,
+            squadsCache = clampedSquads,
+            challengesCache = clampedChallenges
+        )
+    }
+
     private fun readState(prefs: Preferences): SocialLocalState {
+        onDecode?.invoke()
         val metric = prefs[Keys.FRIENDS_CACHE_METRIC]?.let { raw ->
             runCatching { LeaderboardMetric.valueOf(raw) }.getOrNull()
         } ?: LeaderboardMetric.THIS_WEEK
@@ -285,55 +449,82 @@ class SocialIdentityStore(private val context: Context) : SocialStore {
         )
     }
 
-    private fun writeState(prefs: androidx.datastore.preferences.core.MutablePreferences, next: SocialLocalState) {
-        prefs[Keys.UID] = next.uid
-        prefs[Keys.FRIEND_CODE] = next.friendCode
-        prefs[Keys.NICKNAME] = next.nickname
-        prefs[Keys.AVATAR_ORB] = next.avatarOrb
-        prefs[Keys.BEST] = next.best.coerceIn(0, Config.SCORE_CAP)
-        prefs[Keys.WEEK_ID] = next.weekId
-        prefs[Keys.WEEK_BEST] = next.weekBest.coerceIn(0, Config.SCORE_CAP)
-        prefs[Keys.LIFETIME_RUNS] = next.lifetimeRuns.coerceAtLeast(0)
-        prefs[Keys.CREATED_AT_MS] = next.createdAtMs
-        prefs[Keys.BEST_AT_MS] = next.bestAtMs
-        prefs[Keys.BEST_DURATION_MS] = next.bestDurationMs.coerceAtLeast(0L)
-        prefs[Keys.BEST_RUN_HASH] = next.bestRunHash
-        prefs[Keys.PENDING_BEST] = next.pendingBestScore.coerceIn(0, Config.SCORE_CAP)
-        prefs[Keys.PENDING_BEST_DURATION_MS] = next.pendingBestDurationMs.coerceAtLeast(0L)
-        prefs[Keys.PENDING_BEST_RUN_HASH] = next.pendingBestRunHash
-        prefs[Keys.SEEN_LOCAL_NOTICE] = next.seenLocalProfileNotice
-        prefs[Keys.PENDING_INVITE] = next.pendingInviteRaw
-        prefs[Keys.REFERRER_CHECKED] = next.installReferrerChecked
-        prefs[Keys.BLOCKED_UIDS] = next.blockedUids.joinToString(",")
-        prefs[Keys.FRIEND_UIDS] = next.friendUids.joinToString(",")
-        prefs[Keys.SQUAD_IDS] = next.squadIds.joinToString(",")
-        prefs[Keys.FRIENDS_CACHE_JSON] = encodeFriends(next.friendsCache)
-        prefs[Keys.FRIENDS_CACHE_METRIC] = next.friendsCacheMetric.name
-        prefs[Keys.FRIENDS_CACHE_UPDATED_MS] = next.friendsCacheUpdatedAtMs
-        prefs[Keys.SQUADS_CACHE_JSON] = encodeSquads(next.squadsCache)
-        prefs[Keys.SQUADS_CACHE_UPDATED_MS] = next.squadsCacheUpdatedAtMs
-        prefs[Keys.CHALLENGES_CACHE_JSON] = encodeChallenges(next.challengesCache)
-        prefs[Keys.CHALLENGE_WINS] = next.challengeWinsCount
-        prefs[Keys.SOCIAL_ACTION_DONE] = next.hasCompletedSocialAction
-        prefs[Keys.NOTIF_EXPLAINER_SHOWN] = next.notificationExplainerShown
-        prefs[Keys.NOTIF_ENABLED] = next.notificationsEnabled
-        prefs[Keys.NOTIF_FRIENDS] = next.notifyFriendsSquads
-        prefs[Keys.NOTIF_CHALLENGES] = next.notifyChallenges
-        prefs[Keys.NOTIF_WORLD] = next.notifyWorldRank
-        prefs[Keys.LAST_NOTIF_DAY] = next.lastNotificationSentDayIst
-        prefs[Keys.IGNORED_NOTIF_STREAK] = next.ignoredNotificationsStreak
-        prefs[Keys.LAST_NOTIF_OPENED] = next.lastNotificationOpenedConfirmed
-        prefs[Keys.LAST_OPENED_DAY] = next.lastAppOpenedDayIst
-        prefs[Keys.LAST_OPENED_MS] = next.lastAppOpenedMs
-        prefs[Keys.LAST_SQUAD_RANKS_JSON] = encodeIntMap(next.lastSquadRanks)
-        prefs[Keys.PENDING_REQUEST_COUNT] = next.pendingRequestCount
-        prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS] = next.challengeCreateTimestampsMs.joinToString(",")
-        prefs[Keys.DISCOVERABLE] = next.discoverable
-        prefs[Keys.SHOW_ON_WORLD_BOARD] = next.showOnWorldBoard
-        prefs[Keys.COUNTRY] = CountryUtils.normalizeCountryCode(next.country)
-        prefs[Keys.IS_GOOGLE_LINKED] = next.isGoogleLinked
-        prefs[Keys.NOTIF_DENIED_COUNT] = next.notificationDeniedCount.coerceAtLeast(0)
-        prefs[Keys.FCM_TOKEN] = next.fcmToken
+    private fun writeChangedState(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        prev: SocialLocalState?,
+        next: SocialLocalState
+    ) {
+        if (prev == null || prev.uid != next.uid) prefs[Keys.UID] = next.uid
+        if (prev == null || prev.friendCode != next.friendCode) prefs[Keys.FRIEND_CODE] = next.friendCode
+        if (prev == null || prev.nickname != next.nickname) prefs[Keys.NICKNAME] = next.nickname
+        if (prev == null || prev.avatarOrb != next.avatarOrb) prefs[Keys.AVATAR_ORB] = next.avatarOrb
+        if (prev == null || prev.best != next.best) prefs[Keys.BEST] = next.best.coerceIn(0, Config.SCORE_CAP)
+        if (prev == null || prev.weekId != next.weekId) prefs[Keys.WEEK_ID] = next.weekId
+        if (prev == null || prev.weekBest != next.weekBest) prefs[Keys.WEEK_BEST] = next.weekBest.coerceIn(0, Config.SCORE_CAP)
+        if (prev == null || prev.lifetimeRuns != next.lifetimeRuns) prefs[Keys.LIFETIME_RUNS] = next.lifetimeRuns.coerceAtLeast(0)
+        if (prev == null || prev.createdAtMs != next.createdAtMs) prefs[Keys.CREATED_AT_MS] = next.createdAtMs
+        if (prev == null || prev.bestAtMs != next.bestAtMs) prefs[Keys.BEST_AT_MS] = next.bestAtMs
+        if (prev == null || prev.bestDurationMs != next.bestDurationMs) prefs[Keys.BEST_DURATION_MS] = next.bestDurationMs.coerceAtLeast(0L)
+        if (prev == null || prev.bestRunHash != next.bestRunHash) prefs[Keys.BEST_RUN_HASH] = next.bestRunHash
+        if (prev == null || prev.pendingBestScore != next.pendingBestScore) prefs[Keys.PENDING_BEST] = next.pendingBestScore.coerceIn(0, Config.SCORE_CAP)
+        if (prev == null || prev.pendingBestDurationMs != next.pendingBestDurationMs) prefs[Keys.PENDING_BEST_DURATION_MS] = next.pendingBestDurationMs.coerceAtLeast(0L)
+        if (prev == null || prev.pendingBestRunHash != next.pendingBestRunHash) prefs[Keys.PENDING_BEST_RUN_HASH] = next.pendingBestRunHash
+        if (prev == null || prev.seenLocalProfileNotice != next.seenLocalProfileNotice) prefs[Keys.SEEN_LOCAL_NOTICE] = next.seenLocalProfileNotice
+        if (prev == null || prev.pendingInviteRaw != next.pendingInviteRaw) prefs[Keys.PENDING_INVITE] = next.pendingInviteRaw
+        if (prev == null || prev.installReferrerChecked != next.installReferrerChecked) prefs[Keys.REFERRER_CHECKED] = next.installReferrerChecked
+        if (prev == null || (prev.blockedUids !== next.blockedUids && prev.blockedUids != next.blockedUids)) {
+            prefs[Keys.BLOCKED_UIDS] = next.blockedUids.joinToString(",")
+        }
+        if (prev == null || (prev.friendUids !== next.friendUids && prev.friendUids != next.friendUids)) {
+            prefs[Keys.FRIEND_UIDS] = next.friendUids.joinToString(",")
+        }
+        if (prev == null || (prev.squadIds !== next.squadIds && prev.squadIds != next.squadIds)) {
+            prefs[Keys.SQUAD_IDS] = next.squadIds.joinToString(",")
+        }
+        if (prev == null || (prev.friendsCache !== next.friendsCache && prev.friendsCache != next.friendsCache)) {
+            prefs[Keys.FRIENDS_CACHE_JSON] = encodeFriends(next.friendsCache)
+        }
+        if (prev == null || prev.friendsCacheMetric != next.friendsCacheMetric) {
+            prefs[Keys.FRIENDS_CACHE_METRIC] = next.friendsCacheMetric.name
+        }
+        if (prev == null || prev.friendsCacheUpdatedAtMs != next.friendsCacheUpdatedAtMs) {
+            prefs[Keys.FRIENDS_CACHE_UPDATED_MS] = next.friendsCacheUpdatedAtMs
+        }
+        if (prev == null || (prev.squadsCache !== next.squadsCache && prev.squadsCache != next.squadsCache)) {
+            prefs[Keys.SQUADS_CACHE_JSON] = encodeSquads(next.squadsCache)
+        }
+        if (prev == null || prev.squadsCacheUpdatedAtMs != next.squadsCacheUpdatedAtMs) {
+            prefs[Keys.SQUADS_CACHE_UPDATED_MS] = next.squadsCacheUpdatedAtMs
+        }
+        if (prev == null || (prev.challengesCache !== next.challengesCache && prev.challengesCache != next.challengesCache)) {
+            prefs[Keys.CHALLENGES_CACHE_JSON] = encodeChallenges(next.challengesCache)
+        }
+        if (prev == null || prev.challengeWinsCount != next.challengeWinsCount) prefs[Keys.CHALLENGE_WINS] = next.challengeWinsCount
+        if (prev == null || prev.hasCompletedSocialAction != next.hasCompletedSocialAction) prefs[Keys.SOCIAL_ACTION_DONE] = next.hasCompletedSocialAction
+        if (prev == null || prev.notificationExplainerShown != next.notificationExplainerShown) prefs[Keys.NOTIF_EXPLAINER_SHOWN] = next.notificationExplainerShown
+        if (prev == null || prev.notificationsEnabled != next.notificationsEnabled) prefs[Keys.NOTIF_ENABLED] = next.notificationsEnabled
+        if (prev == null || prev.notifyFriendsSquads != next.notifyFriendsSquads) prefs[Keys.NOTIF_FRIENDS] = next.notifyFriendsSquads
+        if (prev == null || prev.notifyChallenges != next.notifyChallenges) prefs[Keys.NOTIF_CHALLENGES] = next.notifyChallenges
+        if (prev == null || prev.notifyWorldRank != next.notifyWorldRank) prefs[Keys.NOTIF_WORLD] = next.notifyWorldRank
+        if (prev == null || prev.lastNotificationSentDayIst != next.lastNotificationSentDayIst) prefs[Keys.LAST_NOTIF_DAY] = next.lastNotificationSentDayIst
+        if (prev == null || prev.ignoredNotificationsStreak != next.ignoredNotificationsStreak) prefs[Keys.IGNORED_NOTIF_STREAK] = next.ignoredNotificationsStreak
+        if (prev == null || prev.lastNotificationOpenedConfirmed != next.lastNotificationOpenedConfirmed) prefs[Keys.LAST_NOTIF_OPENED] = next.lastNotificationOpenedConfirmed
+        if (prev == null || prev.lastAppOpenedDayIst != next.lastAppOpenedDayIst) prefs[Keys.LAST_OPENED_DAY] = next.lastAppOpenedDayIst
+        if (prev == null || prev.lastAppOpenedMs != next.lastAppOpenedMs) prefs[Keys.LAST_OPENED_MS] = next.lastAppOpenedMs
+        if (prev == null || (prev.lastSquadRanks !== next.lastSquadRanks && prev.lastSquadRanks != next.lastSquadRanks)) {
+            prefs[Keys.LAST_SQUAD_RANKS_JSON] = encodeIntMap(next.lastSquadRanks)
+        }
+        if (prev == null || prev.pendingRequestCount != next.pendingRequestCount) prefs[Keys.PENDING_REQUEST_COUNT] = next.pendingRequestCount
+        if (prev == null || (prev.challengeCreateTimestampsMs !== next.challengeCreateTimestampsMs && prev.challengeCreateTimestampsMs != next.challengeCreateTimestampsMs)) {
+            prefs[Keys.CHALLENGE_CREATE_TIMESTAMPS] = next.challengeCreateTimestampsMs.joinToString(",")
+        }
+        if (prev == null || prev.discoverable != next.discoverable) prefs[Keys.DISCOVERABLE] = next.discoverable
+        if (prev == null || prev.showOnWorldBoard != next.showOnWorldBoard) prefs[Keys.SHOW_ON_WORLD_BOARD] = next.showOnWorldBoard
+        val normCountry = CountryUtils.normalizeCountryCode(next.country)
+        if (prev == null || CountryUtils.normalizeCountryCode(prev.country) != normCountry) prefs[Keys.COUNTRY] = normCountry
+        if (prev == null || prev.isGoogleLinked != next.isGoogleLinked) prefs[Keys.IS_GOOGLE_LINKED] = next.isGoogleLinked
+        if (prev == null || prev.notificationDeniedCount != next.notificationDeniedCount) prefs[Keys.NOTIF_DENIED_COUNT] = next.notificationDeniedCount.coerceAtLeast(0)
+        if (prev == null || prev.fcmToken != next.fcmToken) prefs[Keys.FCM_TOKEN] = next.fcmToken
     }
 
     private fun decodeLongList(raw: String?): List<Long> =

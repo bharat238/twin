@@ -22,6 +22,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -37,8 +38,9 @@ class AudioEngine(
     private val scope: CoroutineScope
 ) {
     private val sampleRate = 44100
-    private var soundPool: SoundPool? = null
+    @Volatile private var soundPool: SoundPool? = null
     private val soundIds = HashMap<String, Int>(16)
+    private val sfxExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var ready = false
     @Volatile private var settings = GameSettings()
     @Volatile private var adMuted = false
@@ -108,7 +110,12 @@ class AudioEngine(
     }
 
     fun updateSettings(newSettings: GameSettings) {
-        val wasMutedOrZero = settings.masterMute || settings.musicVolume <= 0.01f
+        val prev = settings
+        val audioChanged = prev.masterMute != newSettings.masterMute ||
+            prev.musicVolume != newSettings.musicVolume ||
+            prev.sfxVolume != newSettings.sfxVolume
+        if (!audioChanged) return
+        val wasMutedOrZero = prev.masterMute || prev.musicVolume <= 0.01f
         settings = newSettings
         val nowMutedOrZero = newSettings.masterMute || newSettings.musicVolume <= 0.01f
         if (nowMutedOrZero) {
@@ -116,8 +123,12 @@ class AudioEngine(
         } else if (ambientActive) {
             if (wasMutedOrZero || padTrack == null) {
                 startAmbientIfAllowed()
-            } else {
-                runCatching { padTrack?.setVolume(effectiveMusicVolume()) }
+            } else if (prev.musicVolume != newSettings.musicVolume) {
+                val track = padTrack
+                val vol = effectiveMusicVolume()
+                if (track != null) {
+                    sfxExecutor.execute { runCatching { track.setVolume(vol) } }
+                }
             }
         }
     }
@@ -308,8 +319,12 @@ class AudioEngine(
         if (!ready || settings.masterMute || adMuted) return
         val vol = (settings.sfxVolume * gain).coerceIn(0f, 1f)
         if (vol <= 0.01f) return
+        val pool = soundPool ?: return
         val id = soundIds[key] ?: return
-        soundPool?.play(id, vol, vol, 1, 0, 1.0f)
+        // SoundPool.play performs Binder IPC to AudioFlinger; run off the UI/render thread.
+        sfxExecutor.execute {
+            runCatching { pool.play(id, vol, vol, 1, 0, 1.0f) }
+        }
     }
 
     private fun effectiveMusicVolume(): Float {

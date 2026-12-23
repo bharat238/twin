@@ -53,12 +53,6 @@ fun GameScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val profile by viewModel.profile.collectAsStateWithLifecycle()
-    val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
-    val pendingInvite by container.socialBackend.pendingInvite.collectAsStateWithLifecycle()
-    val localState by container.socialBackend.localState.collectAsStateWithLifecycle(initialValue = SocialLocalState())
-    val outgoingPendingUids by container.socialBackend.outgoingPendingUids.collectAsStateWithLifecycle()
-    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
-    val isAdFree = adFreeState.isAdFree
     val colors = LocalTwinColors.current
     val context = LocalContext.current
     val activity = context as? Activity
@@ -146,21 +140,27 @@ fun GameScreen(
         }
     }
 
-    DisposableEffect(uiState.phase, activity) {
+    val keepScreenOn = uiState.phase == Phase.PLAYING || uiState.phase == Phase.COUNTDOWN
+    val preferredHighRefreshModeId = remember(activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                activity?.display?.supportedModes?.maxByOrNull { it.refreshRate }?.modeId
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(keepScreenOn, activity, preferredHighRefreshModeId) {
         val window = activity?.window
         if (window != null) {
-            if (uiState.phase == Phase.PLAYING) {
+            if (keepScreenOn) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val bestMode = runCatching {
-                        activity.display?.supportedModes?.maxByOrNull { it.refreshRate }
-                    }.getOrNull()
-                    if (bestMode != null) {
-                        val lp = window.attributes
-                        if (lp.preferredDisplayModeId != bestMode.modeId) {
-                            lp.preferredDisplayModeId = bestMode.modeId
-                            window.attributes = lp
-                        }
+                if (preferredHighRefreshModeId != null) {
+                    val lp = window.attributes
+                    if (lp.preferredDisplayModeId != preferredHighRefreshModeId) {
+                        lp.preferredDisplayModeId = preferredHighRefreshModeId
+                        window.attributes = lp
                     }
                 }
             } else {
@@ -297,18 +297,14 @@ fun GameScreen(
             }
 
             if (!exitingToMenu && uiState.phase == Phase.DEAD && uiState.showGameOverCard) {
-                val chOut = uiState.challengeOutcome
-                val oppUid = chOut?.opponentUid
-                val showAddPrompt = oppUid != null &&
-                    oppUid != socialProfile?.uid &&
-                    oppUid !in localState.friendUids &&
-                    oppUid !in localState.blockedUids &&
-                    oppUid !in outgoingPendingUids
-
-                GameOverOverlay(
+                GameOverOverlaySlot(
                     uiState = uiState,
                     reducedMotion = settings.reducedMotion,
-                    isAdFree = isAdFree,
+                    container = container,
+                    challengeCreateInFlight = challengeCreateInFlight,
+                    challengeActionFeedback = challengeActionFeedback,
+                    challengeActionError = challengeActionError,
+                    challengerPromptSentForId = challengerPromptSentForId,
                     onAgain = {
                         if (!exitActionInFlight) {
                             exitActionInFlight = true
@@ -336,7 +332,7 @@ fun GameScreen(
                     },
                     onChallengeFriend = { score ->
                         container.audioEngine.playUiTap()
-                        if (socialProfile == null) {
+                        if (container.socialBackend.profile.value == null) {
                             pendingChallengeScore = score
                         } else {
                             createAndShareChallenge(score)
@@ -391,15 +387,7 @@ fun GameScreen(
                         onOpenPremium()
                     },
                     onDismissMilestoneUpsell = { viewModel.dismissMilestoneUpsell() },
-                    hasPendingInvite = pendingInvite != null,
-                    challengeCreateInFlight = challengeCreateInFlight,
-                    challengeActionFeedback = challengeActionFeedback,
-                    challengeActionError = challengeActionError,
-                    showAddChallengerPrompt = showAddPrompt || challengerPromptSentForId,
-                    challengerPromptName = chOut?.opponentName,
-                    challengerPromptSent = challengerPromptSentForId,
-                    onAddChallengerFriend = {
-                        val target = oppUid ?: return@GameOverOverlay
+                    onAddChallengerFriend = { target ->
                         scope.launch {
                             container.socialBackend.sendFriendRequest(target, FriendRequestSource.CHALLENGE)
                                 .onSuccess { challengerPromptSentForId = true }
@@ -438,4 +426,67 @@ fun GameScreen(
             onDismiss = { showLeaveDialog = false }
         )
     }
+}
+
+@Composable
+private fun GameOverOverlaySlot(
+    uiState: GameUiState,
+    reducedMotion: Boolean,
+    container: AppContainer,
+    challengeCreateInFlight: Boolean,
+    challengeActionFeedback: String?,
+    challengeActionError: String?,
+    challengerPromptSentForId: Boolean,
+    onAgain: () -> Unit,
+    onMenu: () -> Unit,
+    onContinueAd: () -> Unit,
+    onChallengeFriend: (Int) -> Unit,
+    onRetryChallenge: (String) -> Unit,
+    onRematchChallenge: (String) -> Unit,
+    onRetryPendingChallengeSync: () -> Unit,
+    onSendDirectBragChallenge: (String, String, Int) -> Unit,
+    onOpenPremium: () -> Unit,
+    onDismissMilestoneUpsell: () -> Unit,
+    onAddChallengerFriend: (String) -> Unit
+) {
+    val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
+    val pendingInvite by container.socialBackend.pendingInvite.collectAsStateWithLifecycle()
+    val localState by container.socialBackend.localState.collectAsStateWithLifecycle(initialValue = SocialLocalState())
+    val outgoingPendingUids by container.socialBackend.outgoingPendingUids.collectAsStateWithLifecycle()
+    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+
+    val chOut = uiState.challengeOutcome
+    val oppUid = chOut?.opponentUid
+    val showAddPrompt = oppUid != null &&
+        oppUid != socialProfile?.uid &&
+        oppUid !in localState.friendUids &&
+        oppUid !in localState.blockedUids &&
+        oppUid !in outgoingPendingUids
+
+    GameOverOverlay(
+        uiState = uiState,
+        reducedMotion = reducedMotion,
+        isAdFree = adFreeState.isAdFree,
+        onAgain = onAgain,
+        onMenu = onMenu,
+        onContinueAd = onContinueAd,
+        onChallengeFriend = onChallengeFriend,
+        onRetryChallenge = onRetryChallenge,
+        onRematchChallenge = onRematchChallenge,
+        onRetryPendingChallengeSync = onRetryPendingChallengeSync,
+        onSendDirectBragChallenge = onSendDirectBragChallenge,
+        onOpenPremium = onOpenPremium,
+        onDismissMilestoneUpsell = onDismissMilestoneUpsell,
+        hasPendingInvite = pendingInvite != null,
+        challengeCreateInFlight = challengeCreateInFlight,
+        challengeActionFeedback = challengeActionFeedback,
+        challengeActionError = challengeActionError,
+        showAddChallengerPrompt = showAddPrompt || challengerPromptSentForId,
+        challengerPromptName = chOut?.opponentName,
+        challengerPromptSent = challengerPromptSentForId,
+        onAddChallengerFriend = {
+            val target = oppUid ?: return@GameOverOverlay
+            onAddChallengerFriend(target)
+        }
+    )
 }

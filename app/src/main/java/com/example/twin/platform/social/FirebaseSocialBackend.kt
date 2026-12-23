@@ -48,8 +48,6 @@ import com.example.twin.platform.notifications.TwinNotificationHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
@@ -184,14 +182,11 @@ class FirebaseSocialBackend(
         if (ready && !appCheckInstalled) {
             appCheckInstalled = true
             runCatching {
-                val factory = if (BuildConfig.DEBUG) {
-                    DebugAppCheckProviderFactory.getInstance()
-                } else {
-                    PlayIntegrityAppCheckProviderFactory.getInstance()
-                }
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(factory)
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    AppCheckProviderFactoryHelper.getFactory()
+                )
             }.onSuccess {
-                appCheckStatusLabel = if (BuildConfig.DEBUG) "Debug provider" else "Play Integrity"
+                appCheckStatusLabel = AppCheckProviderFactoryHelper.statusLabel
             }.onFailure {
                 appCheckStatusLabel = "Error: ${it.message ?: it.javaClass.simpleName}".take(80)
                 recordBackendError(it)

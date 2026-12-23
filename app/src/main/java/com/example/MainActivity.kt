@@ -6,12 +6,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.twin.domain.model.GameSettings
+import com.example.twin.domain.model.ThemeChoice
 import com.example.twin.platform.notifications.TwinFirebaseMessagingService
 import com.example.twin.platform.notifications.TwinNotificationHelper
 import com.example.twin.ui.nav.TwinNavHost
 import com.example.twin.ui.theme.TwinTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -23,9 +26,13 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(app, intent)
 
         setContent {
-            val settings by app.container.settingsRepository.settings
-                .collectAsStateWithLifecycle(initialValue = GameSettings())
-            TwinTheme(themeChoice = settings.themeChoice) {
+            val themeChoiceFlow = remember(app.container) {
+                app.container.settingsRepository.settings
+                    .map { it.themeChoice }
+                    .distinctUntilChanged()
+            }
+            val themeChoice by themeChoiceFlow.collectAsStateWithLifecycle(initialValue = ThemeChoice.SYSTEM)
+            TwinTheme(themeChoice = themeChoice) {
                 TwinNavHost(
                     container = app.container,
                     onExitApp = { finish() }
@@ -59,7 +66,7 @@ class MainActivity : ComponentActivity() {
             null
         }
         val data = intent.data ?: sanitizedPushUri
-        app.container.appScope.launch {
+        app.container.ioScope.launch {
             if (openedFromPush) {
                 app.container.recordOpenedFromNotification()
                 when (channelTag) {

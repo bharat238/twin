@@ -155,7 +155,7 @@ dependencies {
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.messaging)
   implementation(libs.firebase.appcheck.playintegrity)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services.auth)
   implementation(libs.googleid)

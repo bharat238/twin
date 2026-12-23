@@ -36,7 +36,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.PlayerProfile
@@ -55,6 +54,8 @@ import com.example.twin.ui.screens.SplashScreen
 import com.example.twin.ui.screens.SquadDetailScreen
 import com.example.twin.ui.theme.LocalTwinColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 object Routes {
@@ -93,14 +94,18 @@ fun TwinNavHost(
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
 
-    val settingsState by container.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = null)
-    val settingsReady = settingsState != null
-    val settings = settingsState ?: GameSettings()
-
-    val profile by container.twinRepository.observeProfile().collectAsStateWithLifecycle(PlayerProfile())
-    val socialLocal by container.socialBackend.localState.collectAsStateWithLifecycle(initialValue = SocialLocalState())
-    val pendingInvite by container.socialBackend.pendingInvite.collectAsStateWithLifecycle()
-    val pendingCompeteTab by container.pendingCompeteTab.collectAsStateWithLifecycle()
+    val settingsReadyFlow = remember(container) {
+        container.settingsRepository.settings
+            .map { true }
+            .distinctUntilChanged()
+    }
+    val reducedMotionFlow = remember(container) {
+        container.settingsRepository.settings
+            .map { it.reducedMotion }
+            .distinctUntilChanged()
+    }
+    val settingsReady by settingsReadyFlow.collectAsStateWithLifecycle(initialValue = false)
+    val reducedMotion by reducedMotionFlow.collectAsStateWithLifecycle(initialValue = false)
 
     var showDebugOverlay by rememberSaveable { mutableStateOf(false) }
 
@@ -113,17 +118,8 @@ fun TwinNavHost(
         }
     }
 
-    val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
-    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
-    LaunchedEffect(canRequestAds, adFreeState.isAdFree, adFreeState.firstCheckDone) {
-        if (canRequestAds && adFreeState.firstCheckDone && !adFreeState.isAdFree) {
-            container.adsManager.initialize()
-        }
-    }
-
-    LaunchedEffect(settings) {
-        container.audioEngine.updateSettings(settings)
-    }
+    AdsInitEffect(container = container)
+    AudioSettingsEffect(container = container)
 
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route
@@ -181,32 +177,322 @@ fun TwinNavHost(
         return true
     }
 
-    fun safeNavigate(route: String) {
-        val entry = navController.currentBackStackEntry
-        if (entry?.destination?.route == route) return
-        if (!canDispatchNav(route)) return
-        container.audioEngine.playUiTap()
-        navController.navigate(route) {
-            launchSingleTop = true
+    val safeNavigate: (String) -> Unit = remember(navController, container) {
+        { route ->
+            val entry = navController.currentBackStackEntry
+            if (entry?.destination?.route != route && canDispatchNav(route)) {
+                container.audioEngine.playUiTap()
+                navController.navigate(route) {
+                    launchSingleTop = true
+                }
+            }
         }
     }
 
-    fun clearNavDebounce() {
-        lastNavTarget = ""
-        lastNavAtMs = 0L
+    val clearNavDebounce: () -> Unit = remember {
+        {
+            lastNavTarget = ""
+            lastNavAtMs = 0L
+        }
     }
 
-    fun safePopBackStack() {
-        if (navController.previousBackStackEntry == null) return
-        val cur = navController.currentDestination?.route
-        if (cur == Routes.MENU || cur == Routes.SPLASH) return
-        if (!canDispatchNav("pop:$cur")) return
-        clearNavDebounce()
-        container.audioEngine.playUiTap()
-        navController.popBackStack()
+    val safePopBackStack: () -> Unit = remember(navController, container) {
+        {
+            if (navController.previousBackStackEntry != null) {
+                val cur = navController.currentDestination?.route
+                if (cur != Routes.MENU && cur != Routes.SPLASH && canDispatchNav("pop:$cur")) {
+                    clearNavDebounce()
+                    container.audioEngine.playUiTap()
+                    navController.popBackStack()
+                }
+            }
+        }
     }
 
-    // Deep links & deferred notification navigation once Splash finishes (never interrupt live GAME)
+    val onOpenGame: () -> Unit = remember(safeNavigate) { { safeNavigate(Routes.GAME) } }
+    val onOpenCompeteWorld: () -> Unit = remember(safeNavigate) { { safeNavigate(Routes.compete(0)) } }
+    val onOpenCompeteFriends: () -> Unit = remember(safeNavigate) { { safeNavigate(Routes.compete(1)) } }
+    val onOpenSkins: () -> Unit = remember(safeNavigate) { { safeNavigate(Routes.SKINS) } }
+    val onOpenSettings: () -> Unit = remember(safeNavigate) { { safeNavigate(Routes.SETTINGS) } }
+    val onOpenPremium: () -> Unit = remember(safeNavigate) { { safeNavigate(Routes.PREMIUM) } }
+    val onOpenProfile: () -> Unit = remember(safeNavigate) { { safeNavigate(Routes.PROFILE) } }
+    val onOpenSquadDetail: (String) -> Unit = remember(safeNavigate) { { id -> safeNavigate(Routes.squadDetail(id)) } }
+    val onOpenChallenge: (String) -> Unit = remember(safeNavigate) { { code -> safeNavigate(Routes.challenge(code)) } }
+    val onToggleDebugOverlay: () -> Unit = remember { { showDebugOverlay = !showDebugOverlay } }
+    val onExitToMenu: () -> Unit = remember(navController, clearNavDebounce) {
+        {
+            clearNavDebounce()
+            val popped = navController.popBackStack(Routes.MENU, inclusive = false)
+            if (!popped) {
+                navController.navigate(Routes.MENU) {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
+        }
+    }
+
+    DeepLinkNavigationEffect(
+        container = container,
+        navController = navController,
+        currentRoute = currentRoute
+    )
+
+    val animDuration = if (reducedMotion) 50 else 160
+    val fadeDuration = if (reducedMotion) 40 else 130
+    val colors = LocalTwinColors.current
+
+    fun isFadeOnlyPair(from: String?, to: String?): Boolean {
+        return from == Routes.GAME || to == Routes.GAME || from == Routes.SPLASH
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+    ) {
+        NavHost(
+            navController = navController,
+            startDestination = Routes.SPLASH,
+            enterTransition = {
+                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
+                    fadeIn(animationSpec = tween(fadeDuration, easing = FastOutSlowInEasing))
+                } else {
+                    slideIntoContainer(
+                        towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
+                        initialOffset = { it / 7 }
+                    ) + fadeIn(animationSpec = tween(animDuration, easing = FastOutSlowInEasing))
+                }
+            },
+            exitTransition = {
+                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
+                    fadeOut(animationSpec = tween(fadeDuration, easing = FastOutSlowInEasing))
+                } else {
+                    slideOutOfContainer(
+                        towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
+                        targetOffset = { -it / 10 }
+                    )
+                }
+            },
+            popEnterTransition = {
+                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
+                    fadeIn(animationSpec = tween(fadeDuration, easing = FastOutSlowInEasing))
+                } else {
+                    slideIntoContainer(
+                        towards = AnimatedContentTransitionScope.SlideDirection.End,
+                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
+                        initialOffset = { -it / 10 }
+                    )
+                }
+            },
+            popExitTransition = {
+                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
+                    fadeOut(animationSpec = tween(fadeDuration, easing = FastOutSlowInEasing))
+                } else {
+                    slideOutOfContainer(
+                        towards = AnimatedContentTransitionScope.SlideDirection.End,
+                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
+                        targetOffset = { it / 6 }
+                    ) + fadeOut(animationSpec = tween(animDuration, easing = FastOutSlowInEasing))
+                }
+            }
+        ) {
+            composable(Routes.SPLASH) {
+                SplashScreen(
+                    settingsReady = settingsReady,
+                    consentController = container.consentController,
+                    canShowFormNow = { currentRouteRef.get() != Routes.GAME },
+                    onDone = {
+                        scope.launch(Dispatchers.Main) {
+                            navController.navigate(Routes.MENU) {
+                                popUpTo(Routes.SPLASH) { inclusive = true }
+                            }
+                        }
+                    }
+                )
+            }
+
+            composable(Routes.MENU) {
+                val profile by container.twinRepository.observeProfile()
+                    .collectAsStateWithLifecycle(initialValue = PlayerProfile())
+                val settingsState by container.settingsRepository.settings
+                    .collectAsStateWithLifecycle(initialValue = null)
+                val menuSettings = settingsState ?: GameSettings()
+                MenuScreen(
+                    container = container,
+                    profile = profile,
+                    settings = menuSettings,
+                    onPlay = onOpenGame,
+                    onOpenRanking = onOpenCompeteWorld,
+                    onOpenSkins = onOpenSkins,
+                    onOpenSettings = onOpenSettings,
+                    onOpenPremium = onOpenPremium,
+                    onOpenProfile = onOpenProfile,
+                    onOpenCompeteFriends = onOpenCompeteFriends,
+                    onExitApp = onExitApp
+                )
+                if (settingsState != null && !menuSettings.hasSeenHowTo) {
+                    com.example.twin.ui.screens.HowToOverlay(
+                        onDismiss = {
+                            container.audioEngine.playUiTap()
+                            scope.launch { container.settingsRepository.markHowToSeen() }
+                        }
+                    )
+                }
+            }
+
+            composable(Routes.GAME) {
+                val gameViewModel: GameViewModel = viewModel(factory = vmFactory)
+                GameScreen(
+                    viewModel = gameViewModel,
+                    container = container,
+                    showDebugOverlay = showDebugOverlay,
+                    onOpenPremium = onOpenPremium,
+                    onExitToMenu = onExitToMenu
+                )
+            }
+
+            composable(Routes.LEADERBOARD) {
+                CompeteScreen(
+                    container = container,
+                    initialTab = 0,
+                    onOpenProfile = onOpenProfile,
+                    onOpenSquadDetail = onOpenSquadDetail,
+                    onOpenChallenge = onOpenChallenge,
+                    onStartChallengeRun = onOpenGame,
+                    onBack = safePopBackStack
+                )
+            }
+
+            composable(
+                route = Routes.COMPETE_PATTERN,
+                arguments = listOf(
+                    navArgument("tab") { type = NavType.IntType; defaultValue = 0 },
+                    navArgument("friend") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("squad") { type = NavType.StringType; nullable = true; defaultValue = null }
+                )
+            ) { entry ->
+                val tab = entry.arguments?.getInt("tab") ?: 0
+                val friend = entry.arguments?.getString("friend")?.takeIf { it.isNotBlank() }
+                val squad = entry.arguments?.getString("squad")?.takeIf { it.isNotBlank() }
+                CompeteScreen(
+                    container = container,
+                    initialTab = tab,
+                    initialFriendCode = friend,
+                    initialSquadCode = squad,
+                    onOpenProfile = onOpenProfile,
+                    onOpenSquadDetail = onOpenSquadDetail,
+                    onOpenChallenge = onOpenChallenge,
+                    onStartChallengeRun = onOpenGame,
+                    onBack = safePopBackStack
+                )
+            }
+
+            composable(Routes.PROFILE) {
+                ProfileScreen(
+                    container = container,
+                    onBack = safePopBackStack
+                )
+            }
+
+            composable(
+                route = Routes.SQUAD_DETAIL,
+                arguments = listOf(navArgument("squadId") { type = NavType.StringType })
+            ) { entry ->
+                val squadId = entry.arguments?.getString("squadId").orEmpty()
+                SquadDetailScreen(
+                    container = container,
+                    squadId = squadId,
+                    onPlay = onOpenGame,
+                    onBack = safePopBackStack
+                )
+            }
+
+            composable(
+                route = Routes.CHALLENGE,
+                arguments = listOf(navArgument("code") { type = NavType.StringType })
+            ) { entry ->
+                val code = entry.arguments?.getString("code").orEmpty()
+                ChallengeScreen(
+                    container = container,
+                    challengeCode = code,
+                    onStartGame = onOpenGame,
+                    onBack = safePopBackStack
+                )
+            }
+
+            composable(Routes.SKINS) {
+                val profile by container.twinRepository.observeProfile()
+                    .collectAsStateWithLifecycle(initialValue = PlayerProfile())
+                SkinsScreen(container = container, profile = profile, onBack = safePopBackStack)
+            }
+
+            composable(Routes.SETTINGS) {
+                val settings by container.settingsRepository.settings
+                    .collectAsStateWithLifecycle(initialValue = GameSettings())
+                SettingsScreen(
+                    container = container,
+                    settings = settings,
+                    showDebugOverlay = showDebugOverlay,
+                    onToggleDebugOverlay = onToggleDebugOverlay,
+                    onOpenPremium = onOpenPremium,
+                    onBack = safePopBackStack
+                )
+            }
+
+            composable(Routes.PREMIUM) {
+                PremiumScreen(
+                    container = container,
+                    onBack = safePopBackStack
+                )
+            }
+        }
+
+        NotificationExplainerSlot(
+            container = container,
+            currentRoute = currentRoute
+        )
+    }
+}
+
+@Composable
+private fun AdsInitEffect(container: AppContainer) {
+    val canRequestAds by container.consentController.canRequestAds.collectAsStateWithLifecycle()
+    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+    LaunchedEffect(canRequestAds, adFreeState.isAdFree, adFreeState.firstCheckDone) {
+        if (canRequestAds && adFreeState.firstCheckDone && !adFreeState.isAdFree) {
+            container.adsManager.initialize()
+        }
+    }
+}
+
+@Composable
+private fun AudioSettingsEffect(container: AppContainer) {
+    val audioSettingsFlow = remember(container) {
+        container.settingsRepository.settings
+            .map { Triple(it.masterMute, it.musicVolume, it.sfxVolume) }
+            .distinctUntilChanged()
+    }
+    val audioSettings by audioSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = Triple(false, 0.45f, 0.85f)
+    )
+    LaunchedEffect(audioSettings) {
+        val (mute, musicVol, sfxVol) = audioSettings
+        container.audioEngine.updateSettings(
+            GameSettings(masterMute = mute, musicVolume = musicVol, sfxVolume = sfxVol)
+        )
+    }
+}
+
+@Composable
+private fun DeepLinkNavigationEffect(
+    container: AppContainer,
+    navController: androidx.navigation.NavHostController,
+    currentRoute: String?
+) {
+    val pendingInvite by container.socialBackend.pendingInvite.collectAsStateWithLifecycle()
+    val pendingCompeteTab by container.pendingCompeteTab.collectAsStateWithLifecycle()
     LaunchedEffect(currentRoute, pendingInvite, pendingCompeteTab) {
         if (currentRoute == null || currentRoute == Routes.SPLASH || currentRoute == Routes.GAME) {
             return@LaunchedEffect
@@ -238,228 +524,26 @@ fun TwinNavHost(
             navController.navigate(Routes.compete(tab = idx)) { launchSingleTop = true }
         }
     }
+}
 
-    val animDuration = if (settings.reducedMotion) 70 else 220
-    val colors = LocalTwinColors.current
-
-    fun isFadeOnlyPair(from: String?, to: String?): Boolean {
-        return from == Routes.GAME || to == Routes.GAME || from == Routes.SPLASH
+@Composable
+private fun NotificationExplainerSlot(
+    container: AppContainer,
+    currentRoute: String?
+) {
+    if (currentRoute == null || currentRoute == Routes.SPLASH || currentRoute == Routes.GAME) {
+        return
     }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bg)
-    ) {
-        NavHost(
-            navController = navController,
-            startDestination = Routes.SPLASH,
-            enterTransition = {
-                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
-                    fadeIn(animationSpec = tween(animDuration, easing = FastOutSlowInEasing))
-                } else {
-                    slideIntoContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.Start,
-                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
-                        initialOffset = { it / 6 }
-                    ) + fadeIn(animationSpec = tween(animDuration, easing = FastOutSlowInEasing))
-                }
-            },
-            exitTransition = {
-                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
-                    fadeOut(animationSpec = tween(animDuration), targetAlpha = 0.99f)
-                } else {
-                    slideOutOfContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.Start,
-                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
-                        targetOffset = { -it / 8 }
-                    ) + fadeOut(animationSpec = tween(animDuration), targetAlpha = 0.99f)
-                }
-            },
-            popEnterTransition = {
-                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
-                    fadeIn(animationSpec = tween(animDuration), initialAlpha = 0.99f)
-                } else {
-                    slideIntoContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.End,
-                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
-                        initialOffset = { -it / 8 }
-                    ) + fadeIn(animationSpec = tween(animDuration), initialAlpha = 0.99f)
-                }
-            },
-            popExitTransition = {
-                if (isFadeOnlyPair(initialState.destination.route, targetState.destination.route)) {
-                    fadeOut(animationSpec = tween(animDuration, easing = FastOutSlowInEasing))
-                } else {
-                    slideOutOfContainer(
-                        towards = AnimatedContentTransitionScope.SlideDirection.End,
-                        animationSpec = tween(animDuration, easing = FastOutSlowInEasing),
-                        targetOffset = { it / 5 }
-                    ) + fadeOut(animationSpec = tween(animDuration, easing = FastOutSlowInEasing))
-                }
-            }
-        ) {
-            composable(Routes.SPLASH) {
-                SplashScreen(
-                    settingsReady = settingsReady,
-                    consentController = container.consentController,
-                    canShowFormNow = { currentRouteRef.get() != Routes.GAME },
-                    onDone = {
-                        scope.launch(Dispatchers.Main) {
-                            navController.navigate(Routes.MENU) {
-                                popUpTo(Routes.SPLASH) { inclusive = true }
-                            }
-                        }
-                    }
-                )
-            }
-
-            composable(Routes.MENU) {
-                MenuScreen(
-                    container = container,
-                    profile = profile,
-                    settings = settings,
-                    onPlay = { safeNavigate(Routes.GAME) },
-                    onOpenRanking = { safeNavigate(Routes.compete(0)) },
-                    onOpenSkins = { safeNavigate(Routes.SKINS) },
-                    onOpenSettings = { safeNavigate(Routes.SETTINGS) },
-                    onOpenPremium = { safeNavigate(Routes.PREMIUM) },
-                    onOpenProfile = { safeNavigate(Routes.PROFILE) },
-                    onOpenCompeteFriends = { safeNavigate(Routes.compete(1)) },
-                    onExitApp = onExitApp
-                )
-                if (settingsReady && !settings.hasSeenHowTo) {
-                    com.example.twin.ui.screens.HowToOverlay(
-                        onDismiss = {
-                            container.audioEngine.playUiTap()
-                            scope.launch { container.settingsRepository.markHowToSeen() }
-                        }
-                    )
-                }
-            }
-
-            composable(Routes.GAME) {
-                val gameViewModel: GameViewModel = viewModel(factory = vmFactory)
-                GameScreen(
-                    viewModel = gameViewModel,
-                    container = container,
-                    showDebugOverlay = showDebugOverlay,
-                    onOpenPremium = { safeNavigate(Routes.PREMIUM) },
-                    onExitToMenu = {
-                        clearNavDebounce()
-                        val popped = navController.popBackStack(Routes.MENU, inclusive = false)
-                        if (!popped) {
-                            navController.navigate(Routes.MENU) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }
-                    }
-                )
-            }
-
-            composable(Routes.LEADERBOARD) {
-                CompeteScreen(
-                    container = container,
-                    initialTab = 0,
-                    onOpenProfile = { safeNavigate(Routes.PROFILE) },
-                    onOpenSquadDetail = { id -> safeNavigate(Routes.squadDetail(id)) },
-                    onOpenChallenge = { code -> safeNavigate(Routes.challenge(code)) },
-                    onStartChallengeRun = { safeNavigate(Routes.GAME) },
-                    onBack = { safePopBackStack() }
-                )
-            }
-
-            composable(
-                route = Routes.COMPETE_PATTERN,
-                arguments = listOf(
-                    navArgument("tab") { type = NavType.IntType; defaultValue = 0 },
-                    navArgument("friend") { type = NavType.StringType; nullable = true; defaultValue = null },
-                    navArgument("squad") { type = NavType.StringType; nullable = true; defaultValue = null }
-                )
-            ) { entry ->
-                val tab = entry.arguments?.getInt("tab") ?: 0
-                val friend = entry.arguments?.getString("friend")?.takeIf { it.isNotBlank() }
-                val squad = entry.arguments?.getString("squad")?.takeIf { it.isNotBlank() }
-                CompeteScreen(
-                    container = container,
-                    initialTab = tab,
-                    initialFriendCode = friend,
-                    initialSquadCode = squad,
-                    onOpenProfile = { safeNavigate(Routes.PROFILE) },
-                    onOpenSquadDetail = { id -> safeNavigate(Routes.squadDetail(id)) },
-                    onOpenChallenge = { code -> safeNavigate(Routes.challenge(code)) },
-                    onStartChallengeRun = { safeNavigate(Routes.GAME) },
-                    onBack = { safePopBackStack() }
-                )
-            }
-
-            composable(Routes.PROFILE) {
-                ProfileScreen(
-                    container = container,
-                    onBack = { safePopBackStack() }
-                )
-            }
-
-            composable(
-                route = Routes.SQUAD_DETAIL,
-                arguments = listOf(navArgument("squadId") { type = NavType.StringType })
-            ) { entry ->
-                val squadId = entry.arguments?.getString("squadId").orEmpty()
-                SquadDetailScreen(
-                    container = container,
-                    squadId = squadId,
-                    onPlay = { safeNavigate(Routes.GAME) },
-                    onBack = { safePopBackStack() }
-                )
-            }
-
-            composable(
-                route = Routes.CHALLENGE,
-                arguments = listOf(navArgument("code") { type = NavType.StringType })
-            ) { entry ->
-                val code = entry.arguments?.getString("code").orEmpty()
-                ChallengeScreen(
-                    container = container,
-                    challengeCode = code,
-                    onStartGame = { safeNavigate(Routes.GAME) },
-                    onBack = { safePopBackStack() }
-                )
-            }
-
-            composable(Routes.SKINS) {
-                SkinsScreen(container = container, profile = profile, onBack = { safePopBackStack() })
-            }
-
-            composable(Routes.SETTINGS) {
-                SettingsScreen(
-                    container = container,
-                    settings = settings,
-                    showDebugOverlay = showDebugOverlay,
-                    onToggleDebugOverlay = { showDebugOverlay = !showDebugOverlay },
-                    onOpenPremium = { safeNavigate(Routes.PREMIUM) },
-                    onBack = { safePopBackStack() }
-                )
-            }
-
-            composable(Routes.PREMIUM) {
-                PremiumScreen(
-                    container = container,
-                    onBack = { safePopBackStack() }
-                )
-            }
-        }
-
-        if (
-            socialLocal.hasCompletedSocialAction &&
-            !socialLocal.notificationExplainerShown &&
-            currentRoute != null &&
-            currentRoute != Routes.SPLASH &&
-            currentRoute != Routes.GAME
-        ) {
-            NotificationExplainerDialog(
-                container = container,
-                onDone = {}
-            )
-        }
+    val shouldShowFlow = remember(container) {
+        container.socialBackend.localState
+            .map { it.hasCompletedSocialAction && !it.notificationExplainerShown }
+            .distinctUntilChanged()
+    }
+    val shouldShow by shouldShowFlow.collectAsStateWithLifecycle(initialValue = false)
+    if (shouldShow) {
+        NotificationExplainerDialog(
+            container = container,
+            onDone = {}
+        )
     }
 }

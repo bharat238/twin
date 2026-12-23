@@ -7,10 +7,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
@@ -144,17 +145,27 @@ class GameLifecycleAndLargeScreenTest {
         composeRule.onNodeWithTag("menu_play_button").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_settings_button").assertIsDisplayed().performClick()
         pump(6)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_age_notice"))
         composeRule.onNodeWithTag("settings_age_notice", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_privacy_policy_button"))
         composeRule.onNodeWithTag("settings_privacy_policy_button", useUnmergedTree = true).assertExists()
+        composeRule.mainClock.autoAdvance = false
         app.container.developerTools.lock()
         pump(4)
         composeRule.onNodeWithTag("settings_backend_status_card", useUnmergedTree = true).assertDoesNotExist()
         app.container.developerTools.unlock()
         pump(6)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_backend_status_card"))
         composeRule.onNodeWithTag("settings_backend_status_card", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("settings_backend_backend_value", useUnmergedTree = true)
             .assertTextContains("Backend: FAKE", substring = true)
         composeRule.onNodeWithTag("settings_backend_last_read_value", useUnmergedTree = true).assertExists()
+        composeRule.mainClock.autoAdvance = false
         app.container.developerTools.lock()
 
         // Switch to GameScreen on wide 840x600dp window and verify canvas + HUD + active play

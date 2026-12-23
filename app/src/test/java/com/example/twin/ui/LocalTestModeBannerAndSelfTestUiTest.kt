@@ -3,12 +3,14 @@ package com.example.twin.ui
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
 import com.example.twin.domain.model.GameSettings
@@ -110,7 +112,9 @@ class LocalTestModeBannerAndSelfTestUiTest {
                 .fetchSemanticsNodes().isEmpty()
         )
 
-        val versionNode = composeRule.onNodeWithTag("settings_version_label").performScrollTo()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_version_label"))
+        val versionNode = composeRule.onNodeWithTag("settings_version_label")
         repeat(6) {
             versionNode.performClick()
         }
@@ -123,15 +127,22 @@ class LocalTestModeBannerAndSelfTestUiTest {
         versionNode.performClick()
         pump(8)
 
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_developer_options_card"))
         composeRule.onNodeWithTag("settings_developer_options_card", useUnmergedTree = true)
             .assertExists()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_backend_selftest_button"))
         composeRule.onNodeWithTag("settings_backend_selftest_button")
-            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         pump(12)
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_backend_selftest_results"))
         composeRule.onNodeWithTag("settings_backend_selftest_results", useUnmergedTree = true)
             .assertExists()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_notif_test_button"))
         composeRule.onNodeWithTag("settings_notif_test_button")
             .performScrollTo()
             .assertIsDisplayed()

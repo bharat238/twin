@@ -70,7 +70,8 @@ class AppContainer(
     )
 
     private val appContext = context.applicationContext
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     var lastPremiumClosedMs: Long = 0L

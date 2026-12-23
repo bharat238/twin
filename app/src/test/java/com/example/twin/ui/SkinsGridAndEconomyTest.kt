@@ -1,13 +1,14 @@
 package com.example.twin.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.MainActivity
 import com.example.TwinApplication
@@ -126,7 +127,9 @@ class SkinsGridAndEconomyTest {
             Thread.sleep(15)
         }
 
-        composeRule.onNodeWithTag("skin_card_orb_teal").performScrollTo().performClick()
+        composeRule.onNodeWithTag("skins_list")
+            .performScrollToNode(hasTestTag("skin_card_orb_teal"))
+        composeRule.onNodeWithTag("skin_card_orb_teal").performClick()
         repeat(4) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             composeRule.mainClock.advanceTimeByFrame()

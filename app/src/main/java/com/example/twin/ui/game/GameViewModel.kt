@@ -293,6 +293,16 @@ class GameViewModel(
         }
     }
 
+    private fun persistProgressToSavedState() {
+        val snap = engine.snapshot()
+        savedStateHandle[KEY_SCORE] = snap.score.coerceIn(0, Config.SCORE_CAP)
+        savedStateHandle[KEY_PASSES] = snap.passes
+        savedStateHandle[KEY_NEAR_MISSES] = snap.nearMisses
+        savedStateHandle[KEY_PERFECTS] = snap.perfects
+        savedStateHandle[KEY_MAX_SYNC] = snap.maxSyncLevel
+        savedStateHandle[KEY_DURATION_MS] = (snap.elapsedPlaySec * 1000.0).roundToInt().toLong()
+    }
+
     private fun persistAppliedResultToSavedState(result: RunApplyResult) {
         savedStateHandle[KEY_APPLIED_TO_DB] = true
         savedStateHandle[KEY_COINS_AWARDED] = result.coinsAwarded
@@ -608,7 +618,7 @@ class GameViewModel(
                     in setOf(10, 25, 50, 100, 150, 200) -> triggerMilestone(label = "${event.score}!")
                 }
 
-                persistActiveStateToSavedState(Phase.PLAYING)
+                persistProgressToSavedState()
                 _uiState.update {
                     it.copy(
                         score = event.score.coerceIn(0, Config.SCORE_CAP),

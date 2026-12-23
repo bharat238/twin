@@ -103,6 +103,10 @@ import com.example.twin.ui.theme.TwinCard
 import com.example.twin.ui.theme.TwinChip
 import com.example.twin.ui.theme.TwinConfirmDialog
 import com.example.twin.ui.theme.TwinTokens
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import kotlin.math.sin
@@ -129,14 +133,7 @@ fun MenuScreen(
     val myRank by container.playGamesManager.myRank.collectAsStateWithLifecycle()
     val rankUpdating by container.playGamesManager.rankUpdating.collectAsStateWithLifecycle()
     val rankOffline by container.playGamesManager.rankOffline.collectAsStateWithLifecycle()
-    val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
     val socialProfile by container.socialBackend.profile.collectAsStateWithLifecycle()
-    val pendingRequestCount by container.socialBackend.pendingRequestCount.collectAsStateWithLifecycle()
-    val pendingRequestPreviewName by container.socialBackend.pendingRequestPreviewName.collectAsStateWithLifecycle()
-    val incomingChallengeCount by container.socialBackend.incomingChallengeCount.collectAsStateWithLifecycle()
-    val socialLocalState by container.socialBackend.localState.collectAsStateWithLifecycle(
-        initialValue = com.example.twin.data.prefs.SocialLocalState()
-    )
 
     var rivalPrompt by remember { mutableStateOf<RivalPromptInfo?>(null) }
     var showExitConfirm by remember { mutableStateOf(false) }
@@ -147,19 +144,30 @@ fun MenuScreen(
     var todayDate by remember { mutableStateOf(LocalDate.now()) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var didInitialStart by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         isStarted = true
         val nowDate = LocalDate.now()
         if (nowDate != todayDate) {
             todayDate = nowDate
         }
+        if (!didInitialStart) {
+            didInitialStart = true
+            return@LifecycleEventEffect
+        }
         if (socialProfile != null && container.socialBackend.isAvailable) {
             scope.launch {
-                container.socialBackend.flushPendingBest()
-                val res = container.socialBackend.loadFriendRequests(forceRefresh = false)
-                container.socialBackend.loadIncomingChallenges(forceRefresh = false)
+                val (res, rival) = coroutineScope {
+                    val flushDef = async { container.socialBackend.flushPendingBest() }
+                    val reqDef = async { container.socialBackend.loadFriendRequests(forceRefresh = false) }
+                    val chDef = async { container.socialBackend.loadIncomingChallenges(forceRefresh = false) }
+                    val rivalDef = async { container.socialBackend.bestFriendRival(profile.bestScore) }
+                    flushDef.await()
+                    chDef.await()
+                    reqDef.await() to rivalDef.await()
+                }
                 challengeOffline = res.isFailure
-                rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
+                rivalPrompt = rival
             }
         }
     }
@@ -168,10 +176,15 @@ fun MenuScreen(
         if (nowDate != todayDate) {
             todayDate = nowDate
         }
-        if (socialProfile != null && container.socialBackend.isAvailable) {
+        if (didInitialStart && socialProfile != null && container.socialBackend.isAvailable) {
             scope.launch {
-                container.socialBackend.loadIncomingChallenges(forceRefresh = false)
-                rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
+                val rival = coroutineScope {
+                    val chDef = async { container.socialBackend.loadIncomingChallenges(forceRefresh = false) }
+                    val rivalDef = async { container.socialBackend.bestFriendRival(profile.bestScore) }
+                    chDef.await()
+                    rivalDef.await()
+                }
+                rivalPrompt = rival
             }
         }
     }
@@ -187,10 +200,15 @@ fun MenuScreen(
 
     LaunchedEffect(socialProfile?.uid, profile.bestScore) {
         if (socialProfile != null && container.socialBackend.isAvailable) {
-            val reqRes = container.socialBackend.loadFriendRequests(forceRefresh = false)
-            container.socialBackend.loadIncomingChallenges(forceRefresh = false)
+            val (reqRes, rival) = coroutineScope {
+                val reqDef = async { container.socialBackend.loadFriendRequests(forceRefresh = false) }
+                val chDef = async { container.socialBackend.loadIncomingChallenges(forceRefresh = false) }
+                val rivalDef = async { container.socialBackend.bestFriendRival(profile.bestScore) }
+                chDef.await()
+                reqDef.await() to rivalDef.await()
+            }
             challengeOffline = reqRes.isFailure
-            rivalPrompt = container.socialBackend.bestFriendRival(profile.bestScore)
+            rivalPrompt = rival
         } else {
             rivalPrompt = null
             challengeOffline = false
@@ -278,12 +296,23 @@ fun MenuScreen(
             null
         }
     }
+    val streakSnapshot = remember(
+        todayEpochDay,
+        settings.lastPlayDayEpoch,
+        settings.streakCount,
+        settings.bestStreak,
+        settings.playedDaysMask
+    ) {
+        settings.toStreakSnapshot(todayEpochDay)
+    }
     val modules = remember(
         todayDate,
-        profile,
+        profile.bestScore,
         myRank,
         signedIn,
-        settings,
+        streakSnapshot,
+        cachedRank,
+        settings.cachedWorldRankUpdatedAtMs,
         rankUpdating,
         rankOffline,
         rivalPrompt
@@ -298,7 +327,7 @@ fun MenuScreen(
             profile = profile,
             myRank = myRank,
             signedIn = signedIn,
-            streak = settings.toStreakSnapshot(todayEpochDay),
+            streak = streakSnapshot,
             now = nowMs,
             rankAtMs = liveRankAtMs,
             cachedRank = cachedRank,
@@ -306,41 +335,6 @@ fun MenuScreen(
             rankUpdating = rankUpdating,
             rival = rivalPrompt,
             dayOfYear = dayOfYear
-        )
-    }
-
-    val incomingChallengePreviewName = remember(socialLocalState.challengesCache, socialProfile?.uid) {
-        val myUid = socialProfile?.uid.orEmpty()
-        val now = System.currentTimeMillis()
-        socialLocalState.challengesCache.firstOrNull { ch ->
-            myUid.isNotEmpty() &&
-                ch.toUid == myUid &&
-                ch.fromUid != myUid &&
-                !ch.isExpiredAt(now) &&
-                ch.status != com.example.twin.domain.social.ChallengeStatus.DONE &&
-                ch.attemptsRemainingFor(myUid) > 0 &&
-                !ch.hasBeatenTarget(myUid)
-        }?.fromName
-    }
-
-    val challengeCardState = remember(
-        socialProfile,
-        challengeOffline,
-        effectiveBest,
-        pendingRequestCount,
-        pendingRequestPreviewName,
-        incomingChallengeCount,
-        incomingChallengePreviewName
-    ) {
-        buildChallengeCardState(
-            hasProfile = socialProfile != null,
-            isBackendAvailable = container.socialBackend.isAvailable,
-            isOffline = challengeOffline,
-            bestScore = effectiveBest,
-            pendingRequestCount = pendingRequestCount,
-            pendingRequestPreviewName = pendingRequestPreviewName,
-            incomingChallengeCount = incomingChallengeCount,
-            incomingChallengePreviewName = incomingChallengePreviewName
         )
     }
 
@@ -363,7 +357,7 @@ fun MenuScreen(
         }
     }
 
-    val onChallengeCardBodyClick: () -> Unit = {
+    val onChallengeCardBodyClick: (ChallengeCardState) -> Unit = { challengeCardState ->
         container.audioEngine.playUiTap()
         when (challengeCardState) {
             ChallengeCardState.NoProfile -> showCreateProfileForChallenge = true
@@ -398,7 +392,7 @@ fun MenuScreen(
         }
     }
 
-    val onChallengeSendButtonClick: () -> Unit = {
+    val onChallengeSendButtonClick: (ChallengeCardState) -> Unit = { challengeCardState ->
         container.audioEngine.playUiTap()
         when (challengeCardState) {
             ChallengeCardState.NoProfile -> showCreateProfileForChallenge = true
@@ -544,31 +538,10 @@ fun MenuScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     testTag = "menu_play_button"
                                 )
-                                if (adFreeState.source != AdFreeSource.LIFETIME) {
-                                    Spacer(Modifier.height(4.dp))
-                                    val chipLabel = if (adFreeState.source == AdFreeSource.MONTHLY) {
-                                        stringResource(R.string.premium_upgrade_lifetime)
-                                    } else {
-                                        stringResource(R.string.premium_chip)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 48.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable {
-                                                container.audioEngine.playUiTap()
-                                                onOpenPremium()
-                                            }
-                                            .padding(horizontal = 8.dp)
-                                            .testTag("menu_adfree_chip"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        TwinChip(
-                                            text = chipLabel,
-                                            containerColor = colors.laneA
-                                        )
-                                    }
-                                }
+                                PremiumChipSlot(
+                                    container = container,
+                                    onOpenPremium = onOpenPremium
+                                )
                             }
                         }
 
@@ -616,16 +589,13 @@ fun MenuScreen(
                                 .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            MenuActionTile(
+                            CompeteMenuActionTile(
+                                container = container,
                                 label = stringResource(R.string.menu_compete),
-                                icon = Icons.Default.Leaderboard,
-                                badgeCount = pendingRequestCount + incomingChallengeCount,
-                                badgeTestTag = "menu_compete_badge",
                                 onClick = {
                                     container.audioEngine.playUiTap()
                                     onOpenRanking()
                                 },
-                                testTag = "menu_ranking_button",
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                             MenuActionTile(
@@ -664,8 +634,12 @@ fun MenuScreen(
                     ) {
                         centerBlock()
                         Spacer(Modifier.height(10.dp))
-                        ChallengeFriendCard(
-                            state = challengeCardState,
+                        ChallengeCardSlot(
+                            container = container,
+                            hasSocialProfile = socialProfile != null,
+                            myUid = socialProfile?.uid.orEmpty(),
+                            challengeOffline = challengeOffline,
+                            effectiveBest = effectiveBest,
                             inFlight = challengeSendInFlight,
                             compact = true,
                             onCardClick = onChallengeCardBodyClick,
@@ -720,8 +694,12 @@ fun MenuScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    ChallengeFriendCard(
-                                        state = challengeCardState,
+                                    ChallengeCardSlot(
+                                        container = container,
+                                        hasSocialProfile = socialProfile != null,
+                                        myUid = socialProfile?.uid.orEmpty(),
+                                        challengeOffline = challengeOffline,
+                                        effectiveBest = effectiveBest,
                                         inFlight = challengeSendInFlight,
                                         compact = compactChallengeCard,
                                         onCardClick = onChallengeCardBodyClick,
@@ -835,4 +813,133 @@ private fun MenuActionTile(
             }
         }
     }
+}
+
+@Composable
+private fun PremiumChipSlot(
+    container: AppContainer,
+    onOpenPremium: () -> Unit
+) {
+    val sourceFlow = remember(container) {
+        container.billingManager.adFree
+            .map { it.source }
+            .distinctUntilChanged()
+    }
+    val adFreeSource by sourceFlow.collectAsStateWithLifecycle(
+        initialValue = container.billingManager.adFree.value.source
+    )
+    if (adFreeSource != AdFreeSource.LIFETIME) {
+        val colors = LocalTwinColors.current
+        Spacer(Modifier.height(4.dp))
+        val chipLabel = if (adFreeSource == AdFreeSource.MONTHLY) {
+            stringResource(R.string.premium_upgrade_lifetime)
+        } else {
+            stringResource(R.string.premium_chip)
+        }
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .clickable {
+                    container.audioEngine.playUiTap()
+                    onOpenPremium()
+                }
+                .padding(horizontal = 8.dp)
+                .testTag("menu_adfree_chip"),
+            contentAlignment = Alignment.Center
+        ) {
+            TwinChip(
+                text = chipLabel,
+                containerColor = colors.laneA
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompeteMenuActionTile(
+    container: AppContainer,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pendingRequestCount by container.socialBackend.pendingRequestCount.collectAsStateWithLifecycle()
+    val incomingChallengeCount by container.socialBackend.incomingChallengeCount.collectAsStateWithLifecycle()
+    MenuActionTile(
+        label = label,
+        icon = Icons.Default.Leaderboard,
+        badgeCount = pendingRequestCount + incomingChallengeCount,
+        badgeTestTag = "menu_compete_badge",
+        onClick = onClick,
+        testTag = "menu_ranking_button",
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ChallengeCardSlot(
+    container: AppContainer,
+    hasSocialProfile: Boolean,
+    myUid: String,
+    challengeOffline: Boolean,
+    effectiveBest: Int,
+    inFlight: Boolean,
+    compact: Boolean,
+    onCardClick: (ChallengeCardState) -> Unit,
+    onSendClick: (ChallengeCardState) -> Unit,
+    onLongPress: () -> Unit,
+    onChooseFriendClick: () -> Unit
+) {
+    val pendingRequestCount by container.socialBackend.pendingRequestCount.collectAsStateWithLifecycle()
+    val pendingRequestPreviewName by container.socialBackend.pendingRequestPreviewName.collectAsStateWithLifecycle()
+    val incomingChallengeCount by container.socialBackend.incomingChallengeCount.collectAsStateWithLifecycle()
+    val previewNameFlow = remember(container, myUid) {
+        container.socialBackend.localState
+            .map { state ->
+                if (myUid.isEmpty()) {
+                    null
+                } else {
+                    val now = System.currentTimeMillis()
+                    state.challengesCache.firstOrNull { ch ->
+                        ch.toUid == myUid &&
+                            ch.fromUid != myUid &&
+                            !ch.isExpiredAt(now) &&
+                            ch.status != com.example.twin.domain.social.ChallengeStatus.DONE &&
+                            ch.attemptsRemainingFor(myUid) > 0 &&
+                            !ch.hasBeatenTarget(myUid)
+                    }?.fromName
+                }
+            }
+            .distinctUntilChanged()
+    }
+    val incomingChallengePreviewName by previewNameFlow.collectAsStateWithLifecycle(initialValue = null)
+    val challengeCardState = remember(
+        hasSocialProfile,
+        challengeOffline,
+        effectiveBest,
+        pendingRequestCount,
+        pendingRequestPreviewName,
+        incomingChallengeCount,
+        incomingChallengePreviewName
+    ) {
+        buildChallengeCardState(
+            hasProfile = hasSocialProfile,
+            isBackendAvailable = container.socialBackend.isAvailable,
+            isOffline = challengeOffline,
+            bestScore = effectiveBest,
+            pendingRequestCount = pendingRequestCount,
+            pendingRequestPreviewName = pendingRequestPreviewName,
+            incomingChallengeCount = incomingChallengeCount,
+            incomingChallengePreviewName = incomingChallengePreviewName
+        )
+    }
+    ChallengeFriendCard(
+        state = challengeCardState,
+        inFlight = inFlight,
+        compact = compact,
+        onCardClick = { onCardClick(challengeCardState) },
+        onSendClick = { onSendClick(challengeCardState) },
+        onLongPress = onLongPress,
+        onChooseFriendClick = onChooseFriendClick
+    )
 }

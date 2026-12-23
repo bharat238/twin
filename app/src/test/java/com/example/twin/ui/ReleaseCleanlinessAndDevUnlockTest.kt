@@ -3,11 +3,12 @@ package com.example.twin.ui
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.TwinApplication
 import com.example.twin.di.AppContainer
@@ -137,7 +138,9 @@ class ReleaseCleanlinessAndDevUnlockTest {
         }
         pump(8)
 
-        val versionNode = composeRule.onNodeWithTag("settings_version_label").performScrollTo()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_version_label"))
+        val versionNode = composeRule.onNodeWithTag("settings_version_label")
         repeat(7) { versionNode.performClick() }
         pump(8)
 

@@ -20,6 +20,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -129,6 +131,8 @@ fun BoardCanvas(
             62f, 75f, 81f, 92f, 27f, 108f, 74f, 129f, 42f, 138f
         )
     }
+    val texCache = remember { LaneTextureCache() }
+    val palColorCache = remember { PaletteAlphaCache() }
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -269,7 +273,12 @@ fun BoardCanvas(
 
         val prevPal = zonePalettes[snap.prevZoneIndex.coerceIn(0, 4)]
         val currPal = zonePalettes[snap.currentZoneIndex.coerceIn(0, 4)]
-        val pal = BoardPalettes.blend(prevPal, currPal, snap.zoneBlend)
+        val pal = when {
+            snap.zoneBlend >= 1f || prevPal === currPal -> currPal
+            snap.zoneBlend <= 0f -> prevPal
+            else -> BoardPalettes.blend(prevPal, currPal, snap.zoneBlend)
+        }
+        palColorCache.ensure(pal)
 
         drawRect(color = pal.laneA, topLeft = Offset.Zero, size = Size(size.width / 2f, size.height))
         drawRect(color = pal.laneB, topLeft = Offset(size.width / 2f, 0f), size = Size(size.width / 2f, size.height))
@@ -317,7 +326,9 @@ fun BoardCanvas(
                                 orbOutlineStroke = orbOutlineStroke,
                                 notchStroke = notchStroke,
                                 pulseStroke = pulseStroke,
-                                starOffsets = starOffsets
+                                starOffsets = starOffsets,
+                                texCache = texCache,
+                                palColorCache = palColorCache
                             )
                         }
                     }
@@ -342,11 +353,67 @@ fun BoardCanvas(
                         orbOutlineStroke = orbOutlineStroke,
                         notchStroke = notchStroke,
                         pulseStroke = pulseStroke,
-                        starOffsets = starOffsets
+                        starOffsets = starOffsets,
+                        texCache = texCache,
+                        palColorCache = palColorCache
                     )
                 }
             }
         }
+    }
+}
+
+private val VoidStarColor = Color.White.copy(alpha = 0.25f)
+private val BarThicknessF = Config.TH.toFloat()
+private val BarHalfThicknessF = BarThicknessF * 0.5f
+private val BarMarginF = Config.BAR_MARGIN.toFloat()
+
+private class LaneTextureCache {
+    private var cachedMaxY: Int = -1
+    var linePoints: List<Offset> = emptyList()
+        private set
+    var dotPoints: List<Offset> = emptyList()
+        private set
+
+    fun ensure(maxTexY: Int) {
+        if (maxTexY == cachedMaxY) return
+        cachedMaxY = maxTexY
+        val lines = ArrayList<Offset>((maxTexY / 12 + 2) * 2)
+        val dots = ArrayList<Offset>((maxTexY / 12 + 2) * 4)
+        for (y in 8..maxTexY step 12) {
+            val yf = y.toFloat()
+            lines.add(Offset(4f, yf))
+            lines.add(Offset(46f, yf - 6f))
+            for (x in 58..94 step 12) {
+                dots.add(Offset(x.toFloat(), yf))
+            }
+        }
+        linePoints = lines
+        dotPoints = dots
+    }
+}
+
+private class PaletteAlphaCache {
+    private var lastPal: BoardPalette? = null
+    var edgeColor: Color = Color.Transparent
+        private set
+    var texColor: Color = Color.Transparent
+        private set
+    var bestLineColor: Color = Color.Transparent
+        private set
+    var challengeLineColor: Color = Color.Transparent
+        private set
+    var rivalLineColor: Color = Color.Transparent
+        private set
+
+    fun ensure(pal: BoardPalette) {
+        if (pal === lastPal) return
+        lastPal = pal
+        edgeColor = pal.bar.copy(alpha = 0.18f)
+        texColor = pal.bar.copy(alpha = 0.045f)
+        bestLineColor = pal.orbA.copy(alpha = 0.35f)
+        challengeLineColor = pal.orbB.copy(alpha = 0.55f)
+        rivalLineColor = pal.orbB.copy(alpha = 0.42f)
     }
 }
 
@@ -376,34 +443,40 @@ private fun DrawScope.drawBoardContent(
     orbOutlineStroke: Stroke,
     notchStroke: Stroke,
     pulseStroke: Stroke,
-    starOffsets: FloatArray
+    starOffsets: FloatArray,
+    texCache: LaneTextureCache,
+    palColorCache: PaletteAlphaCache
 ) {
     drawRect(color = pal.laneA, topLeft = Offset.Zero, size = Size(50f, visibleLogicalH))
     drawRect(color = pal.laneB, topLeft = Offset(50f, 0f), size = Size(50f, visibleLogicalH))
 
     if (hasSideGutters) {
-        val edgeColor = pal.bar.copy(alpha = 0.18f)
-        drawLine(edgeColor, Offset(0f, 0f), Offset(0f, visibleLogicalH), strokeWidth = 0.5f)
-        drawLine(edgeColor, Offset(100f, 0f), Offset(100f, visibleLogicalH), strokeWidth = 0.5f)
+        drawLine(palColorCache.edgeColor, Offset(0f, 0f), Offset(0f, visibleLogicalH), strokeWidth = 0.5f)
+        drawLine(palColorCache.edgeColor, Offset(100f, 0f), Offset(100f, visibleLogicalH), strokeWidth = 0.5f)
     }
 
     if (settings.laneTexturesEnabled) {
-        val texColor = pal.bar.copy(alpha = 0.045f)
-        val maxTexY = visibleLogicalH.toInt()
-        for (y in 8..maxTexY step 12) {
-            drawLine(texColor, Offset(4f, y.toFloat()), Offset(46f, (y - 6).toFloat()), strokeWidth = 0.4f)
-            for (x in 58..94 step 12) {
-                drawCircle(texColor, radius = 0.55f, center = Offset(x.toFloat(), y.toFloat()))
-            }
-        }
+        texCache.ensure(visibleLogicalH.toInt())
+        drawPoints(
+            points = texCache.linePoints,
+            pointMode = PointMode.Lines,
+            color = palColorCache.texColor,
+            strokeWidth = 0.4f
+        )
+        drawPoints(
+            points = texCache.dotPoints,
+            pointMode = PointMode.Points,
+            color = palColorCache.texColor,
+            strokeWidth = 1.1f,
+            cap = StrokeCap.Round
+        )
     }
     if (pal.isVoidZone && !settings.reducedMotion) {
-        val starColor = Color.White.copy(alpha = 0.25f)
         val hScale = visibleLogicalH / 150f
         var i = 0
         while (i < starOffsets.size) {
             drawCircle(
-                color = starColor,
+                color = VoidStarColor,
                 radius = 0.45f,
                 center = Offset(starOffsets[i], starOffsets[i + 1] * hScale)
             )
@@ -414,7 +487,7 @@ private fun DrawScope.drawBoardContent(
     if (showBestLine) {
         val bestY = (orbScreenY * 0.28f).coerceAtLeast(18f)
         drawLine(
-            color = pal.orbA.copy(alpha = 0.35f),
+            color = palColorCache.bestLineColor,
             start = Offset(2f, bestY),
             end = Offset(98f, bestY),
             strokeWidth = 0.55f,
@@ -424,7 +497,7 @@ private fun DrawScope.drawBoardContent(
     if (showChallengeLine) {
         val chY = (orbScreenY * 0.34f).coerceAtLeast(24f)
         drawLine(
-            color = pal.orbB.copy(alpha = 0.55f),
+            color = palColorCache.challengeLineColor,
             start = Offset(2f, chY),
             end = Offset(98f, chY),
             strokeWidth = 0.65f,
@@ -433,7 +506,7 @@ private fun DrawScope.drawBoardContent(
     } else if (showRivalLine) {
         val rivalY = (orbScreenY * 0.34f).coerceAtLeast(24f)
         drawLine(
-            color = pal.orbB.copy(alpha = 0.42f),
+            color = palColorCache.rivalLineColor,
             start = Offset(2f, rivalY),
             end = Offset(98f, rivalY),
             strokeWidth = 0.55f,
@@ -442,7 +515,7 @@ private fun DrawScope.drawBoardContent(
     }
 
     drawRect(
-        color = pal.bar.copy(alpha = 0.18f),
+        color = palColorCache.edgeColor,
         topLeft = Offset(0f, orbScreenY + snap.orbR + 2.0f),
         size = Size(100f, 0.5f)
     )
@@ -458,22 +531,21 @@ private fun DrawScope.drawBoardContent(
     drawRect(color = pal.bar, topLeft = Offset(49.6f, 0f), size = Size(0.8f, visibleLogicalH))
 
     val pool = snap.bars
-    val halfBar = Config.TH.toFloat() * 0.5f
     for (i in 0 until pool.capacity) {
         val bar = pool.items[i]
         if (!bar.active) continue
-        val centerY = (snap.barInterpolatedY[i] + halfBar) * yScaleRatio
-        val y = centerY - halfBar
+        val centerY = (snap.barInterpolatedY[i] + BarHalfThicknessF) * yScaleRatio
+        val y = centerY - BarHalfThicknessF
         val x0 = bar.lane * 50f
         val leftW = (bar.gapCentre - bar.gapWidth / 2.0 - Config.BAR_MARGIN).toFloat().coerceAtLeast(0f)
         val rightStart = (bar.gapCentre + bar.gapWidth / 2.0).toFloat()
-        val rightW = (50f - Config.BAR_MARGIN.toFloat() - rightStart).coerceAtLeast(0f)
+        val rightW = (50f - BarMarginF - rightStart).coerceAtLeast(0f)
 
         if (leftW > 0.2f) {
             drawRoundRect(
                 color = pal.bar,
                 topLeft = Offset(x0 + 2f, y),
-                size = Size(leftW, Config.TH.toFloat()),
+                size = Size(leftW, BarThicknessF),
                 cornerRadius = barCorner
             )
         }
@@ -481,7 +553,7 @@ private fun DrawScope.drawBoardContent(
             drawRoundRect(
                 color = pal.bar,
                 topLeft = Offset(x0 + rightStart, y),
-                size = Size(rightW, Config.TH.toFloat()),
+                size = Size(rightW, BarThicknessF),
                 cornerRadius = barCorner
             )
         }

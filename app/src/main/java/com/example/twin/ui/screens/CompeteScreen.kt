@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -22,9 +23,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -49,6 +54,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +101,7 @@ import com.example.twin.domain.social.SocialErrorReason
 import com.example.twin.domain.social.SocialException
 import com.example.twin.domain.social.SquadSummary
 import com.example.twin.domain.social.WeekClock
+import com.example.twin.domain.social.WorldLeaderboardSnapshot
 import com.example.twin.domain.social.challengeView
 import com.example.twin.ui.theme.LocalTwinColors
 import com.example.twin.ui.theme.TwinButton
@@ -105,8 +112,33 @@ import com.example.twin.ui.theme.TwinConfirmDialog
 import com.example.twin.ui.theme.TwinSegmentedControl
 import com.example.twin.ui.theme.TwinTokens
 import com.example.twin.ui.theme.TwinTopBar
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private data class FriendsLoadBatch(
+    val reqRes: Result<FriendRequestsSnapshot>,
+    val lbRes: Result<FriendsLeaderboardSnapshot>,
+    val chRes: Result<List<ChallengeRecord>>,
+    val giftRes: Result<List<GiftRecord>>,
+    val sentRes: Result<Set<String>>
+)
+
+private class CompeteTabCache {
+    val worldSnapshots: MutableMap<String, WorldLeaderboardSnapshot> = HashMap()
+    val worldLoadedKeys: MutableMap<String, String> = HashMap()
+
+    var friendsSnapshot: FriendsLeaderboardSnapshot? = null
+    var requestsSnapshot: FriendRequestsSnapshot? = null
+    var challenges: List<ChallengeRecord> = emptyList()
+    var incomingGifts: List<GiftRecord> = emptyList()
+    var sentGiftUids: Set<String> = emptySet()
+    var lastFriendsFetchKey: Triple<Boolean, LeaderboardMetric, Int>? = null
+
+    var squads: List<SquadSummary> = emptyList()
+    var lastSquadsFetchKey: Pair<Boolean, Int>? = null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,6 +168,10 @@ fun CompeteScreen(
     var showCreateProfileSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     var sentChallengeUndoPair by remember { mutableStateOf<Pair<ChallengeRecord, String>?>(null) }
+    val tabCache = remember { CompeteTabCache() }
+    val worldListState = rememberLazyListState()
+    val friendsListState = rememberLazyListState()
+    val squadsListState = rememberLazyListState()
 
     val pendingRequestCount by container.socialBackend.pendingRequestCount.collectAsStateWithLifecycle()
     val incomingChallengeCount by container.socialBackend.incomingChallengeCount.collectAsStateWithLifecycle()
@@ -176,68 +212,65 @@ fun CompeteScreen(
             },
             modifier = Modifier.fillMaxSize()
         ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .verticalScroll(rememberScrollState())
-                .padding(TwinTokens.ScreenPadding),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = TwinTokens.MaxContentWidth)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                TwinTopBar(
-                    title = stringResource(R.string.compete_title),
-                    onBack = onBack,
-                    trailing = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    container.audioEngine.playUiTap()
-                                    refreshNonce++
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("compete_refresh_button")
+        val itemWidthMod = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth()
+        val competeHeaderItems: LazyListScope.() -> Unit = {
+            item(key = "compete_topbar", contentType = "topbar") {
+                Box(modifier = itemWidthMod) {
+                    TwinTopBar(
+                        title = stringResource(R.string.compete_title),
+                        onBack = onBack,
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = stringResource(R.string.lb_refresh),
-                                    tint = colors.ink
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clickable {
+                                IconButton(
+                                    onClick = {
                                         container.audioEngine.playUiTap()
-                                        onOpenProfile()
-                                    }
-                                    .testTag("compete_profile_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                OrbAvatarCircle(
-                                    orbId = socialProfile?.avatarOrb ?: "orb_classic",
-                                    label = socialProfile?.name ?: "+",
-                                    size = 36.dp,
-                                    desc = socialProfile?.let {
-                                        stringResource(R.string.profile_avatar_desc, it.name)
-                                    } ?: stringResource(R.string.profile_avatar_desc_none)
-                                )
+                                        refreshNonce++
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("compete_refresh_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = stringResource(R.string.lb_refresh),
+                                        tint = colors.ink
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clickable {
+                                            container.audioEngine.playUiTap()
+                                            onOpenProfile()
+                                        }
+                                        .testTag("compete_profile_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OrbAvatarCircle(
+                                        orbId = socialProfile?.avatarOrb ?: "orb_classic",
+                                        label = socialProfile?.name ?: "+",
+                                        size = 36.dp,
+                                        desc = socialProfile?.let {
+                                            stringResource(R.string.profile_avatar_desc, it.name)
+                                        } ?: stringResource(R.string.profile_avatar_desc_none)
+                                    )
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
+            }
 
-                container.developerTools.CompeteBanner(container = container)
+            item(key = "compete_dev_banner", contentType = "banner") {
+                Box(modifier = itemWidthMod.padding(top = 12.dp)) {
+                    container.developerTools.CompeteBanner(container = container)
+                }
+            }
 
+            item(key = "compete_tab_selector", contentType = "tabs") {
                 TwinSegmentedControl(
                     options = listOf(
                         0 to stringResource(R.string.compete_tab_world),
@@ -249,52 +282,84 @@ fun CompeteScreen(
                         container.audioEngine.playUiTap()
                         selectedTab = tab
                     },
-                    modifier = Modifier.testTag("compete_tab_selector")
+                    modifier = itemWidthMod.padding(top = 12.dp, bottom = 12.dp).testTag("compete_tab_selector")
                 )
+            }
+        }
 
-                when (selectedTab) {
-                    0 -> WorldLeaderboardBody(
+        when (selectedTab) {
+            0 -> {
+                val worldState = rememberWorldLeaderboardUiState(
+                    container = container,
+                    refreshNonce = refreshNonce,
+                    onRefreshRequested = { refreshNonce++ },
+                    showCommunityWorldBoard = true,
+                    onChallengeSent = { rec, targetName ->
+                        sentChallengeUndoPair = rec to targetName
+                    },
+                    cachedWorldSnapshots = tabCache.worldSnapshots,
+                    worldLoadedKeys = tabCache.worldLoadedKeys
+                )
+                LazyColumn(
+                    state = worldListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .testTag("compete_world_list"),
+                    contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Top
+                ) {
+                    competeHeaderItems()
+                    worldLeaderboardLazyItems(
+                        state = worldState,
                         container = container,
-                        refreshNonce = refreshNonce,
                         onRefreshRequested = { refreshNonce++ },
                         showCommunityWorldBoard = true,
                         onOpenProfile = onOpenProfile,
-                        onChallengeSent = { rec, targetName ->
-                            sentChallengeUndoPair = rec to targetName
-                        }
+                        itemModifier = itemWidthMod
                     )
-
-                    1 -> FriendsTabBody(
-                        container = container,
-                        hasProfile = socialProfile != null,
-                        myUid = socialProfile?.uid.orEmpty(),
-                        myName = socialProfile?.name.orEmpty(),
-                        myFriendCode = socialProfile?.friendCode,
-                        myBestScore = maxOf(localProfile.bestScore, socialProfile?.best ?: 0),
-                        initialFriendCode = initialFriendCode,
-                        refreshNonce = refreshNonce,
-                        snackbarHostState = snackbarHostState,
-                        onChallengeSent = { rec, targetName ->
-                            sentChallengeUndoPair = rec to targetName
-                        },
-                        onRequestCreateProfile = { showCreateProfileSheet = true },
-                        onOpenChallenge = onOpenChallenge,
-                        onStartChallengeRun = onStartChallengeRun,
-                        onRefresh = { refreshNonce++ }
-                    )
-
-                    else -> SquadsTabBody(
-                        container = container,
-                        hasProfile = socialProfile != null,
-                        initialSquadCode = initialSquadCode,
-                        refreshNonce = refreshNonce,
-                        onRequestCreateProfile = { showCreateProfileSheet = true },
-                        onOpenSquadDetail = onOpenSquadDetail
-                    )
+                    item(key = "compete_bottom_spacer", contentType = "spacer") {
+                        Spacer(Modifier.height(8.dp))
+                    }
                 }
-
-                Spacer(Modifier.height(8.dp))
             }
+
+            1 -> FriendsTabBody(
+                container = container,
+                listState = friendsListState,
+                headerItems = competeHeaderItems,
+                itemWidthMod = itemWidthMod,
+                hasProfile = socialProfile != null,
+                myUid = socialProfile?.uid.orEmpty(),
+                myName = socialProfile?.name.orEmpty(),
+                myFriendCode = socialProfile?.friendCode,
+                myBestScore = maxOf(localProfile.bestScore, socialProfile?.best ?: 0),
+                initialFriendCode = initialFriendCode,
+                refreshNonce = refreshNonce,
+                tabCache = tabCache,
+                snackbarHostState = snackbarHostState,
+                onChallengeSent = { rec, targetName ->
+                    sentChallengeUndoPair = rec to targetName
+                },
+                onRequestCreateProfile = { showCreateProfileSheet = true },
+                onOpenChallenge = onOpenChallenge,
+                onStartChallengeRun = onStartChallengeRun,
+                onRefresh = { refreshNonce++ }
+            )
+
+            else -> SquadsTabBody(
+                container = container,
+                listState = squadsListState,
+                headerItems = competeHeaderItems,
+                itemWidthMod = itemWidthMod,
+                hasProfile = socialProfile != null,
+                initialSquadCode = initialSquadCode,
+                refreshNonce = refreshNonce,
+                tabCache = tabCache,
+                onRequestCreateProfile = { showCreateProfileSheet = true },
+                onOpenSquadDetail = onOpenSquadDetail
+            )
         }
     }
 
@@ -394,6 +459,9 @@ fun CompeteScreen(
 @Composable
 private fun FriendsTabBody(
     container: AppContainer,
+    listState: LazyListState,
+    headerItems: LazyListScope.() -> Unit,
+    itemWidthMod: Modifier,
     hasProfile: Boolean,
     myUid: String,
     myName: String,
@@ -401,6 +469,7 @@ private fun FriendsTabBody(
     myBestScore: Int,
     initialFriendCode: String?,
     refreshNonce: Int,
+    tabCache: CompeteTabCache,
     snackbarHostState: SnackbarHostState,
     onChallengeSent: (ChallengeRecord, String) -> Unit,
     onRequestCreateProfile: () -> Unit,
@@ -413,41 +482,67 @@ private fun FriendsTabBody(
     val scope = rememberCoroutineScope()
 
     if (!container.socialBackend.isAvailable) {
-        TwinCard(
-            containerColor = colors.laneB,
-            modifier = Modifier.testTag("friends_unavailable_card")
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Top
         ) {
-            Text(
-                text = stringResource(R.string.social_unavailable),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.ink
-            )
+            headerItems()
+            item(key = "friends_unavailable", contentType = "banner") {
+                TwinCard(
+                    containerColor = colors.laneB,
+                    modifier = itemWidthMod.testTag("friends_unavailable_card")
+                ) {
+                    Text(
+                        text = stringResource(R.string.social_unavailable),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink
+                    )
+                }
+            }
         }
         return
     }
 
     if (!hasProfile) {
-        TwinCard(
-            containerColor = colors.laneB,
-            modifier = Modifier.testTag("friends_create_cta_card")
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Top
         ) {
-            Text(
-                text = stringResource(R.string.friends_create_cta_title).uppercase(),
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.ink
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = stringResource(R.string.friends_create_cta_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.ink
-            )
-            Spacer(Modifier.height(12.dp))
-            TwinButton(
-                text = stringResource(R.string.profile_create_btn),
-                onClick = onRequestCreateProfile,
-                testTag = "friends_create_profile_button"
-            )
+            headerItems()
+            item(key = "friends_create_cta", contentType = "banner") {
+                TwinCard(
+                    containerColor = colors.laneB,
+                    modifier = itemWidthMod.testTag("friends_create_cta_card")
+                ) {
+                    Text(
+                        text = stringResource(R.string.friends_create_cta_title).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.friends_create_cta_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TwinButton(
+                        text = stringResource(R.string.profile_create_btn),
+                        onClick = onRequestCreateProfile,
+                        testTag = "friends_create_profile_button"
+                    )
+                }
+            }
         }
         return
     }
@@ -459,17 +554,17 @@ private fun FriendsTabBody(
     var lookupResult by remember { mutableStateOf<FriendLookupResult?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
-    var loadingFriends by remember { mutableStateOf(true) }
-    var snapshot by remember { mutableStateOf<FriendsLeaderboardSnapshot?>(null) }
-    var requestsSnapshot by remember { mutableStateOf<FriendRequestsSnapshot?>(null) }
+    var loadingFriends by remember { mutableStateOf(tabCache.friendsSnapshot == null) }
+    var snapshot by remember { mutableStateOf(tabCache.friendsSnapshot) }
+    var requestsSnapshot by remember { mutableStateOf(tabCache.requestsSnapshot) }
     var requestsExpanded by rememberSaveable { mutableStateOf(true) }
     var busyRequestId by remember { mutableStateOf<String?>(null) }
-    var challenges by remember { mutableStateOf<List<ChallengeRecord>>(emptyList()) }
+    var challenges by remember { mutableStateOf(tabCache.challenges) }
     var challengesLoadFailed by remember { mutableStateOf(false) }
     var challengeBusyUid by remember { mutableStateOf<String?>(null) }
-    var incomingGifts by remember { mutableStateOf<List<GiftRecord>>(emptyList()) }
-    var sentGiftUids by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var giftsLoading by remember { mutableStateOf(true) }
+    var incomingGifts by remember { mutableStateOf(tabCache.incomingGifts) }
+    var sentGiftUids by remember { mutableStateOf(tabCache.sentGiftUids) }
+    var giftsLoading by remember { mutableStateOf(tabCache.lastFriendsFetchKey == null) }
     var giftsLoadFailed by remember { mutableStateOf(false) }
     var busyGiftId by remember { mutableStateOf<String?>(null) }
     var sendingGiftUid by remember { mutableStateOf<String?>(null) }
@@ -540,7 +635,9 @@ private fun FriendsTabBody(
         scope.launch {
             container.socialBackend.sendGift(entry.uid)
                 .onSuccess { gift ->
-                    sentGiftUids = sentGiftUids + entry.uid
+                    val updatedSent = sentGiftUids + entry.uid
+                    sentGiftUids = updatedSent
+                    tabCache.sentGiftUids = updatedSent
                     snackbarHostState.showSnackbar(
                         message = context.getString(R.string.gifts_sent_toast, gift.coinAmount, entry.name),
                         duration = SnackbarDuration.Short
@@ -551,7 +648,9 @@ private fun FriendsTabBody(
                     val msg = when (reason) {
                         SocialErrorReason.FRIEND_REQUIRED -> context.getString(R.string.gifts_mutual_required)
                         SocialErrorReason.ALREADY_REQUESTED -> {
-                            sentGiftUids = sentGiftUids + entry.uid
+                            val updatedSent = sentGiftUids + entry.uid
+                            sentGiftUids = updatedSent
+                            tabCache.sentGiftUids = updatedSent
                             context.getString(R.string.gifts_already_sent_today)
                         }
                         SocialErrorReason.RATE_LIMITED -> context.getString(R.string.gifts_daily_limit)
@@ -565,31 +664,56 @@ private fun FriendsTabBody(
     }
 
     LaunchedEffect(hasProfile, metric, refreshNonce) {
-        loadingFriends = true
-        giftsLoading = true
+        val fetchKey = Triple(hasProfile, metric, refreshNonce)
+        if (tabCache.lastFriendsFetchKey == fetchKey && tabCache.friendsSnapshot != null) {
+            loadingFriends = false
+            giftsLoading = false
+            return@LaunchedEffect
+        }
+        loadingFriends = snapshot == null
+        giftsLoading = tabCache.lastFriendsFetchKey == null
         val force = refreshNonce > 0
-        val reqRes = container.socialBackend.loadFriendRequests(forceRefresh = force)
-        reqRes.onSuccess { reqs ->
+        val batch = coroutineScope {
+            val reqDef = async { container.socialBackend.loadFriendRequests(forceRefresh = force) }
+            val lbDef = async { container.socialBackend.loadFriendsLeaderboard(metric, forceRefresh = force) }
+            val chDef = async { container.socialBackend.loadMyChallenges(forceRefresh = force) }
+            val giftDef = async { container.socialBackend.loadIncomingGifts(forceRefresh = force) }
+            val sentDef = async { container.socialBackend.loadSentGiftRecipientUidsToday(forceRefresh = force) }
+            FriendsLoadBatch(
+                reqRes = reqDef.await(),
+                lbRes = lbDef.await(),
+                chRes = chDef.await(),
+                giftRes = giftDef.await(),
+                sentRes = sentDef.await()
+            )
+        }
+        batch.reqRes.onSuccess { reqs ->
             requestsSnapshot = reqs
+            tabCache.requestsSnapshot = reqs
             if (reqs.capBlockedCount > 0 && actionError == null) {
                 actionError = context.getString(R.string.friend_list_full)
             }
         }
-        val res = container.socialBackend.loadFriendsLeaderboard(metric, forceRefresh = force)
-        res.onSuccess { snapshot = it }
-            .onFailure { if (snapshot == null) actionError = mapSocialError(it) }
-        val chRes = container.socialBackend.loadMyChallenges(forceRefresh = force)
-        challengesLoadFailed = chRes.isFailure || res.isFailure
-        challenges = chRes.getOrDefault(emptyList())
-        val giftRes = container.socialBackend.loadIncomingGifts(forceRefresh = force)
-        giftRes.onSuccess {
+        batch.lbRes.onSuccess {
+            snapshot = it
+            tabCache.friendsSnapshot = it
+        }.onFailure { if (snapshot == null) actionError = mapSocialError(it) }
+        challengesLoadFailed = batch.chRes.isFailure || batch.lbRes.isFailure
+        val loadedChallenges = batch.chRes.getOrDefault(emptyList())
+        challenges = loadedChallenges
+        tabCache.challenges = loadedChallenges
+        batch.giftRes.onSuccess {
             incomingGifts = it
+            tabCache.incomingGifts = it
             giftsLoadFailed = false
         }.onFailure {
             giftsLoadFailed = true
         }
-        container.socialBackend.loadSentGiftRecipientUidsToday(forceRefresh = force)
-            .onSuccess { sentGiftUids = it }
+        batch.sentRes.onSuccess {
+            sentGiftUids = it
+            tabCache.sentGiftUids = it
+        }
+        tabCache.lastFriendsFetchKey = fetchKey
         giftsLoading = false
         loadingFriends = false
     }
@@ -610,12 +734,14 @@ private fun FriendsTabBody(
         if (!hasProfile) return@LaunchedEffect
         val trimmed = nameQuery.trim().replace(Regex("\\s+"), " ")
         if (trimmed.isEmpty()) {
-            lastCompletedQuery = ""
-            searchTooShort = false
-            searchLoading = false
-            searchOffline = false
-            searchError = null
-            searchResults = emptyList()
+            if (lastCompletedQuery.isNotEmpty() || searchResults.isNotEmpty() || searchTooShort || searchOffline || searchError != null || searchLoading) {
+                lastCompletedQuery = ""
+                searchTooShort = false
+                searchLoading = false
+                searchOffline = false
+                searchError = null
+                searchResults = emptyList()
+            }
             return@LaunchedEffect
         }
         if (trimmed.length < SocialConfig.NAME_SEARCH_MIN_CHARS) {
@@ -657,10 +783,50 @@ private fun FriendsTabBody(
     }
 
     val incomingRequests = requestsSnapshot?.incoming.orEmpty()
+    val snap = snapshot
+    val friendNamesByUid = remember(snapshot) {
+        snapshot?.entries.orEmpty().associate { it.uid to it.name }
+    }
+    val nowMs = System.currentTimeMillis()
+    val challengeViews = remember(challenges, myUid, refreshNonce) {
+        challenges.map { challengeView(it, myUid, nowMs) }
+    }
+    val incomingViews = remember(challengeViews) {
+        challengeViews.filter {
+            (it.role == ChallengeRole.RECEIVER || it.role == ChallengeRole.UNCLAIMED_VIEWER) &&
+                it.waitingFor == ChallengeWaitingFor.ME
+        }
+    }
+    val sentViews = remember(challengeViews) {
+        challengeViews.filter {
+            it.role == ChallengeRole.SENDER &&
+                it.waitingFor == ChallengeWaitingFor.THEM &&
+                !it.expired
+        }
+    }
+    val finishedViews = remember(challengeViews) {
+        challengeViews.filter {
+            it.waitingFor == ChallengeWaitingFor.DONE || it.expired
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .testTag("compete_friends_list"),
+        contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Top
+    ) {
+        headerItems()
+
     if (incomingRequests.isNotEmpty()) {
+        item(key = "friends_requests_card", contentType = "friends_requests") {
         TwinCard(
             containerColor = colors.laneB,
-            modifier = Modifier.testTag("friends_requests_section")
+            modifier = itemWidthMod.padding(bottom = 12.dp).testTag("friends_requests_section")
         ) {
             Row(
                 modifier = Modifier
@@ -732,9 +898,11 @@ private fun FriendsTabBody(
                 }
             }
         }
+        }
     }
 
-    TwinCard(modifier = Modifier.testTag("friends_search_card")) {
+    item(key = "friends_search_card", contentType = "friends_search") {
+    TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp).testTag("friends_search_card")) {
         Text(
             text = stringResource(R.string.friends_search_title).uppercase(),
             style = MaterialTheme.typography.titleMedium,
@@ -932,8 +1100,10 @@ private fun FriendsTabBody(
             }
         }
     }
+    }
 
-    TwinCard {
+    item(key = "friends_add_code_card", contentType = "friends_add_code") {
+    TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp)) {
         OutlinedTextField(
             value = codeInput,
             onValueChange = {
@@ -1087,7 +1257,9 @@ private fun FriendsTabBody(
             )
         }
     }
+    }
 
+    item(key = "friends_metric_toggle", contentType = "friends_controls") {
     TwinSegmentedControl(
         options = listOf(
             LeaderboardMetric.THIS_WEEK to stringResource(R.string.lb_tab_weekly),
@@ -1098,11 +1270,12 @@ private fun FriendsTabBody(
             container.audioEngine.playUiTap()
             metric = next
         },
-        modifier = Modifier.testTag("friends_metric_toggle")
+        modifier = itemWidthMod.padding(bottom = 12.dp).testTag("friends_metric_toggle")
     )
+    }
 
-    val snap = snapshot
     if (snap != null) {
+        item(key = "friends_status_caption", contentType = "friends_caption") {
         val ageMin = ((System.currentTimeMillis() - snap.updatedAtMs) / 60_000L).coerceAtLeast(0L)
         val statusText = when {
             snap.fromCache -> stringResource(R.string.friends_offline_cache)
@@ -1113,14 +1286,17 @@ private fun FriendsTabBody(
             text = statusText,
             style = MaterialTheme.typography.labelSmall,
             color = colors.muted,
-            modifier = Modifier
+            modifier = itemWidthMod
                 .padding(horizontal = 4.dp)
+                .padding(bottom = 12.dp)
                 .testTag("friends_status_caption")
         )
+        }
     }
 
     if (loadingFriends && snap == null) {
-        TwinCard {
+        item(key = "friends_loading", contentType = "friends_state") {
+        TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1130,11 +1306,47 @@ private fun FriendsTabBody(
                 CircularProgressIndicator(color = colors.orbA)
             }
         }
+        }
     } else {
         val entries = snap?.entries.orEmpty()
-        TwinCard {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                entries.forEachIndexed { index, entry ->
+        val hasEmptyNotice = entries.count { !it.isMe } == 0
+        if (entries.isEmpty()) {
+            item(key = "friends_empty_card", contentType = "friends_empty") {
+                TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.friends_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .testTag("friends_empty_text")
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = entries,
+                key = { _, entry -> "friend_row_${entry.uid}" },
+                contentType = { _, _ -> "friend_row" }
+            ) { index, entry ->
+                val isFirst = index == 0
+                val isLast = index == entries.lastIndex && !hasEmptyNotice
+                val edge = when {
+                    isFirst && isLast -> LazyCardEdge.SINGLE
+                    isFirst -> LazyCardEdge.TOP
+                    isLast -> LazyCardEdge.BOTTOM
+                    else -> LazyCardEdge.MIDDLE
+                }
+                LazyCardSlice(
+                    edge = edge,
+                    modifier = if (isLast) itemWidthMod.padding(bottom = 12.dp) else itemWidthMod,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (isFirst) 16.dp else 0.dp,
+                        bottom = if (isLast) 16.dp else 8.dp
+                    )
+                ) {
                     FriendStandingRow(
                         rank = index + 1,
                         entry = entry,
@@ -1152,47 +1364,41 @@ private fun FriendsTabBody(
                         onReport = { reportTargetEntry = entry }
                     )
                 }
-                if (entries.count { !it.isMe } == 0) {
-                    Text(
-                        text = stringResource(R.string.friends_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .testTag("friends_empty_text")
-                    )
+            }
+            if (hasEmptyNotice) {
+                item(key = "friends_empty_footer", contentType = "friends_empty") {
+                    LazyCardSlice(
+                        edge = LazyCardEdge.BOTTOM,
+                        modifier = itemWidthMod.padding(bottom = 12.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.friends_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted,
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .testTag("friends_empty_text")
+                        )
+                    }
                 }
             }
         }
     }
 
-    val friendNamesByUid = remember(snapshot) {
-        snapshot?.entries.orEmpty().associate { it.uid to it.name }
-    }
-    val nowMs = System.currentTimeMillis()
-    val challengeViews = remember(challenges, myUid, refreshNonce) {
-        challenges.map { challengeView(it, myUid, nowMs) }
-    }
-    val incomingViews = remember(challengeViews) {
-        challengeViews.filter {
-            (it.role == ChallengeRole.RECEIVER || it.role == ChallengeRole.UNCLAIMED_VIEWER) &&
-                it.waitingFor == ChallengeWaitingFor.ME
-        }
-    }
-    val sentViews = remember(challengeViews) {
-        challengeViews.filter {
-            it.role == ChallengeRole.SENDER &&
-                it.waitingFor == ChallengeWaitingFor.THEM &&
-                !it.expired
-        }
-    }
-    val finishedViews = remember(challengeViews) {
-        challengeViews.filter {
-            it.waitingFor == ChallengeWaitingFor.DONE || it.expired
-        }
-    }
-
-    TwinCard(modifier = Modifier.testTag("compete_gifts_section")) {
+    val giftsLazyRows = incomingGifts.isNotEmpty()
+    item(key = "compete_gifts_header", contentType = "gifts_header") {
+        LazyCardSlice(
+            edge = if (giftsLazyRows) LazyCardEdge.TOP else LazyCardEdge.SINGLE,
+            modifier = (if (giftsLazyRows) itemWidthMod else itemWidthMod.padding(bottom = 12.dp))
+                .testTag("compete_gifts_section"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = if (giftsLazyRows) 8.dp else 16.dp
+            )
+        ) {
         Text(
             text = stringResource(R.string.gifts_section_title).uppercase(),
             style = MaterialTheme.typography.titleMedium,
@@ -1249,9 +1455,27 @@ private fun FriendsTabBody(
                     modifier = Modifier.testTag("gifts_empty_text")
                 )
             }
-            else -> {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    incomingGifts.forEach { gift ->
+            else -> Unit
+        }
+        }
+    }
+    if (giftsLazyRows) {
+        itemsIndexed(
+            items = incomingGifts,
+            key = { _, gift -> "gift_row_${gift.id}" },
+            contentType = { _, _ -> "gift_row" }
+        ) { gIdx, gift ->
+            val isLastGift = gIdx == incomingGifts.lastIndex
+            LazyCardSlice(
+                edge = if (isLastGift) LazyCardEdge.BOTTOM else LazyCardEdge.MIDDLE,
+                modifier = if (isLastGift) itemWidthMod.padding(bottom = 12.dp) else itemWidthMod,
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 0.dp,
+                    bottom = if (isLastGift) 16.dp else 8.dp
+                )
+            ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1295,7 +1519,9 @@ private fun FriendsTabBody(
                                             .onSuccess { claimed ->
                                                 val credited = container.twinRepository.addGiftCoins(claimed.coinAmount)
                                                 container.audioEngine.playUnlock()
-                                                incomingGifts = incomingGifts.filterNot { it.id == claimed.id }
+                                                val remaining = incomingGifts.filterNot { it.id == claimed.id }
+                                                incomingGifts = remaining
+                                                tabCache.incomingGifts = remaining
                                                 snackbarHostState.showSnackbar(
                                                     message = context.getString(
                                                         R.string.gifts_claimed_toast,
@@ -1308,7 +1534,9 @@ private fun FriendsTabBody(
                                             .onFailure { err ->
                                                 val reason = (err as? SocialException)?.reason
                                                 if (reason == SocialErrorReason.ALREADY_ADDED) {
-                                                    incomingGifts = incomingGifts.filterNot { it.id == gift.id }
+                                                    val remaining = incomingGifts.filterNot { it.id == gift.id }
+                                                    incomingGifts = remaining
+                                                    tabCache.incomingGifts = remaining
                                                 }
                                                 snackbarHostState.showSnackbar(
                                                     message = err.message ?: context.getString(R.string.gifts_offline),
@@ -1325,12 +1553,22 @@ private fun FriendsTabBody(
                             )
                         }
                     }
-                }
             }
-        }
     }
 
-    TwinCard(modifier = Modifier.testTag("compete_challenges_section")) {
+    val challengesLazy = challenges.isNotEmpty()
+    item(key = "compete_challenges_header", contentType = "challenges_header") {
+    LazyCardSlice(
+        edge = if (challengesLazy) LazyCardEdge.TOP else LazyCardEdge.SINGLE,
+        modifier = (if (challengesLazy) itemWidthMod else itemWidthMod.padding(bottom = 12.dp))
+            .testTag("compete_challenges_section"),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = if (challengesLazy) 10.dp else 16.dp
+        )
+    ) {
         Text(
             text = stringResource(R.string.challenge_section_title).uppercase(),
             style = MaterialTheme.typography.titleLarge,
@@ -1351,89 +1589,178 @@ private fun FriendsTabBody(
                 color = colors.muted,
                 modifier = Modifier.testTag("challenges_empty_text")
             )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        }
+    }
+    }
+    if (challengesLazy) {
+        item(key = "challenges_incoming_header", contentType = "challenge_subheader") {
+            LazyCardSlice(
+                edge = LazyCardEdge.MIDDLE,
+                modifier = itemWidthMod,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+            ) {
                 Text(
                     text = stringResource(R.string.challenge_section_incoming).uppercase(),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.ink,
                     modifier = Modifier.testTag("challenges_incoming_header")
                 )
-                if (incomingViews.isEmpty()) {
+            }
+        }
+        if (incomingViews.isEmpty()) {
+            item(key = "challenges_incoming_empty", contentType = "challenge_empty") {
+                LazyCardSlice(
+                    edge = LazyCardEdge.MIDDLE,
+                    modifier = itemWidthMod,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+                ) {
                     Text(
                         text = stringResource(R.string.challenge_incoming_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
                         modifier = Modifier.testTag("challenges_incoming_empty")
                     )
-                } else {
-                    incomingViews.forEach { view ->
-                        ChallengeSummaryRow(
-                            view = view,
-                            friendNamesByUid = friendNamesByUid,
-                            onOpen = { onOpenChallenge(view.record.code) },
-                            onPlayIncoming = {
-                                scope.launch {
-                                    container.socialBackend.startChallengeRun(view.record)
-                                    onStartChallengeRun()
-                                }
-                            },
-                            onShare = { shareChallengeRecord(context, view.record) }
-                        )
-                    }
                 }
+            }
+        } else {
+            itemsIndexed(
+                items = incomingViews,
+                key = { _, v -> "ch_in_${v.record.id}" },
+                contentType = { _, _ -> "challenge_row" }
+            ) { _, view ->
+                LazyCardSlice(
+                    edge = LazyCardEdge.MIDDLE,
+                    modifier = itemWidthMod,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+                ) {
+                    ChallengeSummaryRow(
+                        view = view,
+                        friendNamesByUid = friendNamesByUid,
+                        onOpen = { onOpenChallenge(view.record.code) },
+                        onPlayIncoming = {
+                            scope.launch {
+                                container.socialBackend.startChallengeRun(view.record)
+                                onStartChallengeRun()
+                            }
+                        },
+                        onShare = { shareChallengeRecord(context, view.record) }
+                    )
+                }
+            }
+        }
 
+        item(key = "challenges_sent_header", contentType = "challenge_subheader") {
+            LazyCardSlice(
+                edge = LazyCardEdge.MIDDLE,
+                modifier = itemWidthMod,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+            ) {
                 Text(
                     text = stringResource(R.string.challenge_section_sent).uppercase(),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.ink,
                     modifier = Modifier.testTag("challenges_sent_header")
                 )
-                if (sentViews.isEmpty()) {
+            }
+        }
+        if (sentViews.isEmpty()) {
+            item(key = "challenges_sent_empty", contentType = "challenge_empty") {
+                LazyCardSlice(
+                    edge = LazyCardEdge.MIDDLE,
+                    modifier = itemWidthMod,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+                ) {
                     Text(
                         text = stringResource(R.string.challenge_sent_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
                         modifier = Modifier.testTag("challenges_sent_empty")
                     )
-                } else {
-                    sentViews.forEach { view ->
-                        ChallengeSummaryRow(
-                            view = view,
-                            friendNamesByUid = friendNamesByUid,
-                            onOpen = { onOpenChallenge(view.record.code) },
-                            onPlayIncoming = {},
-                            onShare = { shareChallengeRecord(context, view.record) }
-                        )
-                    }
                 }
+            }
+        } else {
+            itemsIndexed(
+                items = sentViews,
+                key = { _, v -> "ch_sent_${v.record.id}" },
+                contentType = { _, _ -> "challenge_row" }
+            ) { _, view ->
+                LazyCardSlice(
+                    edge = LazyCardEdge.MIDDLE,
+                    modifier = itemWidthMod,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+                ) {
+                    ChallengeSummaryRow(
+                        view = view,
+                        friendNamesByUid = friendNamesByUid,
+                        onOpen = { onOpenChallenge(view.record.code) },
+                        onPlayIncoming = {},
+                        onShare = { shareChallengeRecord(context, view.record) }
+                    )
+                }
+            }
+        }
 
+        item(key = "challenges_finished_header", contentType = "challenge_subheader") {
+            LazyCardSlice(
+                edge = LazyCardEdge.MIDDLE,
+                modifier = itemWidthMod,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+            ) {
                 Text(
                     text = stringResource(R.string.challenge_section_finished).uppercase(),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.ink,
                     modifier = Modifier.testTag("challenges_finished_header")
                 )
-                if (finishedViews.isEmpty()) {
+            }
+        }
+        if (finishedViews.isEmpty()) {
+            item(key = "challenges_finished_empty", contentType = "challenge_empty") {
+                LazyCardSlice(
+                    edge = LazyCardEdge.BOTTOM,
+                    modifier = itemWidthMod.padding(bottom = 12.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp)
+                ) {
                     Text(
                         text = stringResource(R.string.challenge_finished_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
                         modifier = Modifier.testTag("challenges_finished_empty")
                     )
-                } else {
-                    finishedViews.forEach { view ->
-                        ChallengeSummaryRow(
-                            view = view,
-                            friendNamesByUid = friendNamesByUid,
-                            onOpen = { onOpenChallenge(view.record.code) },
-                            onPlayIncoming = {},
-                            onShare = { shareChallengeRecord(context, view.record) }
-                        )
-                    }
+                }
+            }
+        } else {
+            itemsIndexed(
+                items = finishedViews,
+                key = { _, v -> "ch_fin_${v.record.id}" },
+                contentType = { _, _ -> "challenge_row" }
+            ) { fIdx, view ->
+                val isLastFin = fIdx == finishedViews.lastIndex
+                LazyCardSlice(
+                    edge = if (isLastFin) LazyCardEdge.BOTTOM else LazyCardEdge.MIDDLE,
+                    modifier = if (isLastFin) itemWidthMod.padding(bottom = 12.dp) else itemWidthMod,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 0.dp,
+                        bottom = if (isLastFin) 16.dp else 10.dp
+                    )
+                ) {
+                    ChallengeSummaryRow(
+                        view = view,
+                        friendNamesByUid = friendNamesByUid,
+                        onOpen = { onOpenChallenge(view.record.code) },
+                        onPlayIncoming = {},
+                        onShare = { shareChallengeRecord(context, view.record) }
+                    )
                 }
             }
         }
+    }
+
+    item(key = "friends_bottom_spacer", contentType = "spacer") {
+        Spacer(Modifier.height(8.dp))
+    }
     }
 
     confirmRemoveEntry?.let { entry ->
@@ -1945,9 +2272,13 @@ private fun ChallengeSummaryRow(
 @Composable
 private fun SquadsTabBody(
     container: AppContainer,
+    listState: LazyListState,
+    headerItems: LazyListScope.() -> Unit,
+    itemWidthMod: Modifier,
     hasProfile: Boolean,
     initialSquadCode: String?,
     refreshNonce: Int,
+    tabCache: CompeteTabCache,
     onRequestCreateProfile: () -> Unit,
     onOpenSquadDetail: (String) -> Unit
 ) {
@@ -1957,29 +2288,53 @@ private fun SquadsTabBody(
     val blockedWords = remember(context) { NicknameValidator.loadBlockedWords(context) }
 
     if (!container.socialBackend.isAvailable) {
-        TwinCard(
-            containerColor = colors.laneB,
-            modifier = Modifier.testTag("squads_unavailable_card")
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Top
         ) {
-            Text(
-                text = stringResource(R.string.social_unavailable),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.ink
-            )
+            headerItems()
+            item(key = "squads_unavailable", contentType = "banner") {
+                TwinCard(
+                    containerColor = colors.laneB,
+                    modifier = itemWidthMod.testTag("squads_unavailable_card")
+                ) {
+                    Text(
+                        text = stringResource(R.string.social_unavailable),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink
+                    )
+                }
+            }
         }
         return
     }
 
     if (!hasProfile) {
-        TwinCard(
-            containerColor = colors.laneB,
-            modifier = Modifier.testTag("squads_create_cta_card")
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Top
         ) {
-            Text(
-                text = stringResource(R.string.friends_create_cta_title).uppercase(),
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.ink
-            )
+            headerItems()
+            item(key = "squads_create_cta", contentType = "banner") {
+                TwinCard(
+                    containerColor = colors.laneB,
+                    modifier = itemWidthMod.testTag("squads_create_cta_card")
+                ) {
+                    Text(
+                        text = stringResource(R.string.friends_create_cta_title).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink
+                    )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.squad_empty),
@@ -1992,12 +2347,14 @@ private fun SquadsTabBody(
                 onClick = onRequestCreateProfile,
                 testTag = "squads_create_profile_button"
             )
+                }
+            }
         }
         return
     }
 
-    var squads by remember { mutableStateOf<List<SquadSummary>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var squads by remember { mutableStateOf(tabCache.squads) }
+    var loading by remember { mutableStateOf(tabCache.lastSquadsFetchKey == null) }
     var squadNameInput by remember { mutableStateOf("") }
     var squadCodeInput by remember(initialSquadCode) { mutableStateOf(initialSquadCode.orEmpty()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -2007,15 +2364,39 @@ private fun SquadsTabBody(
     }
 
     LaunchedEffect(hasProfile, refreshNonce) {
-        loading = true
+        val fetchKey = hasProfile to refreshNonce
+        if (tabCache.lastSquadsFetchKey == fetchKey) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = squads.isEmpty()
         val force = refreshNonce > 0
-        squads = container.socialBackend.loadMySquads(forceRefresh = force).getOrDefault(emptyList())
+        val loaded = container.socialBackend.loadMySquads(forceRefresh = force).getOrDefault(emptyList())
+        squads = loaded
+        tabCache.squads = loaded
+        tabCache.lastSquadsFetchKey = fetchKey
         loading = false
     }
 
     val capReached = squads.size >= SocialConfig.SQUADS_PER_USER_MAX
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .let { if (squads.isNotEmpty()) it.testTag("squads_list") else it },
+        contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Top
+    ) {
+        headerItems()
+
     if (capReached) {
-        TwinCard(containerColor = colors.laneB) {
+        item(key = "squad_cap_banner", contentType = "banner") {
+        TwinCard(
+            containerColor = colors.laneB,
+            modifier = itemWidthMod.padding(bottom = 12.dp)
+        ) {
             Text(
                 text = stringResource(R.string.squad_cap_reached),
                 style = MaterialTheme.typography.bodyMedium,
@@ -2023,9 +2404,11 @@ private fun SquadsTabBody(
                 modifier = Modifier.testTag("squad_cap_banner")
             )
         }
+        }
     }
 
-    TwinCard {
+    item(key = "squad_create_card", contentType = "squad_form") {
+    TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp)) {
         Text(
             text = stringResource(R.string.squad_create_btn).uppercase(),
             style = MaterialTheme.typography.titleMedium,
@@ -2063,8 +2446,10 @@ private fun SquadsTabBody(
             testTag = "squad_create_button"
         )
     }
+    }
 
-    TwinCard {
+    item(key = "squad_join_card", contentType = "squad_form") {
+    TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp)) {
         Text(
             text = stringResource(R.string.squad_join_btn).uppercase(),
             style = MaterialTheme.typography.titleMedium,
@@ -2103,20 +2488,25 @@ private fun SquadsTabBody(
             testTag = "squad_join_button"
         )
     }
+    }
 
     errorMsg?.let { err ->
+        item(key = "squads_error", contentType = "error") {
         Text(
             text = err,
             style = MaterialTheme.typography.bodyMedium,
             color = colors.orbA,
-            modifier = Modifier
+            modifier = itemWidthMod
                 .padding(horizontal = 4.dp)
+                .padding(bottom = 12.dp)
                 .testTag("squads_error_text")
         )
+        }
     }
 
     if (loading && squads.isEmpty()) {
-        TwinCard {
+        item(key = "squads_loading", contentType = "state") {
+        TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2126,8 +2516,10 @@ private fun SquadsTabBody(
                 CircularProgressIndicator(color = colors.orbA)
             }
         }
+        }
     } else if (squads.isEmpty()) {
-        TwinCard {
+        item(key = "squads_empty", contentType = "state") {
+        TwinCard(modifier = itemWidthMod.padding(bottom = 12.dp)) {
             Text(
                 text = stringResource(R.string.squad_empty),
                 style = MaterialTheme.typography.bodyMedium,
@@ -2135,67 +2527,70 @@ private fun SquadsTabBody(
                 modifier = Modifier.testTag("squads_empty_text")
             )
         }
+        }
     } else {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("squads_list"),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            squads.forEach { squad ->
-                TwinCard(
+        itemsIndexed(
+            items = squads,
+            key = { _, squad -> "squad_card_${squad.squadId}" },
+            contentType = { _, _ -> "squad_card" }
+        ) { sIdx, squad ->
+            TwinCard(
+                modifier = itemWidthMod
+                    .padding(bottom = if (sIdx == squads.lastIndex) 12.dp else 10.dp)
+                    .clickable {
+                        container.audioEngine.playUiTap()
+                        onOpenSquadDetail(squad.squadId)
+                    }
+                    .testTag("squad_card_${squad.squadId}")
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            container.audioEngine.playUiTap()
-                            onOpenSquadDetail(squad.squadId)
-                        }
-                        .testTag("squad_card_${squad.squadId}")
+                        .defaultMinSize(minHeight = 56.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = squad.name,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val topText = if (squad.topPlayerName != null && squad.topPlayerScore != null) {
-                                stringResource(R.string.squad_top_player, squad.topPlayerName, squad.topPlayerScore)
-                            } else {
-                                squad.code
-                            }
-                            Text(
-                                text = topText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.muted
-                            )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = squad.name,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val topText = if (squad.topPlayerName != null && squad.topPlayerScore != null) {
+                            stringResource(R.string.squad_top_player, squad.topPlayerName, squad.topPlayerScore)
+                        } else {
+                            squad.code
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Column(horizontalAlignment = Alignment.End) {
-                            TwinChip(
-                                text = squad.myRank?.let {
-                                    stringResource(R.string.squad_rank_count, it, squad.memberCount)
-                                } ?: "${squad.memberCount}",
-                                containerColor = colors.laneA
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = squad.code,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.muted
-                            )
-                        }
+                        Text(
+                            text = topText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        TwinChip(
+                            text = squad.myRank?.let {
+                                stringResource(R.string.squad_rank_count, it, squad.memberCount)
+                            } ?: "${squad.memberCount}",
+                            containerColor = colors.laneA
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = squad.code,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted
+                        )
                     }
                 }
             }
         }
+    }
+
+    item(key = "squads_bottom_spacer", contentType = "spacer") {
+        Spacer(Modifier.height(8.dp))
+    }
     }
 }

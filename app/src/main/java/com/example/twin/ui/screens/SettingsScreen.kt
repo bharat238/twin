@@ -12,8 +12,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,8 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -84,22 +83,28 @@ fun SettingsScreen(
     var resetConfirmStep by remember { mutableIntStateOf(0) }
     var showPrivacyPolicy by remember { mutableStateOf(false) }
 
-    Column(
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val activity = context as? android.app.Activity
+    val cardWidthMod = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth()
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(TwinTokens.ScreenPadding),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .testTag("settings_list"),
+        contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            TwinTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
+        item(key = "settings_topbar", contentType = "topbar") {
+            Box(modifier = cardWidthMod) {
+                TwinTopBar(title = stringResource(R.string.settings_title), onBack = onBack)
+            }
+        }
 
-            TwinCard {
+        item(key = "settings_audio", contentType = "settings_card") {
+            TwinCard(modifier = cardWidthMod) {
                 Text(stringResource(R.string.settings_audio).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 TwinToggleRow(
                     title = stringResource(R.string.settings_mute),
@@ -132,8 +137,10 @@ fun SettingsScreen(
                     }
                 )
             }
+        }
 
-            TwinCard {
+        item(key = "settings_haptics", contentType = "settings_card") {
+            TwinCard(modifier = cardWidthMod) {
                 Text(stringResource(R.string.settings_haptics).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
                 TwinSegmentedControl(
@@ -146,8 +153,10 @@ fun SettingsScreen(
                     onSelect = { h -> scope.launch { container.settingsRepository.update { it.copy(hapticIntensity = h) } } }
                 )
             }
+        }
 
-            TwinCard {
+        item(key = "settings_controls", contentType = "settings_card") {
+            TwinCard(modifier = cardWidthMod) {
                 Text(stringResource(R.string.settings_controls).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.settings_input_mode), style = MaterialTheme.typography.titleMedium, color = colors.ink)
@@ -185,8 +194,10 @@ fun SettingsScreen(
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(leftHanded = v) } } }
                 )
             }
+        }
 
-            TwinCard {
+        item(key = "settings_display", contentType = "settings_card") {
+            TwinCard(modifier = cardWidthMod) {
                 Text(stringResource(R.string.settings_display).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleMedium, color = colors.ink)
@@ -252,12 +263,12 @@ fun SettingsScreen(
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(nearMissEffects = v) } } }
                 )
             }
+        }
 
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val activity = context as? android.app.Activity
+        item(key = "settings_play_games", contentType = "settings_card") {
             val pgsSignedIn by container.playGamesManager.signedIn.collectAsStateWithLifecycle()
             val pgsName by container.playGamesManager.displayName.collectAsStateWithLifecycle()
-            TwinCard {
+            TwinCard(modifier = cardWidthMod) {
                 Text(stringResource(R.string.settings_play_games).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -279,7 +290,9 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
 
+        item(key = "settings_notifications", contentType = "settings_card") {
             val socialLocal by container.socialBackend.localState
                 .collectAsStateWithLifecycle(initialValue = SocialLocalState())
             var osNotificationsAllowed by remember {
@@ -310,7 +323,7 @@ fun SettingsScreen(
                 }
             }
 
-            TwinCard(modifier = Modifier.testTag("settings_notifications_card")) {
+            TwinCard(modifier = cardWidthMod.testTag("settings_notifications_card")) {
                 Text(stringResource(R.string.settings_notifications).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 if (container.socialBackend.isAvailable) {
                     TwinToggleRow(
@@ -411,9 +424,11 @@ fun SettingsScreen(
                 }
                 container.developerTools.NotificationTestSection(container = container)
             }
+        }
 
+        item(key = "settings_premium", contentType = "settings_card") {
             val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
-            TwinCard(modifier = Modifier.testTag("settings_premium_card")) {
+            TwinCard(modifier = cardWidthMod.testTag("settings_premium_card")) {
                 Text(stringResource(R.string.settings_premium).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(6.dp))
                 val statusText = when (adFreeState.source) {
@@ -449,11 +464,13 @@ fun SettingsScreen(
                     testTag = "settings_restore_purchases_button"
                 )
             }
+        }
 
+        item(key = "settings_privacy", contentType = "settings_card") {
             val privacyOptionsRequired by container.consentController.privacyOptionsRequired
                 .collectAsStateWithLifecycle()
             if (privacyOptionsRequired) {
-                TwinCard {
+                TwinCard(modifier = cardWidthMod) {
                     Text(stringResource(R.string.settings_privacy).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                     Spacer(Modifier.height(8.dp))
                     TwinButton(
@@ -464,8 +481,10 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
 
-            TwinCard {
+        item(key = "settings_data", contentType = "settings_card") {
+            TwinCard(modifier = cardWidthMod) {
                 Text(stringResource(R.string.settings_data).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
                 TwinButton(
@@ -474,8 +493,10 @@ fun SettingsScreen(
                     style = TwinButtonStyle.SECONDARY
                 )
             }
+        }
 
-            TwinCard {
+        item(key = "settings_about", contentType = "settings_card") {
+            TwinCard(modifier = cardWidthMod) {
                 Text(stringResource(R.string.settings_about).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(8.dp))
                 TwinButton(
@@ -542,12 +563,16 @@ fun SettingsScreen(
                         .testTag("settings_version_label")
                 )
             }
+        }
 
-            container.developerTools.SettingsDeveloperCard(
-                container = container,
-                showDebugOverlay = showDebugOverlay,
-                onToggleDebugOverlay = onToggleDebugOverlay
-            )
+        item(key = "settings_dev", contentType = "settings_card") {
+            Box(modifier = cardWidthMod) {
+                container.developerTools.SettingsDeveloperCard(
+                    container = container,
+                    showDebugOverlay = showDebugOverlay,
+                    onToggleDebugOverlay = onToggleDebugOverlay
+                )
+            }
         }
     }
 

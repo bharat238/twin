@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -173,14 +177,17 @@ class SocialAndCompeteUiTest {
             }
         }
         awaitTag("friends_code_input")
-        awaitTag("compete_challenges_section")
 
         composeRule.onNodeWithTag("friends_code_input").assertIsDisplayed()
         composeRule.onNodeWithTag("friends_metric_toggle").assertIsDisplayed()
 
         composeRule.mainClock.autoAdvance = true
-        composeRule.onNodeWithTag("compete_challenges_section").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("SQUADS").performScrollTo()
+        composeRule.onNodeWithTag("compete_friends_list")
+            .performScrollToNode(hasTestTag("compete_challenges_section"))
+        composeRule.onNodeWithTag("compete_challenges_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("compete_friends_list").performScrollToIndex(0)
+        composeRule.onNodeWithTag("compete_friends_list")
+            .performScrollToNode(hasText("SQUADS"))
 
         composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithText("SQUADS").performClick()
@@ -189,7 +196,7 @@ class SocialAndCompeteUiTest {
 
         composeRule.onNodeWithTag("squad_create_button").assertIsDisplayed()
         composeRule.mainClock.autoAdvance = true
-        composeRule.onNodeWithTag("squads_list").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("squads_list").assertIsDisplayed()
     }
 
     @Test
@@ -232,8 +239,12 @@ class SocialAndCompeteUiTest {
         pump(4)
         composeRule.onNodeWithTag("friends_find_button").performClick()
         awaitTag("friends_confirm_add_button")
-        composeRule.onNodeWithTag("friends_confirm_add_button").performScrollTo().assertIsDisplayed()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("compete_friends_list")
+            .performScrollToNode(hasTestTag("friends_confirm_add_button"))
+        composeRule.onNodeWithTag("friends_confirm_add_button").assertIsDisplayed()
         composeRule.onNodeWithText("Send friend request", ignoreCase = true).assertIsDisplayed()
+        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("friends_confirm_add_button").performClick()
         awaitTag("friends_action_feedback")
         assertTrue("u_lookup" in fake.outgoingPendingUids.value)
@@ -501,9 +512,10 @@ class SocialAndCompeteUiTest {
                 )
             }
         }
-        awaitTag("skin_card_orb_rival_slayer")
-        composeRule.onRoot().performTouchInput { swipeUp() }
-        pump(10)
+        pump(6)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("skins_list")
+            .performScrollToNode(hasTestTag("skin_card_orb_rival_slayer"))
         composeRule.onNodeWithTag("skin_card_orb_rival_slayer").assertIsDisplayed()
     }
 
@@ -564,7 +576,8 @@ class SocialAndCompeteUiTest {
 
         // Tap CHALLENGE on Rahul's row -> creates targeted challenge and shows Undo banner
         composeRule.mainClock.autoAdvance = true
-        composeRule.onNodeWithTag("friend_challenge_$rahulUid").performScrollTo()
+        composeRule.onNodeWithTag("compete_friends_list")
+            .performScrollToNode(hasTestTag("friend_challenge_$rahulUid"))
         composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("friend_challenge_$rahulUid").performClick()
         awaitTag("challenge_sent_banner")
@@ -577,9 +590,9 @@ class SocialAndCompeteUiTest {
         assertTrue(runBlocking { fake.loadMyChallenges(forceRefresh = true).getOrThrow().none { it.toUid == rahulUid } })
 
         // Incoming challenge section shows PLAY button; tapping starts challenge run
-        awaitTag("challenge_incoming_play_$incomingId")
         composeRule.mainClock.autoAdvance = true
-        composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performScrollTo()
+        composeRule.onNodeWithTag("compete_friends_list")
+            .performScrollToNode(hasTestTag("challenge_incoming_play_$incomingId"))
         composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performClick()
         val playWaitStart = System.currentTimeMillis()
@@ -934,9 +947,10 @@ class SocialAndCompeteUiTest {
             }
         }
 
-        awaitTag("friend_row_u_inspect")
+        awaitTag("compete_friends_list")
         composeRule.mainClock.autoAdvance = true
-        composeRule.onNodeWithTag("friend_row_u_inspect").performScrollTo()
+        composeRule.onNodeWithTag("compete_friends_list")
+            .performScrollToNode(hasTestTag("friend_row_u_inspect"))
         composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("friend_row_u_inspect").performClick()
 

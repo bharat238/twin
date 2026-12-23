@@ -3,6 +3,7 @@ package com.example.twin.data.prefs
 import android.content.Context
 import android.util.Log
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -20,14 +21,34 @@ import com.example.twin.domain.model.ThemeChoice
 import com.example.twin.domain.repo.SettingsRepository
 import com.example.twin.engine.Config
 import com.example.twin.engine.InputMode
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 private val Context.twinSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "twin_settings")
 
-class SettingsStore(private val context: Context) : SettingsRepository {
+class SettingsStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onDecode: (() -> Unit)? = null
+) : SettingsRepository {
+
+    constructor(context: Context) : this(
+        dataStore = context.applicationContext.twinSettingsDataStore
+    )
 
     private object Keys {
         val MASTER_MUTE = booleanPreferencesKey("master_mute")
@@ -76,106 +97,189 @@ class SettingsStore(private val context: Context) : SettingsRepository {
         val CUSTOM_TRAIL_STYLE = stringPreferencesKey("custom_trail_style")
     }
 
-    override val settings: Flow<GameSettings> = context.twinSettingsDataStore.data.map { prefs ->
-        readSettings(prefs)
+    private val scope = CoroutineScope(SupervisorJob() + decodeDispatcher)
+    private val decodeMutex = Mutex()
+    private val lastWriteEpoch = AtomicLong(0L)
+
+    @Volatile
+    private var cachedPrefs: Preferences? = null
+
+    @Volatile
+    private var cachedSettings: GameSettings? = null
+
+    private val stateFlow = MutableStateFlow<GameSettings?>(null)
+
+    init {
+        scope.launch {
+            dataStore.data
+                .distinctUntilChanged()
+                .map { prefs -> prefs to lastWriteEpoch.get() }
+                .collectLatest { (prefs, seenEpoch) ->
+                    decodeAndPublish(prefs, seenEpoch)
+                }
+        }
     }
 
-    private fun readSettings(prefs: Preferences): GameSettings = GameSettings(
-        masterMute = prefs[Keys.MASTER_MUTE] ?: false,
-        musicVolume = prefs[Keys.MUSIC_VOL] ?: 0.45f,
-        sfxVolume = prefs[Keys.SFX_VOL] ?: 0.85f,
-        hapticIntensity = parseEnum(prefs[Keys.HAPTIC], HapticIntensity.STANDARD),
-        inputMode = parseEnum(prefs[Keys.INPUT_MODE], InputMode.ABSOLUTE),
-        sensitivity = prefs[Keys.SENSITIVITY] ?: 1.0f,
-        deadZone = prefs[Keys.DEAD_ZONE] ?: 0.0f,
-        leftHanded = prefs[Keys.LEFT_HANDED] ?: false,
-        themeChoice = parseEnum(prefs[Keys.THEME], ThemeChoice.SYSTEM),
-        reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
-        hudStyle = parseEnum(prefs[Keys.HUD_STYLE], HudStyle.DIVIDER),
-        hudScale = parseEnum(prefs[Keys.HUD_SCALE], HudScale.NORMAL),
-        hudOpacity = prefs[Keys.HUD_OPACITY] ?: 0.92f,
-        colorBlindPalette = prefs[Keys.COLORBLIND] ?: false,
-        laneTexturesEnabled = prefs[Keys.LANE_TEXTURES] ?: true,
-        nearMissEffects = prefs[Keys.NEAR_MISS_FX] ?: true,
-        hasSeenHowTo = prefs[Keys.HAS_SEEN_HOW_TO] ?: false,
-        firstDeathHintShown = prefs[Keys.FIRST_DEATH_HINT_SHOWN] ?: false,
-        completedRunsCount = prefs[Keys.COMPLETED_RUNS] ?: 0,
-        sessionCount = prefs[Keys.SESSIONS] ?: 0,
-        runsSinceLastInterstitial = prefs[Keys.RUNS_SINCE_AD] ?: 0,
-        lastInterstitialMs = prefs[Keys.LAST_AD_MS] ?: 0L,
-        lastInterstitialRunTotal = prefs[Keys.LAST_AD_RUN_TOTAL] ?: 0,
-        totalInterstitialsShown = prefs[Keys.TOTAL_ADS_SHOWN] ?: 0,
-        pendingLeaderboardScore = clampScore(prefs[Keys.PENDING_LB_SCORE] ?: 0, "pendingLeaderboardScore"),
-        pendingLeaderboardDurationMs = prefs[Keys.PENDING_LB_DURATION_MS] ?: 0L,
-        lastSubmittedBestScore = clampScore(prefs[Keys.LAST_SUBMITTED_BEST] ?: 0, "lastSubmittedBestScore"),
-        cachedWorldRank = prefs[Keys.CACHED_WORLD_RANK] ?: 0L,
-        cachedWorldRankScore = clampScoreLong(prefs[Keys.CACHED_WORLD_RANK_SCORE] ?: 0L, "cachedWorldRankScore"),
-        cachedWorldRankTotal = prefs[Keys.CACHED_WORLD_RANK_TOTAL] ?: 0L,
-        cachedWorldRankUpdatedAtMs = prefs[Keys.CACHED_WORLD_RANK_UPDATED_MS] ?: 0L,
-        lastPlayDayEpoch = prefs[Keys.LAST_PLAY_DAY_EPOCH] ?: -1L,
-        streakCount = prefs[Keys.STREAK_COUNT] ?: 0,
-        bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
-        playedDaysMask = prefs[Keys.PLAYED_DAYS_MASK] ?: 0,
-        playGamesAutoSignInDeclined = prefs[Keys.PGS_DECLINED] ?: false,
-        adFreeSource = prefs[Keys.AD_FREE_SOURCE] ?: "NONE",
-        adFreeLastVerifiedAtMs = prefs[Keys.AD_FREE_VERIFIED_MS] ?: 0L,
-        lastAdFreeUpsellMs = prefs[Keys.LAST_AD_FREE_UPSELL_MS] ?: 0L,
-        customSkinEnabled = prefs[Keys.CUSTOM_SKIN_ENABLED] ?: false,
-        customOrbAHex = prefs[Keys.CUSTOM_ORB_A_HEX] ?: 0xFFFF5A2E,
-        customOrbBHex = prefs[Keys.CUSTOM_ORB_B_HEX] ?: 0xFF2740FF,
-        customRainbowMode = prefs[Keys.CUSTOM_RAINBOW_MODE] ?: false,
-        customTrailStyle = parseEnum(prefs[Keys.CUSTOM_TRAIL_STYLE], OrbTrailStyle.RIBBON)
+    override val settings: Flow<GameSettings> = stateFlow.filterNotNull()
+
+    private suspend fun decodeAndPublish(prefs: Preferences, seenEpoch: Long) {
+        decodeMutex.withLock {
+            if (seenEpoch < lastWriteEpoch.get()) return
+            if (cachedSettings != null && cachedPrefs?.asMap() == prefs.asMap()) return
+            val decoded = withContext(decodeDispatcher) { readSettings(prefs) }
+            cachedPrefs = prefs
+            cachedSettings = decoded
+            stateFlow.value = decoded
+        }
+    }
+
+    private fun resolveCurrent(prefs: Preferences): GameSettings {
+        val snapSettings = cachedSettings
+        val snapPrefs = cachedPrefs
+        if (snapSettings != null && snapPrefs != null && snapPrefs.asMap() == prefs.asMap()) {
+            return snapSettings
+        }
+        return readSettings(prefs)
+    }
+
+    private fun normalizeForWrite(raw: GameSettings): GameSettings = raw.copy(
+        pendingLeaderboardScore = raw.pendingLeaderboardScore.coerceIn(0, Config.SCORE_CAP),
+        pendingLeaderboardDurationMs = raw.pendingLeaderboardDurationMs.coerceAtLeast(0L),
+        lastSubmittedBestScore = raw.lastSubmittedBestScore.coerceIn(0, Config.SCORE_CAP),
+        cachedWorldRankScore = raw.cachedWorldRankScore.coerceIn(0L, Config.SCORE_CAP.toLong())
     )
 
+    private fun readSettings(prefs: Preferences): GameSettings {
+        onDecode?.invoke()
+        return GameSettings(
+            masterMute = prefs[Keys.MASTER_MUTE] ?: false,
+            musicVolume = prefs[Keys.MUSIC_VOL] ?: 0.45f,
+            sfxVolume = prefs[Keys.SFX_VOL] ?: 0.85f,
+            hapticIntensity = parseEnum(prefs[Keys.HAPTIC], HapticIntensity.STANDARD),
+            inputMode = parseEnum(prefs[Keys.INPUT_MODE], InputMode.ABSOLUTE),
+            sensitivity = prefs[Keys.SENSITIVITY] ?: 1.0f,
+            deadZone = prefs[Keys.DEAD_ZONE] ?: 0.0f,
+            leftHanded = prefs[Keys.LEFT_HANDED] ?: false,
+            themeChoice = parseEnum(prefs[Keys.THEME], ThemeChoice.SYSTEM),
+            reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
+            hudStyle = parseEnum(prefs[Keys.HUD_STYLE], HudStyle.DIVIDER),
+            hudScale = parseEnum(prefs[Keys.HUD_SCALE], HudScale.NORMAL),
+            hudOpacity = prefs[Keys.HUD_OPACITY] ?: 0.92f,
+            colorBlindPalette = prefs[Keys.COLORBLIND] ?: false,
+            laneTexturesEnabled = prefs[Keys.LANE_TEXTURES] ?: true,
+            nearMissEffects = prefs[Keys.NEAR_MISS_FX] ?: true,
+            hasSeenHowTo = prefs[Keys.HAS_SEEN_HOW_TO] ?: false,
+            firstDeathHintShown = prefs[Keys.FIRST_DEATH_HINT_SHOWN] ?: false,
+            completedRunsCount = prefs[Keys.COMPLETED_RUNS] ?: 0,
+            sessionCount = prefs[Keys.SESSIONS] ?: 0,
+            runsSinceLastInterstitial = prefs[Keys.RUNS_SINCE_AD] ?: 0,
+            lastInterstitialMs = prefs[Keys.LAST_AD_MS] ?: 0L,
+            lastInterstitialRunTotal = prefs[Keys.LAST_AD_RUN_TOTAL] ?: 0,
+            totalInterstitialsShown = prefs[Keys.TOTAL_ADS_SHOWN] ?: 0,
+            pendingLeaderboardScore = clampScore(prefs[Keys.PENDING_LB_SCORE] ?: 0, "pendingLeaderboardScore"),
+            pendingLeaderboardDurationMs = prefs[Keys.PENDING_LB_DURATION_MS] ?: 0L,
+            lastSubmittedBestScore = clampScore(prefs[Keys.LAST_SUBMITTED_BEST] ?: 0, "lastSubmittedBestScore"),
+            cachedWorldRank = prefs[Keys.CACHED_WORLD_RANK] ?: 0L,
+            cachedWorldRankScore = clampScoreLong(prefs[Keys.CACHED_WORLD_RANK_SCORE] ?: 0L, "cachedWorldRankScore"),
+            cachedWorldRankTotal = prefs[Keys.CACHED_WORLD_RANK_TOTAL] ?: 0L,
+            cachedWorldRankUpdatedAtMs = prefs[Keys.CACHED_WORLD_RANK_UPDATED_MS] ?: 0L,
+            lastPlayDayEpoch = prefs[Keys.LAST_PLAY_DAY_EPOCH] ?: -1L,
+            streakCount = prefs[Keys.STREAK_COUNT] ?: 0,
+            bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
+            playedDaysMask = prefs[Keys.PLAYED_DAYS_MASK] ?: 0,
+            playGamesAutoSignInDeclined = prefs[Keys.PGS_DECLINED] ?: false,
+            adFreeSource = prefs[Keys.AD_FREE_SOURCE] ?: "NONE",
+            adFreeLastVerifiedAtMs = prefs[Keys.AD_FREE_VERIFIED_MS] ?: 0L,
+            lastAdFreeUpsellMs = prefs[Keys.LAST_AD_FREE_UPSELL_MS] ?: 0L,
+            customSkinEnabled = prefs[Keys.CUSTOM_SKIN_ENABLED] ?: false,
+            customOrbAHex = prefs[Keys.CUSTOM_ORB_A_HEX] ?: 0xFFFF5A2E,
+            customOrbBHex = prefs[Keys.CUSTOM_ORB_B_HEX] ?: 0xFF2740FF,
+            customRainbowMode = prefs[Keys.CUSTOM_RAINBOW_MODE] ?: false,
+            customTrailStyle = parseEnum(prefs[Keys.CUSTOM_TRAIL_STYLE], OrbTrailStyle.RIBBON)
+        )
+    }
+
+    private fun writeChangedSettings(
+        prefs: MutablePreferences,
+        prev: GameSettings,
+        next: GameSettings
+    ) {
+        if (next.masterMute != prev.masterMute) prefs[Keys.MASTER_MUTE] = next.masterMute
+        if (next.musicVolume != prev.musicVolume) prefs[Keys.MUSIC_VOL] = next.musicVolume
+        if (next.sfxVolume != prev.sfxVolume) prefs[Keys.SFX_VOL] = next.sfxVolume
+        if (next.hapticIntensity != prev.hapticIntensity) prefs[Keys.HAPTIC] = next.hapticIntensity.name
+        if (next.inputMode != prev.inputMode) prefs[Keys.INPUT_MODE] = next.inputMode.name
+        if (next.sensitivity != prev.sensitivity) prefs[Keys.SENSITIVITY] = next.sensitivity
+        if (next.deadZone != prev.deadZone) prefs[Keys.DEAD_ZONE] = next.deadZone
+        if (next.leftHanded != prev.leftHanded) prefs[Keys.LEFT_HANDED] = next.leftHanded
+        if (next.themeChoice != prev.themeChoice) prefs[Keys.THEME] = next.themeChoice.name
+        if (next.reducedMotion != prev.reducedMotion) prefs[Keys.REDUCED_MOTION] = next.reducedMotion
+        if (next.hudStyle != prev.hudStyle) prefs[Keys.HUD_STYLE] = next.hudStyle.name
+        if (next.hudScale != prev.hudScale) prefs[Keys.HUD_SCALE] = next.hudScale.name
+        if (next.hudOpacity != prev.hudOpacity) prefs[Keys.HUD_OPACITY] = next.hudOpacity
+        if (next.colorBlindPalette != prev.colorBlindPalette) prefs[Keys.COLORBLIND] = next.colorBlindPalette
+        if (next.laneTexturesEnabled != prev.laneTexturesEnabled) prefs[Keys.LANE_TEXTURES] = next.laneTexturesEnabled
+        if (next.nearMissEffects != prev.nearMissEffects) prefs[Keys.NEAR_MISS_FX] = next.nearMissEffects
+        if (next.hasSeenHowTo != prev.hasSeenHowTo) prefs[Keys.HAS_SEEN_HOW_TO] = next.hasSeenHowTo
+        if (next.firstDeathHintShown != prev.firstDeathHintShown) prefs[Keys.FIRST_DEATH_HINT_SHOWN] = next.firstDeathHintShown
+        if (next.completedRunsCount != prev.completedRunsCount) prefs[Keys.COMPLETED_RUNS] = next.completedRunsCount
+        if (next.sessionCount != prev.sessionCount) prefs[Keys.SESSIONS] = next.sessionCount
+        if (next.runsSinceLastInterstitial != prev.runsSinceLastInterstitial) prefs[Keys.RUNS_SINCE_AD] = next.runsSinceLastInterstitial
+        if (next.lastInterstitialMs != prev.lastInterstitialMs) prefs[Keys.LAST_AD_MS] = next.lastInterstitialMs
+        if (next.lastInterstitialRunTotal != prev.lastInterstitialRunTotal) prefs[Keys.LAST_AD_RUN_TOTAL] = next.lastInterstitialRunTotal
+        if (next.totalInterstitialsShown != prev.totalInterstitialsShown) prefs[Keys.TOTAL_ADS_SHOWN] = next.totalInterstitialsShown
+        if (next.pendingLeaderboardScore != prev.pendingLeaderboardScore) prefs[Keys.PENDING_LB_SCORE] = next.pendingLeaderboardScore
+        if (next.pendingLeaderboardDurationMs != prev.pendingLeaderboardDurationMs) prefs[Keys.PENDING_LB_DURATION_MS] = next.pendingLeaderboardDurationMs
+        if (next.lastSubmittedBestScore != prev.lastSubmittedBestScore) prefs[Keys.LAST_SUBMITTED_BEST] = next.lastSubmittedBestScore
+        if (next.cachedWorldRank != prev.cachedWorldRank) prefs[Keys.CACHED_WORLD_RANK] = next.cachedWorldRank
+        if (next.cachedWorldRankScore != prev.cachedWorldRankScore) prefs[Keys.CACHED_WORLD_RANK_SCORE] = next.cachedWorldRankScore
+        if (next.cachedWorldRankTotal != prev.cachedWorldRankTotal) prefs[Keys.CACHED_WORLD_RANK_TOTAL] = next.cachedWorldRankTotal
+        if (next.cachedWorldRankUpdatedAtMs != prev.cachedWorldRankUpdatedAtMs) prefs[Keys.CACHED_WORLD_RANK_UPDATED_MS] = next.cachedWorldRankUpdatedAtMs
+        if (next.lastPlayDayEpoch != prev.lastPlayDayEpoch) prefs[Keys.LAST_PLAY_DAY_EPOCH] = next.lastPlayDayEpoch
+        if (next.streakCount != prev.streakCount) prefs[Keys.STREAK_COUNT] = next.streakCount
+        if (next.bestStreak != prev.bestStreak) prefs[Keys.BEST_STREAK] = next.bestStreak
+        if (next.playedDaysMask != prev.playedDaysMask) prefs[Keys.PLAYED_DAYS_MASK] = next.playedDaysMask
+        if (next.playGamesAutoSignInDeclined != prev.playGamesAutoSignInDeclined) prefs[Keys.PGS_DECLINED] = next.playGamesAutoSignInDeclined
+        if (next.adFreeSource != prev.adFreeSource) prefs[Keys.AD_FREE_SOURCE] = next.adFreeSource
+        if (next.adFreeLastVerifiedAtMs != prev.adFreeLastVerifiedAtMs) prefs[Keys.AD_FREE_VERIFIED_MS] = next.adFreeLastVerifiedAtMs
+        if (next.lastAdFreeUpsellMs != prev.lastAdFreeUpsellMs) prefs[Keys.LAST_AD_FREE_UPSELL_MS] = next.lastAdFreeUpsellMs
+        if (next.customSkinEnabled != prev.customSkinEnabled) prefs[Keys.CUSTOM_SKIN_ENABLED] = next.customSkinEnabled
+        if (next.customOrbAHex != prev.customOrbAHex) prefs[Keys.CUSTOM_ORB_A_HEX] = next.customOrbAHex
+        if (next.customOrbBHex != prev.customOrbBHex) prefs[Keys.CUSTOM_ORB_B_HEX] = next.customOrbBHex
+        if (next.customRainbowMode != prev.customRainbowMode) prefs[Keys.CUSTOM_RAINBOW_MODE] = next.customRainbowMode
+        if (next.customTrailStyle != prev.customTrailStyle) prefs[Keys.CUSTOM_TRAIL_STYLE] = next.customTrailStyle.name
+    }
+
     override suspend fun update(transform: (GameSettings) -> GameSettings) {
-        withContext(Dispatchers.IO) {
-            context.twinSettingsDataStore.edit { prefs ->
-            val current = readSettings(prefs)
-            val next = transform(current)
-            prefs[Keys.MASTER_MUTE] = next.masterMute
-            prefs[Keys.MUSIC_VOL] = next.musicVolume
-            prefs[Keys.SFX_VOL] = next.sfxVolume
-            prefs[Keys.HAPTIC] = next.hapticIntensity.name
-            prefs[Keys.INPUT_MODE] = next.inputMode.name
-            prefs[Keys.SENSITIVITY] = next.sensitivity
-            prefs[Keys.DEAD_ZONE] = next.deadZone
-            prefs[Keys.LEFT_HANDED] = next.leftHanded
-            prefs[Keys.THEME] = next.themeChoice.name
-            prefs[Keys.REDUCED_MOTION] = next.reducedMotion
-            prefs[Keys.HUD_STYLE] = next.hudStyle.name
-            prefs[Keys.HUD_SCALE] = next.hudScale.name
-            prefs[Keys.HUD_OPACITY] = next.hudOpacity
-            prefs[Keys.COLORBLIND] = next.colorBlindPalette
-            prefs[Keys.LANE_TEXTURES] = next.laneTexturesEnabled
-            prefs[Keys.NEAR_MISS_FX] = next.nearMissEffects
-            prefs[Keys.HAS_SEEN_HOW_TO] = next.hasSeenHowTo
-            prefs[Keys.FIRST_DEATH_HINT_SHOWN] = next.firstDeathHintShown
-            prefs[Keys.COMPLETED_RUNS] = next.completedRunsCount
-            prefs[Keys.SESSIONS] = next.sessionCount
-            prefs[Keys.RUNS_SINCE_AD] = next.runsSinceLastInterstitial
-            prefs[Keys.LAST_AD_MS] = next.lastInterstitialMs
-            prefs[Keys.LAST_AD_RUN_TOTAL] = next.lastInterstitialRunTotal
-            prefs[Keys.TOTAL_ADS_SHOWN] = next.totalInterstitialsShown
-            prefs[Keys.PENDING_LB_SCORE] = next.pendingLeaderboardScore.coerceIn(0, Config.SCORE_CAP)
-            prefs[Keys.PENDING_LB_DURATION_MS] = next.pendingLeaderboardDurationMs.coerceAtLeast(0L)
-            prefs[Keys.LAST_SUBMITTED_BEST] = next.lastSubmittedBestScore.coerceIn(0, Config.SCORE_CAP)
-            prefs[Keys.CACHED_WORLD_RANK] = next.cachedWorldRank
-            prefs[Keys.CACHED_WORLD_RANK_SCORE] = next.cachedWorldRankScore.coerceIn(0L, Config.SCORE_CAP.toLong())
-            prefs[Keys.CACHED_WORLD_RANK_TOTAL] = next.cachedWorldRankTotal
-            prefs[Keys.CACHED_WORLD_RANK_UPDATED_MS] = next.cachedWorldRankUpdatedAtMs
-            prefs[Keys.LAST_PLAY_DAY_EPOCH] = next.lastPlayDayEpoch
-            prefs[Keys.STREAK_COUNT] = next.streakCount
-            prefs[Keys.BEST_STREAK] = next.bestStreak
-            prefs[Keys.PLAYED_DAYS_MASK] = next.playedDaysMask
-            prefs[Keys.PGS_DECLINED] = next.playGamesAutoSignInDeclined
-            prefs[Keys.AD_FREE_SOURCE] = next.adFreeSource
-            prefs[Keys.AD_FREE_VERIFIED_MS] = next.adFreeLastVerifiedAtMs
-            prefs[Keys.LAST_AD_FREE_UPSELL_MS] = next.lastAdFreeUpsellMs
-            prefs[Keys.CUSTOM_SKIN_ENABLED] = next.customSkinEnabled
-            prefs[Keys.CUSTOM_ORB_A_HEX] = next.customOrbAHex
-            prefs[Keys.CUSTOM_ORB_B_HEX] = next.customOrbBHex
-            prefs[Keys.CUSTOM_RAINBOW_MODE] = next.customRainbowMode
-            prefs[Keys.CUSTOM_TRAIL_STYLE] = next.customTrailStyle.name
+        withContext(ioDispatcher) {
+            var curState: GameSettings? = null
+            var nextState: GameSettings? = null
+            var didWrite = false
+            val committedPrefs = dataStore.edit { prefs ->
+                val cur = resolveCurrent(prefs)
+                val next = normalizeForWrite(transform(cur))
+                curState = cur
+                nextState = next
+                if (next != cur) {
+                    didWrite = true
+                    writeChangedSettings(prefs, cur, next)
+                }
+            }
+            if (didWrite && nextState != null) {
+                decodeMutex.withLock {
+                    lastWriteEpoch.incrementAndGet()
+                    cachedPrefs = committedPrefs
+                    cachedSettings = nextState
+                    stateFlow.value = nextState
+                }
+            } else if (curState != null && stateFlow.value == null) {
+                decodeMutex.withLock {
+                    if (stateFlow.value == null) {
+                        cachedPrefs = committedPrefs
+                        cachedSettings = curState
+                        stateFlow.value = curState
+                    }
+                }
             }
         }
     }
@@ -193,8 +297,15 @@ class SettingsStore(private val context: Context) : SettingsRepository {
     }
 
     override suspend fun resetAll() {
-        withContext(Dispatchers.IO) {
-            context.twinSettingsDataStore.edit { it.clear() }
+        withContext(ioDispatcher) {
+            val committedPrefs = dataStore.edit { it.clear() }
+            val cleared = GameSettings()
+            decodeMutex.withLock {
+                lastWriteEpoch.incrementAndGet()
+                cachedPrefs = committedPrefs
+                cachedSettings = cleared
+                stateFlow.value = cleared
+            }
         }
     }
 

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,10 +28,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -151,209 +153,251 @@ fun SkinsScreen(
             customOrbBHex = settings.customOrbBHex
         )
     }
-    val previewRainbow = (settings.customSkinEnabled && settings.customRainbowMode) ||
-        (!settings.customSkinEnabled && equippedSkin.isRainbow)
-    val previewMultiHexes = when {
-        settings.customSkinEnabled && settings.customRainbowMode -> CosmeticCatalog.vibgyorHexes
-        !settings.customSkinEnabled && equippedSkin.paletteColors.size >= 3 -> equippedSkin.paletteColors
-        else -> emptyList()
+    val previewRainbow = remember(settings.customSkinEnabled, settings.customRainbowMode, equippedSkin) {
+        (settings.customSkinEnabled && settings.customRainbowMode) ||
+            (!settings.customSkinEnabled && equippedSkin.isRainbow)
+    }
+    val previewMultiHexes = remember(settings.customSkinEnabled, settings.customRainbowMode, equippedSkin) {
+        when {
+            settings.customSkinEnabled && settings.customRainbowMode -> CosmeticCatalog.vibgyorHexes
+            !settings.customSkinEnabled && equippedSkin.paletteColors.size >= 3 -> equippedSkin.paletteColors
+            else -> emptyList()
+        }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(TwinTokens.ScreenPadding),
-        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
-            modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        val contentMaxW = (maxWidth - TwinTokens.ScreenPadding * 2).coerceAtMost(TwinTokens.MaxContentWidth)
+        val cols = if (contentMaxW < 330.dp) 2 else 3
+        val rows = remember(cols) { CosmeticCatalog.orbs.chunked(cols) }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("skins_list"),
+            contentPadding = PaddingValues(TwinTokens.ScreenPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Top
         ) {
-            TwinTopBar(
-                title = stringResource(R.string.skins_title),
-                onBack = onBack,
-                trailing = {
-                    TwinChip(
-                        text = stringResource(R.string.coins_label, profile.coins),
-                        containerColor = colors.laneA
+            item(key = "skins_topbar", contentType = "topbar") {
+                Box(modifier = Modifier.widthIn(max = TwinTokens.MaxContentWidth).fillMaxWidth()) {
+                    TwinTopBar(
+                        title = stringResource(R.string.skins_title),
+                        onBack = onBack,
+                        trailing = {
+                            TwinChip(
+                                text = stringResource(R.string.coins_label, profile.coins),
+                                containerColor = colors.laneA
+                            )
+                        }
                     )
-                }
-            )
-
-            TwinCard {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(108.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(2.dp, colors.ink, RoundedCornerShape(12.dp))
-                ) {
-                    drawRect(previewPal.laneA, Offset.Zero, Size(size.width / 2f, size.height))
-                    drawRect(previewPal.laneB, Offset(size.width / 2f, 0f), Size(size.width / 2f, size.height))
-                    drawLine(previewPal.bar, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 4f)
-                    val previewPhase = previewPhaseState?.value ?: 0f
-                    val spectrumPhase = (previewPhase / 6.28318f).coerceIn(0f, 1f)
-                    val u = 0.5f + 0.35f * sin(previewPhase)
-                    val ax = 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * u
-                    val bx = size.width / 2f + 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * (1f - u)
-                    val oy = size.height * 0.64f
-                    val orbACol = if (previewRainbow) BoardPalettes.vibgyorColor(spectrumPhase) else previewPal.orbA
-                    val orbBCol = if (previewRainbow) BoardPalettes.vibgyorColor(spectrumPhase + 0.5f) else previewPal.orbB
-
-                    // Draw animated multi-color / VIBGYOR preview trail dots behind orbs
-                    val trailDots = 5
-                    for (t in trailDots downTo 1) {
-                        val tf = t / trailDots.toFloat()
-                        val alpha = 0.42f * (1f - tf * 0.72f)
-                        val tu = 0.5f + 0.35f * sin(previewPhase - tf * 0.65f)
-                        val tax = 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * tu
-                        val tbx = size.width / 2f + 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * (1f - tu)
-                        val toy = oy - t * 9.dp.toPx()
-                        val tcA = if (previewMultiHexes.size >= 3) {
-                            BoardPalettes.multiColorAt(previewMultiHexes, spectrumPhase + tf * 0.7f)
-                        } else orbACol
-                        val tcB = if (previewMultiHexes.size >= 3) {
-                            BoardPalettes.multiColorAt(previewMultiHexes, spectrumPhase + 0.5f + tf * 0.7f)
-                        } else orbBCol
-                        drawCircle(tcA.copy(alpha = alpha), (11f - tf * 4f).dp.toPx(), Offset(tax, toy))
-                        drawCircle(tcB.copy(alpha = alpha), (11f - tf * 4f).dp.toPx(), Offset(tbx, toy))
-                    }
-
-                    drawCircle(orbACol, 12.dp.toPx(), Offset(ax, oy))
-                    drawCircle(previewPal.bar, 12.dp.toPx(), Offset(ax, oy), style = Stroke(3f))
-                    drawCircle(orbBCol, 12.dp.toPx(), Offset(bx, oy))
-                    drawCircle(previewPal.bar, 12.dp.toPx(), Offset(bx, oy), style = Stroke(3f))
                 }
             }
 
-            CustomColorStudioCard(
-                settings = settings,
-                equippedSkin = equippedSkin,
-                onUpdateSettings = { transform ->
-                    scope.launch { container.settingsRepository.update(transform) }
-                },
-                onPlayTap = { container.audioEngine.playUiTap() }
-            )
+            item(key = "skins_preview_canvas", contentType = "preview") {
+                TwinCard(
+                    modifier = Modifier
+                        .widthIn(max = TwinTokens.MaxContentWidth)
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(108.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(2.dp, colors.ink, RoundedCornerShape(12.dp))
+                    ) {
+                        drawRect(previewPal.laneA, Offset.Zero, Size(size.width / 2f, size.height))
+                        drawRect(previewPal.laneB, Offset(size.width / 2f, 0f), Size(size.width / 2f, size.height))
+                        drawLine(previewPal.bar, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 4f)
+                        val previewPhase = previewPhaseState?.value ?: 0f
+                        val spectrumPhase = (previewPhase / 6.28318f).coerceIn(0f, 1f)
+                        val u = 0.5f + 0.35f * sin(previewPhase)
+                        val ax = 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * u
+                        val bx = size.width / 2f + 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * (1f - u)
+                        val oy = size.height * 0.64f
+                        val orbACol = if (previewRainbow) BoardPalettes.vibgyorColor(spectrumPhase) else previewPal.orbA
+                        val orbBCol = if (previewRainbow) BoardPalettes.vibgyorColor(spectrumPhase + 0.5f) else previewPal.orbB
+
+                        // Draw animated multi-color / VIBGYOR preview trail dots behind orbs
+                        val trailDots = 5
+                        for (t in trailDots downTo 1) {
+                            val tf = t / trailDots.toFloat()
+                            val alpha = 0.42f * (1f - tf * 0.72f)
+                            val tu = 0.5f + 0.35f * sin(previewPhase - tf * 0.65f)
+                            val tax = 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * tu
+                            val tbx = size.width / 2f + 20.dp.toPx() + (size.width / 2f - 40.dp.toPx()) * (1f - tu)
+                            val toy = oy - t * 9.dp.toPx()
+                            val tcA = if (previewMultiHexes.size >= 3) {
+                                BoardPalettes.multiColorAt(previewMultiHexes, spectrumPhase + tf * 0.7f)
+                            } else orbACol
+                            val tcB = if (previewMultiHexes.size >= 3) {
+                                BoardPalettes.multiColorAt(previewMultiHexes, spectrumPhase + 0.5f + tf * 0.7f)
+                            } else orbBCol
+                            drawCircle(tcA.copy(alpha = alpha), (11f - tf * 4f).dp.toPx(), Offset(tax, toy))
+                            drawCircle(tcB.copy(alpha = alpha), (11f - tf * 4f).dp.toPx(), Offset(tbx, toy))
+                        }
+
+                        drawCircle(orbACol, 12.dp.toPx(), Offset(ax, oy))
+                        drawCircle(previewPal.bar, 12.dp.toPx(), Offset(ax, oy), style = Stroke(3f))
+                        drawCircle(orbBCol, 12.dp.toPx(), Offset(bx, oy))
+                        drawCircle(previewPal.bar, 12.dp.toPx(), Offset(bx, oy), style = Stroke(3f))
+                    }
+                }
+            }
+
+            item(key = "skins_color_studio", contentType = "studio") {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = TwinTokens.MaxContentWidth)
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                ) {
+                    CustomColorStudioCard(
+                        settings = settings,
+                        equippedSkin = equippedSkin,
+                        onUpdateSettings = { transform ->
+                            scope.launch { container.settingsRepository.update(transform) }
+                        },
+                        onPlayTap = { container.audioEngine.playUiTap() }
+                    )
+                }
+            }
 
             shortfallSkin?.let { locked ->
-                val need = (locked.costCoins - profile.coins).coerceAtLeast(1)
-                TwinCard(containerColor = colors.laneB) {
-                    Text(
-                        text = "${locked.name.uppercase()} · ${stringResource(R.string.skins_need_more_coins, need)}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.ink,
-                        modifier = Modifier.testTag("skins_shortfall_banner")
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.skins_earn_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted
-                    )
-                }
-            }
-
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val cols = if (maxWidth < 330.dp) 2 else 3
-                val rows = CosmeticCatalog.orbs.chunked(cols)
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEach { skin ->
-                                val owned = skin.id in unlockedIds || skin.costCoins == 0
-                                val equipped = !settings.customSkinEnabled && skin.id == profile.equippedOrbId
-                                val canAfford = profile.coins >= skin.costCoins
-                                OrbSkinGridCard(
-                                    skin = skin,
-                                    owned = owned,
-                                    equipped = equipped,
-                                    canAfford = canAfford,
-                                    onTap = {
-                                        container.audioEngine.playUiTap()
-                                        if (owned) {
-                                            shortfallSkin = null
-                                            scope.launch {
-                                                container.settingsRepository.update {
-                                                    it.copy(customSkinEnabled = false)
-                                                }
-                                                if (skin.id != profile.equippedOrbId) {
-                                                    container.twinRepository.equipOrbSkin(skin.id)
-                                                }
-                                            }
-                                        } else if (canAfford) {
-                                            shortfallSkin = null
-                                            confirmBuySkin = skin
-                                        } else {
-                                            shortfallSkin = skin
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            repeat(cols - rowItems.size) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-
-            val rivalSkin = CosmeticCatalog.rivalSlayerReward
-            val rivalUnlocked = rivalSkin.id in unlockedIds
-            val rivalEquipped = !settings.customSkinEnabled && profile.equippedOrbId == rivalSkin.id
-            TwinCard(
-                containerColor = if (rivalEquipped) colors.laneA else colors.card,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = rivalUnlocked && !rivalEquipped) {
-                        container.audioEngine.playUiTap()
-                        scope.launch {
-                            container.settingsRepository.update { it.copy(customSkinEnabled = false) }
-                            container.twinRepository.equipOrbSkin(rivalSkin.id)
-                        }
-                    }
-                    .testTag("skin_card_${rivalSkin.id}")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SkinPreviewOrbPair(skin = rivalSkin, outlineColor = colors.ink)
-                    Column(modifier = Modifier.weight(1f)) {
+                item(key = "skins_shortfall", contentType = "banner") {
+                    val need = (locked.costCoins - profile.coins).coerceAtLeast(1)
+                    TwinCard(
+                        containerColor = colors.laneB,
+                        modifier = Modifier
+                            .widthIn(max = TwinTokens.MaxContentWidth)
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    ) {
                         Text(
-                            text = stringResource(R.string.rival_slayer_title).uppercase(),
+                            text = "${locked.name.uppercase()} · ${stringResource(R.string.skins_need_more_coins, need)}",
                             style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink
+                            color = colors.ink,
+                            modifier = Modifier.testTag("skins_shortfall_banner")
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = stringResource(
-                                R.string.rival_slayer_unlock_req,
-                                challengeWins.coerceAtMost(SocialConfig.CHALLENGE_WIN_MILESTONE)
-                            ),
+                            text = stringResource(R.string.skins_earn_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.muted
                         )
                     }
-                    if (!rivalUnlocked) {
-                        LockedBadge(text = "${challengeWins.coerceAtMost(SocialConfig.CHALLENGE_WIN_MILESTONE)}/${SocialConfig.CHALLENGE_WIN_MILESTONE}")
-                    } else {
-                        val chipBg = if (rivalEquipped) colors.orbA else colors.laneB
-                        TwinChip(
-                            text = if (rivalEquipped) {
-                                stringResource(R.string.btn_equipped)
-                            } else {
-                                stringResource(R.string.btn_equip)
+                }
+            }
+
+            itemsIndexed(
+                items = rows,
+                key = { _, rowItems -> "skin_row_${rowItems.first().id}" },
+                contentType = { _, _ -> "skin_row" }
+            ) { rowIdx, rowItems ->
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = TwinTokens.MaxContentWidth)
+                        .fillMaxWidth()
+                        .padding(top = if (rowIdx == 0) 12.dp else 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { skin ->
+                        val owned = skin.id in unlockedIds || skin.costCoins == 0
+                        val equipped = !settings.customSkinEnabled && skin.id == profile.equippedOrbId
+                        val canAfford = profile.coins >= skin.costCoins
+                        OrbSkinGridCard(
+                            skin = skin,
+                            owned = owned,
+                            equipped = equipped,
+                            canAfford = canAfford,
+                            onTap = {
+                                container.audioEngine.playUiTap()
+                                if (owned) {
+                                    shortfallSkin = null
+                                    scope.launch {
+                                        container.settingsRepository.update {
+                                            it.copy(customSkinEnabled = false)
+                                        }
+                                        if (skin.id != profile.equippedOrbId) {
+                                            container.twinRepository.equipOrbSkin(skin.id)
+                                        }
+                                    }
+                                } else if (canAfford) {
+                                    shortfallSkin = null
+                                    confirmBuySkin = skin
+                                } else {
+                                    shortfallSkin = skin
+                                }
                             },
-                            containerColor = chipBg,
-                            textColor = if (rivalEquipped) Color.White else colors.ink
+                            modifier = Modifier.weight(1f)
                         )
+                    }
+                    repeat(cols - rowItems.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+
+            item(key = "rival_slayer", contentType = "rival_card") {
+                val rivalSkin = CosmeticCatalog.rivalSlayerReward
+                val rivalUnlocked = rivalSkin.id in unlockedIds
+                val rivalEquipped = !settings.customSkinEnabled && profile.equippedOrbId == rivalSkin.id
+                TwinCard(
+                    containerColor = if (rivalEquipped) colors.laneA else colors.card,
+                    modifier = Modifier
+                        .widthIn(max = TwinTokens.MaxContentWidth)
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .clickable(enabled = rivalUnlocked && !rivalEquipped) {
+                            container.audioEngine.playUiTap()
+                            scope.launch {
+                                container.settingsRepository.update { it.copy(customSkinEnabled = false) }
+                                container.twinRepository.equipOrbSkin(rivalSkin.id)
+                            }
+                        }
+                        .testTag("skin_card_${rivalSkin.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SkinPreviewOrbPair(skin = rivalSkin, outlineColor = colors.ink)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.rival_slayer_title).uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.rival_slayer_unlock_req,
+                                    challengeWins.coerceAtMost(SocialConfig.CHALLENGE_WIN_MILESTONE)
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.muted
+                            )
+                        }
+                        if (!rivalUnlocked) {
+                            LockedBadge(text = "${challengeWins.coerceAtMost(SocialConfig.CHALLENGE_WIN_MILESTONE)}/${SocialConfig.CHALLENGE_WIN_MILESTONE}")
+                        } else {
+                            val chipBg = if (rivalEquipped) colors.orbA else colors.laneB
+                            TwinChip(
+                                text = if (rivalEquipped) {
+                                    stringResource(R.string.btn_equipped)
+                                } else {
+                                    stringResource(R.string.btn_equip)
+                                },
+                                containerColor = chipBg,
+                                textColor = if (rivalEquipped) Color.White else colors.ink
+                            )
+                        }
                     }
                 }
             }
