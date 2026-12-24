@@ -270,7 +270,9 @@ class EntitlementAndBillingTest {
         val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
             .let { scope ->
                 val j = scope.launch { billing.connect() }
-                kotlinx.coroutines.delay(120L)
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    while (!billing.adFree.value.firstCheckDone) kotlinx.coroutines.delay(5L)
+                }
                 assertTrue("Timeout safety net must flip firstCheckDone", billing.adFree.value.firstCheckDone)
                 assertFalse(billing.adFree.value.isAdFree)
                 assertTrue(

@@ -128,11 +128,47 @@ jobs:
             exit 1
           fi
 
+      - name: Validate release keystore
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/release-upload.jks"
+          if [[ ! -s "${KEYSTORE_FILE}" ]]; then
+            echo "::error::Release keystore file is missing or empty."
+            exit 1
+          fi
+          if [[ "${KEY_PASSWORD}" != "${KEYSTORE_PASSWORD}" ]]; then
+            echo "::error::KEY_PASSWORD must equal KEYSTORE_PASSWORD for PKCS12 release keystores."
+            exit 1
+          fi
+          if ! keytool -list -keystore "${KEYSTORE_FILE}" -storepass:env KEYSTORE_PASSWORD -alias upload > /dev/null 2>&1; then
+            echo "::error::Failed to open release keystore with KEYSTORE_PASSWORD and alias 'upload'. Verify the keystore password, format (PKCS12), and alias."
+            exit 1
+          fi
+          echo "Release keystore validated (opens with alias 'upload'; KEY_PASSWORD matches KEYSTORE_PASSWORD)."
+
       - name: Run unit tests
+        id: unit_tests
+        continue-on-error: true
         shell: bash
         run: ./gradlew :app:testDebugUnitTest --max-workers=1 --console=plain
 
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twin-test-reports
+          path: |
+            app/build/reports
+            app/build/test-results
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Build signed release artifact
+        id: build_release
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/release-upload.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -219,6 +255,7 @@ jobs:
           echo "artifact_path=$BETA_PATH" >> "$GITHUB_ENV"
 
       - name: Upload release artifact
+        if: steps.build_release.outcome == 'success' && (steps.params.outputs.allow_test_ids == 'true' || steps.unit_tests.outcome == 'success')
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.params.outputs.artifact_label }}
@@ -230,3 +267,22 @@ jobs:
         if: always()
         shell: bash
         run: rm -f "${GITHUB_WORKSPACE}/release-upload.jks" app/google-services.json
+
+      - name: Enforce unit test result
+        if: always()
+        env:
+          TESTS_OUTCOME: ${{ steps.unit_tests.outcome }}
+          ALLOW_TEST_IDS: ${{ steps.params.outputs.allow_test_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${TESTS_OUTCOME}" == "failure" ]]; then
+            if [[ "${ALLOW_TEST_IDS}" == "true" ]]; then
+              echo "::warning::Unit tests failed. Friends-beta artifact was still uploaded because allow_test_ids=true."
+              echo "> **Warning:** Unit tests failed. Check the \`twin-test-reports\` artifact before sharing." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Unit tests failed. Production release artifact was NOT uploaded."
+              echo "> **Error:** Unit tests failed. Production release artifact was NOT uploaded." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi

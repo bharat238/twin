@@ -42,39 +42,11 @@ class SkinsGridAndEconomyTest {
             .fetchSemanticsNodes().isNotEmpty()
 
     private fun awaitTag(tag: String, timeoutMs: Long = 15_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                .idleFor(40L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            composeRule.mainClock.advanceTimeBy(80L)
-            composeRule.mainClock.advanceTimeByFrame()
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) {
-                repeat(6) {
-                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                        .idleFor(20L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    composeRule.mainClock.advanceTimeBy(20L)
-                    composeRule.mainClock.advanceTimeByFrame()
-                }
-                return
-            }
-            Thread.sleep(10)
-        }
-        throw AssertionError("Timed out waiting for tag '$tag'")
+        composeRule.awaitTag(tag, timeoutMs = timeoutMs, stepMs = 80L, settleFrames = 4)
     }
 
     private fun awaitGone(tag: String, timeoutMs: Long = 10_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                .idleFor(40L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            composeRule.mainClock.advanceTimeBy(40L)
-            composeRule.mainClock.advanceTimeByFrame()
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()) {
-                return
-            }
-            Thread.sleep(10)
-        }
-        throw AssertionError("Timed out waiting for tag '$tag' to disappear")
+        composeRule.awaitTagGone(tag, timeoutMs = timeoutMs, stepMs = 40L, settleFrames = 0)
     }
 
     @Test
@@ -119,31 +91,28 @@ class SkinsGridAndEconomyTest {
                 )
             )
         }
-        val coinsDeadline = System.currentTimeMillis() + 3_000L
-        while (!hasText("208") && System.currentTimeMillis() < coinsDeadline) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            composeRule.mainClock.advanceTimeBy(32L)
-            composeRule.mainClock.advanceTimeByFrame()
-            Thread.sleep(15)
-        }
+        composeRule.awaitCondition(
+            message = "Expected coin balance 208 to appear on Skins screen",
+            timeoutMs = 10_000L,
+            stepMs = 32L,
+            sleepMs = 15L
+        ) { hasText("208") }
 
         composeRule.onNodeWithTag("skins_list")
             .performScrollToNode(hasTestTag("skin_card_orb_teal"))
         composeRule.onNodeWithTag("skin_card_orb_teal").performClick()
-        repeat(4) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            composeRule.mainClock.advanceTimeByFrame()
-        }
+        composeRule.awaitText("Confirm", ignoreCase = true)
         composeRule.onNodeWithText("Confirm", ignoreCase = true).performClick()
 
-        val deadline = System.currentTimeMillis() + 3_000L
         var profile = runBlocking { app.container.twinRepository.observeProfile().first() }
-        while (profile.equippedOrbId != "orb_teal" && System.currentTimeMillis() < deadline) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            composeRule.mainClock.advanceTimeBy(32L)
-            composeRule.mainClock.advanceTimeByFrame()
-            Thread.sleep(20)
+        composeRule.awaitCondition(
+            message = "Expected orb_teal purchase and equip to persist",
+            timeoutMs = 10_000L,
+            stepMs = 32L,
+            sleepMs = 15L
+        ) {
             profile = runBlocking { app.container.twinRepository.observeProfile().first() }
+            profile.equippedOrbId == "orb_teal"
         }
 
         assertEquals("orb_teal", profile.equippedOrbId)

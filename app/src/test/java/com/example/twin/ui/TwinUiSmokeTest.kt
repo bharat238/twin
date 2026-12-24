@@ -30,53 +30,24 @@ class TwinUiSmokeTest {
     }
 
     private fun awaitTag(tag: String, timeoutMs: Long = 15_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            composeRule.mainClock.advanceTimeBy(80L)
-            composeRule.mainClock.advanceTimeByFrame()
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) {
-                repeat(10) {
-                    composeRule.mainClock.advanceTimeBy(32L)
-                    composeRule.mainClock.advanceTimeByFrame()
-                }
-                return
-            }
-            Thread.sleep(10)
-        }
-        throw AssertionError("Timed out after ${timeoutMs}ms waiting for tag '$tag'")
+        composeRule.awaitTag(tag, timeoutMs = timeoutMs, stepMs = 80L, settleFrames = 4)
     }
 
     @Test
     fun `first launch shows 3-card howto overlay once, then menu play opens ready board`() {
         composeRule.mainClock.autoAdvance = false
-        repeat(25) {
-            composeRule.mainClock.advanceTimeBy(40L)
-            composeRule.mainClock.advanceTimeByFrame()
-        }
+        composeRule.pumpFrames(25, 40L)
 
         // First launch must present the 3-card How-To overlay
         awaitTag("howto_overlay")
         composeRule.onNodeWithTag("howto_next_button").assertIsDisplayed().performClick()
-        repeat(4) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.pumpFrames(4)
         composeRule.onNodeWithTag("howto_next_button").assertIsDisplayed().performClick()
-        repeat(4) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.pumpFrames(4)
         composeRule.onNodeWithTag("howto_got_it_button").assertIsDisplayed().performClick()
 
         // Overlay must dismiss once DataStore write completes on IO
-        val dismissStart = System.currentTimeMillis()
-        while (composeRule.onAllNodesWithTag("howto_overlay").fetchSemanticsNodes().isNotEmpty() &&
-            System.currentTimeMillis() - dismissStart < 5_000L
-        ) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                .idleFor(32L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            composeRule.mainClock.advanceTimeBy(40L)
-            composeRule.mainClock.advanceTimeByFrame()
-            Thread.sleep(10)
-        }
-        org.junit.Assert.assertTrue(
-            "How-To overlay must stay dismissed after Got it",
-            composeRule.onAllNodesWithTag("howto_overlay").fetchSemanticsNodes().isEmpty()
-        )
+        composeRule.awaitTagGone("howto_overlay", timeoutMs = 10_000L, stepMs = 40L, settleFrames = 2)
 
         awaitTag("menu_play_button")
         composeRule.onNodeWithTag("menu_play_button")

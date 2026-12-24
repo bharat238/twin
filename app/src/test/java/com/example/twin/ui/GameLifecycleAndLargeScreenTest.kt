@@ -141,10 +141,10 @@ class GameLifecycleAndLargeScreenTest {
                 }
             }
         }
-        pump(6)
+        composeRule.awaitTag("menu_play_button")
         composeRule.onNodeWithTag("menu_play_button").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_settings_button").assertIsDisplayed().performClick()
-        pump(6)
+        composeRule.awaitTag("settings_list")
         composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithTag("settings_list")
             .performScrollToNode(hasTestTag("settings_age_notice"))
@@ -154,10 +154,14 @@ class GameLifecycleAndLargeScreenTest {
         composeRule.onNodeWithTag("settings_privacy_policy_button", useUnmergedTree = true).assertExists()
         composeRule.mainClock.autoAdvance = false
         app.container.developerTools.lock()
-        pump(4)
+        composeRule.awaitTagGone("settings_backend_status_card", useUnmergedTree = true)
         composeRule.onNodeWithTag("settings_backend_status_card", useUnmergedTree = true).assertDoesNotExist()
         app.container.developerTools.unlock()
-        pump(6)
+        composeRule.awaitCondition(
+            message = "Developer tools must unlock",
+            timeoutMs = 5_000L,
+            stepMs = 16L
+        ) { app.container.developerTools.unlocked.value }
         composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithTag("settings_list")
             .performScrollToNode(hasTestTag("settings_backend_status_card"))
@@ -170,10 +174,14 @@ class GameLifecycleAndLargeScreenTest {
 
         // Switch to GameScreen on wide 840x600dp window and verify canvas + HUD + active play
         activeScreen = "game"
-        pump(6)
+        composeRule.awaitTag("game_board_canvas")
         composeRule.onNodeWithTag("game_board_canvas").assertIsDisplayed()
         composeRule.onNodeWithTag("ready_start_button").assertIsDisplayed().performClick()
-        pump(4)
+        composeRule.awaitCondition(
+            message = "Expected GameScreen to transition to Phase.PLAYING",
+            timeoutMs = 5_000L,
+            stepMs = 16L
+        ) { vm.uiState.value.phase == Phase.PLAYING }
         assertEquals(Phase.PLAYING, vm.uiState.value.phase)
         composeRule.onNodeWithTag("pause_button").assertIsDisplayed()
     }

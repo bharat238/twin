@@ -81,7 +81,7 @@ class LocalTestModeBannerAndSelfTestUiTest {
         )
 
         app.container.developerTools.unlock()
-        pump(10)
+        composeRule.awaitTag("local_test_mode_banner")
         composeRule.onNodeWithTag("local_test_mode_banner").assertIsDisplayed()
         composeRule.onNodeWithText("Local test mode - friends on other phones will not see you").assertIsDisplayed()
     }
@@ -125,7 +125,12 @@ class LocalTestModeBannerAndSelfTestUiTest {
                 .fetchSemanticsNodes().isEmpty()
         )
         versionNode.performClick()
-        pump(8)
+        composeRule.awaitCondition(
+            message = "Developer options must unlock after 7th tap",
+            timeoutMs = 5_000L,
+            stepMs = 16L
+        ) { app.container.developerTools.unlocked.value }
+        pump(2)
 
         composeRule.onNodeWithTag("settings_list")
             .performScrollToNode(hasTestTag("settings_developer_options_card"))
@@ -136,7 +141,7 @@ class LocalTestModeBannerAndSelfTestUiTest {
         composeRule.onNodeWithTag("settings_backend_selftest_button")
             .assertIsDisplayed()
             .performClick()
-        pump(12)
+        composeRule.awaitTag("settings_backend_selftest_results", useUnmergedTree = true)
         composeRule.onNodeWithTag("settings_list")
             .performScrollToNode(hasTestTag("settings_backend_selftest_results"))
         composeRule.onNodeWithTag("settings_backend_selftest_results", useUnmergedTree = true)

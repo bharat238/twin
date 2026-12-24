@@ -34,39 +34,11 @@ class PremiumUiTest {
     }
 
     private fun awaitTag(tag: String, timeoutMs: Long = 15_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                .idleFor(40L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            composeRule.mainClock.advanceTimeBy(80L)
-            composeRule.mainClock.advanceTimeByFrame()
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) {
-                repeat(6) {
-                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                        .idleFor(20L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    composeRule.mainClock.advanceTimeBy(20L)
-                    composeRule.mainClock.advanceTimeByFrame()
-                }
-                return
-            }
-            Thread.sleep(10)
-        }
-        throw AssertionError("Timed out waiting for tag '$tag'")
+        composeRule.awaitTag(tag, timeoutMs = timeoutMs, stepMs = 80L, settleFrames = 4)
     }
 
     private fun awaitGone(tag: String, timeoutMs: Long = 10_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                .idleFor(40L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            composeRule.mainClock.advanceTimeBy(40L)
-            composeRule.mainClock.advanceTimeByFrame()
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()) {
-                return
-            }
-            Thread.sleep(10)
-        }
-        throw AssertionError("Timed out waiting for tag '$tag' to disappear")
+        composeRule.awaitTagGone(tag, timeoutMs = timeoutMs, stepMs = 40L, settleFrames = 0)
     }
 
     @Test

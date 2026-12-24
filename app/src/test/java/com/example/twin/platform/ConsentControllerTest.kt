@@ -125,15 +125,16 @@ class ConsentControllerTest {
             now += 35_000L
             bridge.infoUpdateShouldSucceed = true
             controller.retryIfNeededOnStart(activity) { true }
-            // Wait if launched asynchronously
-            delay(50)
+            kotlinx.coroutines.withTimeout(5_000L) {
+                while (bridge.infoUpdateCallCount < 2 || bridge.showFormCallCount < 1) delay(5L)
+            }
             assertEquals(2, bridge.infoUpdateCallCount)
             assertEquals(1, bridge.showFormCallCount)
 
             // Subsequent ON_START no longer retries once info update succeeded
             now += 120_000L
             controller.retryIfNeededOnStart(activity) { true }
-            delay(50)
+            delay(25)
             assertEquals(2, bridge.infoUpdateCallCount)
         } finally {
             scope.cancel()

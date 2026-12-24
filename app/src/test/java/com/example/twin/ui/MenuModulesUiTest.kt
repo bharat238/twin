@@ -244,7 +244,7 @@ class MenuModulesUiTest {
 
         // Clicking locked Challenge card triggers explanation snackbar
         composeRule.onNodeWithTag("menu_challenge_card").performClick()
-        pump(8)
+        composeRule.awaitText("Reach a score of 10 first")
         composeRule.onNodeWithText("Reach a score of 10 first").assertIsDisplayed()
     }
 

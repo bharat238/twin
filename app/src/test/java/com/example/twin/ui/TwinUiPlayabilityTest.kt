@@ -50,17 +50,13 @@ class TwinUiPlayabilityTest {
     }
 
     private fun awaitTag(tag: String, timeoutMs: Long = 20_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            pumpFrames(1, 100L)
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) {
-                pumpFrames(3, 16L)
-                return
-            }
-            Thread.sleep(10)
-        }
-        val tree = runCatching { composeRule.onRoot(useUnmergedTree = true).printToString() }.getOrElse { it.toString() }
-        throw AssertionError("Timed out after ${timeoutMs}ms waiting for tag '$tag'. Tree:\n$tree")
+        composeRule.awaitTag(
+            tag = tag,
+            timeoutMs = timeoutMs,
+            stepMs = 100L,
+            settleFrames = 3,
+            dumpTreeOnTimeout = true
+        )
     }
 
     @Test
@@ -71,11 +67,7 @@ class TwinUiPlayabilityTest {
         // 0. Dismiss first-launch How-To overlay via Skip
         awaitTag("howto_skip_button")
         composeRule.onNodeWithTag("howto_skip_button").performClick()
-        pumpFrames(6, 16L)
-        assertTrue(
-            "How-To overlay must dismiss on Skip",
-            composeRule.onAllNodesWithTag("howto_overlay").fetchSemanticsNodes().isEmpty()
-        )
+        composeRule.awaitTagGone("howto_overlay", timeoutMs = 10_000L, stepMs = 32L, settleFrames = 2)
 
         // 1. Menu Play -> ReadyOverlay
         awaitTag("menu_play_button")
@@ -92,16 +84,15 @@ class TwinUiPlayabilityTest {
             moveBy(Offset(-240f, 0f))
             up()
         }
-        pumpFrames(10, 16L)
-
-        assertTrue(
-            "Dragging on Ready screen must start gameplay and show HUD score",
-            composeRule.onAllNodesWithTag("hud_score").fetchSemanticsNodes().isNotEmpty()
-        )
-        assertTrue(
-            "Ready overlay must dismiss immediately when drag starts",
-            composeRule.onAllNodesWithTag("ready_start_button").fetchSemanticsNodes().isEmpty()
-        )
+        composeRule.awaitCondition(
+            message = "Dragging on Ready screen must start gameplay, show HUD score, and dismiss Ready overlay",
+            timeoutMs = 10_000L,
+            stepMs = 16L,
+            sleepMs = 10L
+        ) {
+            composeRule.onAllNodesWithTag("hud_score").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("ready_start_button").fetchSemanticsNodes().isEmpty()
+        }
 
         // 3. Advance gameplay frames and verify bars spawn, fall, and either score increments or player dies
         var endedOrScored = false

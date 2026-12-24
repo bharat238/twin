@@ -97,7 +97,11 @@ class GameBackNavigationTest {
         composeRule.runOnUiThread {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
-        pump(10, 20L)
+        composeRule.awaitCondition(
+            message = "Expected back on READY to exit to menu",
+            timeoutMs = 5_000L,
+            stepMs = 20L
+        ) { exitCount.intValue == 1 }
 
         assertEquals(1, exitCount.intValue)
         assertEquals(0, fakeAds.interstitialShowCount)
@@ -144,7 +148,11 @@ class GameBackNavigationTest {
         composeRule.runOnUiThread {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
-        pump(10, 20L)
+        composeRule.awaitCondition(
+            message = "Expected back during DEAD slow-mo to exit to menu",
+            timeoutMs = 5_000L,
+            stepMs = 20L
+        ) { slowMoExitCount.intValue == 1 }
 
         assertEquals(1, slowMoExitCount.intValue)
         assertEquals("Back during DEAD slow-mo must never show interstitial", 0, fakeAds.interstitialShowCount)
@@ -207,7 +215,11 @@ class GameBackNavigationTest {
         composeRule.runOnUiThread {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
-        pump(10, 20L)
+        composeRule.awaitCondition(
+            message = "Expected back on DEAD card to check interstitial and exit",
+            timeoutMs = 5_000L,
+            stepMs = 20L
+        ) { cardExitCount.intValue == 1 && fakeAds.interstitialShowCount == 1 }
 
         assertEquals(1, cardExitCount.intValue)
         assertEquals(1, fakeAds.interstitialShowCount)

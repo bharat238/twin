@@ -96,8 +96,7 @@ class LeaderboardAndCoinsUiTest {
                 LeaderboardsScreen(container = app.container, onBack = {})
             }
         }
-        pump(12)
-
+        composeRule.awaitText("#42 · All time", ignoreCase = true)
         composeRule.onNodeWithText("#42 · All time", ignoreCase = true).assertIsDisplayed()
         composeRule.onNodeWithTag("lb_rank_percent").assertDoesNotExist()
         composeRule.onNodeWithText("AL").assertIsDisplayed()
@@ -106,14 +105,14 @@ class LeaderboardAndCoinsUiTest {
 
         // Switch span to Weekly
         composeRule.onNodeWithText("Weekly", ignoreCase = true).performClick()
-        pump(12)
+        composeRule.awaitText("#42 · Weekly", ignoreCase = true)
         composeRule.onNodeWithText("#42 · Weekly", ignoreCase = true).assertIsDisplayed()
 
         // Simulate board failure and click Retry
         fakeGames.simulateBoardFailure = true
         fakeGames.fakeTopRows = emptyList()
         composeRule.onNodeWithTag("lb_refresh_button").performClick()
-        pump(12)
+        composeRule.awaitTag("lb_retry_button")
         composeRule.onNodeWithTag("lb_retry_button").assertIsDisplayed()
     }
 

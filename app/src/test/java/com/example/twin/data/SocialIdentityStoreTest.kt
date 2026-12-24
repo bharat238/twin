@@ -14,16 +14,19 @@ import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.LeaderboardMetric
 import com.example.twin.domain.social.SquadSummary
 import com.example.twin.engine.Config
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import java.util.Collections
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -277,35 +280,49 @@ class SocialIdentityStoreTest {
             decodeCount.incrementAndGet()
         }
 
-        val emissions = mutableListOf<SocialLocalState>()
-        val job = launch {
-            store.state.take(2).toList(emissions)
+        val emissions = Collections.synchronizedList(mutableListOf<SocialLocalState>())
+        val firstReceived = CompletableDeferred<Unit>()
+        val secondReceived = CompletableDeferred<Unit>()
+        val job = launch(Dispatchers.Default) {
+            store.state.collect { value ->
+                emissions.add(value)
+                if (emissions.size == 1) firstReceived.complete(Unit)
+                if (emissions.size == 2) secondReceived.complete(Unit)
+            }
         }
 
-        // Wait for initial state
-        assertEquals("u_hero", store.current().uid)
-        assertEquals(1, decodeCount.get())
+        try {
+            // Wait until the first emission actually reaches the collector before mutating DataStore
+            withTimeout(5_000L) { firstReceived.await() }
+            assertEquals("u_hero", emissions[0].uid)
+            assertEquals(1, decodeCount.get())
 
-        // Write an unrelated unknown key -> same decoded SocialLocalState, must NOT emit a 2nd time
-        dataStore.updateData { prefs ->
-            prefs.toMutablePreferences().apply {
-                this[stringPreferencesKey("unrelated_unknown_key")] = "value"
-            }.toPreferences()
+            // Write an unrelated unknown key -> decodes once, same SocialLocalState, must NOT emit a 2nd time
+            dataStore.updateData { prefs ->
+                prefs.toMutablePreferences().apply {
+                    this[stringPreferencesKey("unrelated_unknown_key")] = "value"
+                }.toPreferences()
+            }
+            withTimeout(5_000L) {
+                while (decodeCount.get() < 2) delay(5L)
+            }
+            delay(25L)
+            assertEquals(1, emissions.size)
+
+            // External update to a real field -> decodes once and emits the 2nd state
+            dataStore.updateData { prefs ->
+                prefs.toMutablePreferences().apply {
+                    this[stringPreferencesKey("nickname")] = "HeroUpdated"
+                }.toPreferences()
+            }
+
+            withTimeout(5_000L) { secondReceived.await() }
+            assertEquals(2, emissions.size)
+            assertEquals("Hero", emissions[0].nickname)
+            assertEquals("HeroUpdated", emissions[1].nickname)
+            assertEquals(3, decodeCount.get()) // initial + unknown key prefs + nickname prefs
+        } finally {
+            job.cancel()
         }
-        Thread.sleep(100)
-        assertEquals(1, emissions.size)
-
-        // External update to a real field -> decodes once and emits the 2nd state
-        dataStore.updateData { prefs ->
-            prefs.toMutablePreferences().apply {
-                this[stringPreferencesKey("nickname")] = "HeroUpdated"
-            }.toPreferences()
-        }
-
-        job.join()
-        assertEquals(2, emissions.size)
-        assertEquals("Hero", emissions[0].nickname)
-        assertEquals("HeroUpdated", emissions[1].nickname)
-        assertEquals(3, decodeCount.get()) // initial + unknown key prefs + nickname prefs
     }
 }

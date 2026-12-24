@@ -51,17 +51,13 @@ class CompactQualifierUiTest {
     }
 
     private fun awaitTag(tag: String, timeoutMs: Long = 20_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            pumpFrames(1, 100L)
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) {
-                pumpFrames(4, 20L)
-                return
-            }
-            Thread.sleep(10)
-        }
-        val tree = runCatching { composeRule.onRoot(useUnmergedTree = true).printToString() }.getOrElse { it.toString() }
-        throw AssertionError("Timed out waiting for tag '$tag'. Tree:\n$tree")
+        composeRule.awaitTag(
+            tag = tag,
+            timeoutMs = timeoutMs,
+            stepMs = 100L,
+            settleFrames = 4,
+            dumpTreeOnTimeout = true
+        )
     }
 
     @Test

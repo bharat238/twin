@@ -89,33 +89,11 @@ class SocialAndCompeteUiTest {
     }
 
     private fun awaitTag(tag: String, timeoutMs: Long = 10_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(32L, TimeUnit.MILLISECONDS)
-            composeRule.mainClock.advanceTimeBy(48L)
-            composeRule.mainClock.advanceTimeByFrame()
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) {
-                pump(4)
-                return
-            }
-            Thread.sleep(15)
-        }
-        throw AssertionError("Timed out waiting for tag '$tag'")
+        composeRule.awaitTag(tag, timeoutMs = timeoutMs, stepMs = 48L, settleFrames = 4)
     }
 
     private fun awaitTagGone(tag: String, timeoutMs: Long = 10_000L) {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(32L, TimeUnit.MILLISECONDS)
-            composeRule.mainClock.advanceTimeBy(48L)
-            composeRule.mainClock.advanceTimeByFrame()
-            if (composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()) {
-                pump(2)
-                return
-            }
-            Thread.sleep(15)
-        }
-        throw AssertionError("Timed out waiting for tag '$tag' to disappear")
+        composeRule.awaitTagGone(tag, timeoutMs = timeoutMs, stepMs = 48L, settleFrames = 2)
     }
 
     @Test
@@ -322,9 +300,19 @@ class SocialAndCompeteUiTest {
         while (shadowApp.nextStartedActivity != null) { /* clear */ }
 
         composeRule.onNodeWithTag("menu_challenge_send").performClick()
-        pump(20)
 
-        val launched = shadowApp.nextStartedActivity
+        var launched: Intent? = null
+        composeRule.awaitCondition(
+            message = "Expected ACTION_CHOOSER share sheet to launch",
+            timeoutMs = 10_000L,
+            stepMs = 32L,
+            sleepMs = 15L
+        ) {
+            if (launched == null) {
+                launched = shadowApp.nextStartedActivity
+            }
+            launched != null
+        }
         assertNotNull("Expected ACTION_CHOOSER share sheet to launch", launched)
         assertEquals(Intent.ACTION_CHOOSER, launched?.action)
         val innerIntent = launched?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
@@ -586,8 +574,14 @@ class SocialAndCompeteUiTest {
 
         // Tap Undo -> deletes the newly created sent challenge
         composeRule.onNodeWithTag("challenge_sent_undo").performClick()
-        pump(10)
-        assertTrue(runBlocking { fake.loadMyChallenges(forceRefresh = true).getOrThrow().none { it.toUid == rahulUid } })
+        composeRule.awaitCondition(
+            message = "Expected sent challenge to Rahul to be deleted on Undo",
+            timeoutMs = 10_000L,
+            stepMs = 32L,
+            sleepMs = 15L
+        ) {
+            runBlocking { fake.loadMyChallenges(forceRefresh = true).getOrThrow().none { it.toUid == rahulUid } }
+        }
 
         // Incoming challenge section shows PLAY button; tapping starts challenge run
         composeRule.mainClock.autoAdvance = true
@@ -595,12 +589,14 @@ class SocialAndCompeteUiTest {
             .performScrollToNode(hasTestTag("challenge_incoming_play_$incomingId"))
         composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("challenge_incoming_play_$incomingId").performClick()
-        val playWaitStart = System.currentTimeMillis()
-        while (!startedIncomingRun && System.currentTimeMillis() - playWaitStart < 5_000L) {
-            pump(2)
-            Thread.sleep(15)
+        composeRule.awaitCondition(
+            message = "Expected incoming challenge run to start",
+            timeoutMs = 10_000L,
+            stepMs = 32L,
+            sleepMs = 15L
+        ) {
+            startedIncomingRun
         }
-        assertTrue(startedIncomingRun)
         assertEquals(incomingId, fake.activeChallenge.value?.challengeId)
     }
 
