@@ -190,7 +190,7 @@ jobs:
             echo "::error::Expected release artifact not found at $ARTIFACT_PATH"
             exit 1
           fi
-          echo "artifact_path=$ARTIFACT_PATH" >> "$GITHUB_ENV"
+          echo "ARTIFACT_PATH=$ARTIFACT_PATH" >> "$GITHUB_ENV"
 
       - name: Print artifact checksum and signing certificate fingerprints
         env:
@@ -252,14 +252,14 @@ jobs:
           set -euo pipefail
           BETA_PATH="app/build/outputs/apk/release/twin-friends-beta-release.apk"
           cp "$ARTIFACT_PATH" "$BETA_PATH"
-          echo "artifact_path=$BETA_PATH" >> "$GITHUB_ENV"
+          echo "ARTIFACT_PATH=$BETA_PATH" >> "$GITHUB_ENV"
 
       - name: Upload release artifact
         if: steps.build_release.outcome == 'success' && (steps.params.outputs.allow_test_ids == 'true' || steps.unit_tests.outcome == 'success')
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.params.outputs.artifact_label }}
-          path: ${{ env.artifact_path }}
+          path: ${{ env.ARTIFACT_PATH }}
           if-no-files-found: error
           retention-days: 30
 
