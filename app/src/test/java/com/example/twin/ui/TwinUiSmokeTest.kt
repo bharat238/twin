@@ -38,7 +38,11 @@ class TwinUiSmokeTest {
         composeRule.mainClock.autoAdvance = false
         composeRule.pumpFrames(25, 40L)
 
-        // First launch must present the 3-card How-To overlay
+        // First launch shows Account Entry card (Google / Guest) right after splash
+        awaitTag("account_entry_guest_button")
+        composeRule.onNodeWithTag("account_entry_guest_button").assertIsDisplayed().performClick()
+
+        // Then the 3-card How-To overlay appears once
         awaitTag("howto_overlay")
         composeRule.onNodeWithTag("howto_next_button").assertIsDisplayed().performClick()
         composeRule.pumpFrames(4)

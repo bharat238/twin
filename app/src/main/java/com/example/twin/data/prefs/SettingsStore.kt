@@ -95,6 +95,8 @@ class SettingsStore internal constructor(
         val CUSTOM_ORB_B_HEX = longPreferencesKey("custom_orb_b_hex")
         val CUSTOM_RAINBOW_MODE = booleanPreferencesKey("custom_rainbow_mode")
         val CUSTOM_TRAIL_STYLE = stringPreferencesKey("custom_trail_style")
+        val ACCOUNT_ONBOARDING_DONE = booleanPreferencesKey("account_onboarding_done")
+        val IS_GUEST_MODE = booleanPreferencesKey("is_guest_mode")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + decodeDispatcher)
@@ -195,7 +197,9 @@ class SettingsStore internal constructor(
             customOrbAHex = prefs[Keys.CUSTOM_ORB_A_HEX] ?: 0xFFFF5A2E,
             customOrbBHex = prefs[Keys.CUSTOM_ORB_B_HEX] ?: 0xFF2740FF,
             customRainbowMode = prefs[Keys.CUSTOM_RAINBOW_MODE] ?: false,
-            customTrailStyle = parseEnum(prefs[Keys.CUSTOM_TRAIL_STYLE], OrbTrailStyle.RIBBON)
+            customTrailStyle = parseEnum(prefs[Keys.CUSTOM_TRAIL_STYLE], OrbTrailStyle.RIBBON),
+            accountOnboardingDone = prefs[Keys.ACCOUNT_ONBOARDING_DONE] ?: false,
+            isGuestMode = prefs[Keys.IS_GUEST_MODE] ?: false
         )
     }
 
@@ -248,6 +252,8 @@ class SettingsStore internal constructor(
         if (next.customOrbBHex != prev.customOrbBHex) prefs[Keys.CUSTOM_ORB_B_HEX] = next.customOrbBHex
         if (next.customRainbowMode != prev.customRainbowMode) prefs[Keys.CUSTOM_RAINBOW_MODE] = next.customRainbowMode
         if (next.customTrailStyle != prev.customTrailStyle) prefs[Keys.CUSTOM_TRAIL_STYLE] = next.customTrailStyle.name
+        if (next.accountOnboardingDone != prev.accountOnboardingDone) prefs[Keys.ACCOUNT_ONBOARDING_DONE] = next.accountOnboardingDone
+        if (next.isGuestMode != prev.isGuestMode) prefs[Keys.IS_GUEST_MODE] = next.isGuestMode
     }
 
     override suspend fun update(transform: (GameSettings) -> GameSettings) {
@@ -290,6 +296,10 @@ class SettingsStore internal constructor(
 
     override suspend fun markHowToSeen() {
         update { it.copy(hasSeenHowTo = true) }
+    }
+
+    override suspend fun completeAccountOnboarding(isGuest: Boolean) {
+        update { it.copy(accountOnboardingDone = true, isGuestMode = isGuest) }
     }
 
     override suspend fun incrementSessionCount() {

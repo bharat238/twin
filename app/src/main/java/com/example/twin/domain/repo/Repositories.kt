@@ -17,6 +17,9 @@ interface SettingsRepository {
     suspend fun update(transform: (GameSettings) -> GameSettings)
     suspend fun setInputMode(mode: InputMode)
     suspend fun markHowToSeen()
+    suspend fun completeAccountOnboarding(isGuest: Boolean) {
+        update { it.copy(accountOnboardingDone = true, isGuestMode = isGuest) }
+    }
     suspend fun incrementSessionCount()
     suspend fun resetAll()
 }

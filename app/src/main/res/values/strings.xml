@@ -480,4 +480,15 @@
     <string name="gifts_daily_limit">Daily gift limit reached (10 per day).</string>
     <string name="gifts_mutual_required">You can only gift mutual friends.</string>
     <string name="gifts_local_coins_note">Gifts add coins only on your device.</string>
+
+    <!-- First-Launch Account Entry -->
+    <string name="account_entry_title">Create Account</string>
+    <string name="account_entry_subtitle">Sign in with Google to save your name, scores, friends, and squads online — or continue as a guest on this device only.</string>
+    <string name="account_entry_google_caption">Scores, name &amp; friends are saved to the database with Google.</string>
+    <string name="account_entry_or">OR</string>
+    <string name="account_entry_guest_btn">Continue as Guest</string>
+    <string name="account_entry_guest_caption">Local device only — nothing is saved on the database.</string>
+    <string name="account_entry_create_btn">Create Account</string>
+    <string name="account_entry_back_btn">Back</string>
+    <string name="account_entry_create_hint">Pick your name, orb, and country to finish creating your Google account profile.</string>
 </resources>

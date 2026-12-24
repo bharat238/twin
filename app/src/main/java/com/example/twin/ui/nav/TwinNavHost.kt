@@ -42,6 +42,7 @@ import com.example.twin.domain.model.PlayerProfile
 import com.example.twin.domain.social.PendingInvite
 import com.example.twin.ui.game.GameScreen
 import com.example.twin.ui.game.GameViewModel
+import com.example.twin.ui.screens.AccountEntryScreen
 import com.example.twin.ui.screens.ChallengeScreen
 import com.example.twin.ui.screens.CompeteScreen
 import com.example.twin.ui.screens.MenuScreen
@@ -55,11 +56,14 @@ import com.example.twin.ui.screens.SquadDetailScreen
 import com.example.twin.ui.theme.LocalTwinColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 object Routes {
     const val SPLASH = "splash"
+    const val ACCOUNT_ENTRY = "account_entry"
     const val MENU = "menu"
     const val GAME = "game"
     const val LEADERBOARD = "leaderboard"
@@ -125,6 +129,7 @@ fun TwinNavHost(
     val currentRoute = currentBackStackEntry?.destination?.route
     val shouldPlayMusic = currentRoute != null &&
         currentRoute != Routes.SPLASH &&
+        currentRoute != Routes.ACCOUNT_ENTRY &&
         currentRoute != Routes.GAME
 
     val currentRouteRef = remember { java.util.concurrent.atomic.AtomicReference<String?>(Routes.SPLASH) }
@@ -140,7 +145,7 @@ fun TwinNavHost(
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     val route = currentRouteRef.get()
-                    if (route != null && route != Routes.SPLASH && route != Routes.GAME) {
+                    if (route != null && route != Routes.SPLASH && route != Routes.ACCOUNT_ENTRY && route != Routes.GAME) {
                         container.consentController.retryIfNeededOnStart(activity) {
                             currentRouteRef.get() != Routes.GAME
                         }
@@ -200,7 +205,7 @@ fun TwinNavHost(
         {
             if (navController.previousBackStackEntry != null) {
                 val cur = navController.currentDestination?.route
-                if (cur != Routes.MENU && cur != Routes.SPLASH && canDispatchNav("pop:$cur")) {
+                if (cur != Routes.MENU && cur != Routes.SPLASH && cur != Routes.ACCOUNT_ENTRY && canDispatchNav("pop:$cur")) {
                     clearNavDebounce()
                     container.audioEngine.playUiTap()
                     navController.popBackStack()
@@ -242,7 +247,7 @@ fun TwinNavHost(
     val colors = LocalTwinColors.current
 
     fun isFadeOnlyPair(from: String?, to: String?): Boolean {
-        return from == Routes.GAME || to == Routes.GAME || from == Routes.SPLASH
+        return from == Routes.GAME || to == Routes.GAME || from == Routes.SPLASH || from == Routes.ACCOUNT_ENTRY
     }
 
     Box(
@@ -305,11 +310,37 @@ fun TwinNavHost(
                     canShowFormNow = { currentRouteRef.get() != Routes.GAME },
                     onDone = {
                         scope.launch(Dispatchers.Main) {
-                            navController.navigate(Routes.MENU) {
+                            val settings = withTimeoutOrNull(500L) {
+                                container.settingsRepository.settings.first()
+                            }
+                            val socialState = withTimeoutOrNull(500L) {
+                                container.socialBackend.localState.first()
+                            }
+                            val hasExistingProfile = container.socialBackend.profile.value != null ||
+                                socialState?.hasProfile() == true ||
+                                socialState?.isGoogleLinked == true
+                            val nextRoute = if (settings?.accountOnboardingDone == true || hasExistingProfile) {
+                                Routes.MENU
+                            } else {
+                                Routes.ACCOUNT_ENTRY
+                            }
+                            navController.navigate(nextRoute) {
                                 popUpTo(Routes.SPLASH) { inclusive = true }
                             }
                         }
                     }
+                )
+            }
+
+            composable(Routes.ACCOUNT_ENTRY) {
+                AccountEntryScreen(
+                    container = container,
+                    onContinue = {
+                        navController.navigate(Routes.MENU) {
+                            popUpTo(Routes.ACCOUNT_ENTRY) { inclusive = true }
+                        }
+                    },
+                    onExitApp = onExitApp
                 )
             }
 
@@ -494,7 +525,7 @@ private fun DeepLinkNavigationEffect(
     val pendingInvite by container.socialBackend.pendingInvite.collectAsStateWithLifecycle()
     val pendingCompeteTab by container.pendingCompeteTab.collectAsStateWithLifecycle()
     LaunchedEffect(currentRoute, pendingInvite, pendingCompeteTab) {
-        if (currentRoute == null || currentRoute == Routes.SPLASH || currentRoute == Routes.GAME) {
+        if (currentRoute == null || currentRoute == Routes.SPLASH || currentRoute == Routes.ACCOUNT_ENTRY || currentRoute == Routes.GAME) {
             return@LaunchedEffect
         }
         val invite = pendingInvite
@@ -531,7 +562,7 @@ private fun NotificationExplainerSlot(
     container: AppContainer,
     currentRoute: String?
 ) {
-    if (currentRoute == null || currentRoute == Routes.SPLASH || currentRoute == Routes.GAME) {
+    if (currentRoute == null || currentRoute == Routes.SPLASH || currentRoute == Routes.ACCOUNT_ENTRY || currentRoute == Routes.GAME) {
         return
     }
     val shouldShowFlow = remember(container) {

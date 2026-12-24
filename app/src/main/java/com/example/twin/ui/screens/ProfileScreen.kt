@@ -1240,7 +1240,7 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun GoogleCollisionSwitchDialog(
+internal fun GoogleCollisionSwitchDialog(
     collision: GoogleSignInResult.CollisionNeedsSwitch,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
@@ -1405,7 +1405,7 @@ fun NotificationExplainerDialog(
 }
 
 @Composable
-private fun CountryPickerDialog(
+internal fun CountryPickerDialog(
     selectedCode: String,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit

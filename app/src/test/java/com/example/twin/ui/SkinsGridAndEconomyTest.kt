@@ -58,6 +58,9 @@ class SkinsGridAndEconomyTest {
             composeRule.mainClock.advanceTimeByFrame()
         }
 
+        awaitTag("account_entry_guest_button")
+        composeRule.onNodeWithTag("account_entry_guest_button").performClick()
+
         awaitTag("howto_skip_button")
         composeRule.onNodeWithTag("howto_skip_button").performClick()
         awaitGone("howto_overlay")

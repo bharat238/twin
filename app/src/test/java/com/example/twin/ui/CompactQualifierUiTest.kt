@@ -65,6 +65,13 @@ class CompactQualifierUiTest {
         composeRule.mainClock.autoAdvance = false
         pumpFrames(25, 40L)
 
+        awaitTag("account_entry_guest_button")
+        pumpFrames(10, 40L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("account_entry_guest_button").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.mainClock.autoAdvance = false
+        pumpFrames(6, 16L)
+
         awaitTag("howto_skip_button")
         composeRule.onNodeWithTag("howto_skip_button").performScrollTo().assertIsDisplayed().performClick()
         pumpFrames(6, 16L)

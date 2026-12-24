@@ -55,7 +55,9 @@ data class GameSettings(
     val customOrbAHex: Long = 0xFFFF5A2E,
     val customOrbBHex: Long = 0xFF2740FF,
     val customRainbowMode: Boolean = false,
-    val customTrailStyle: OrbTrailStyle = OrbTrailStyle.RIBBON
+    val customTrailStyle: OrbTrailStyle = OrbTrailStyle.RIBBON,
+    val accountOnboardingDone: Boolean = false,
+    val isGuestMode: Boolean = false
 )
 
 data class RunSummary(

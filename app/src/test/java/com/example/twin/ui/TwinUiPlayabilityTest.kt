@@ -64,7 +64,11 @@ class TwinUiPlayabilityTest {
         composeRule.mainClock.autoAdvance = false
         pumpFrames(25, 40L)
 
-        // 0. Dismiss first-launch How-To overlay via Skip
+        // 0a. Choose Guest on first-launch Account Entry card
+        awaitTag("account_entry_guest_button")
+        composeRule.onNodeWithTag("account_entry_guest_button").performClick()
+
+        // 0b. Dismiss first-launch How-To overlay via Skip
         awaitTag("howto_skip_button")
         composeRule.onNodeWithTag("howto_skip_button").performClick()
         composeRule.awaitTagGone("howto_overlay", timeoutMs = 10_000L, stepMs = 32L, settleFrames = 2)
