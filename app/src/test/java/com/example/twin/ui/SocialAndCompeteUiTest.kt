@@ -903,7 +903,9 @@ class SocialAndCompeteUiTest {
     fun `google sign-in shows readable config error without crashing when web client id missing`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
         runBlocking { app.container.socialBackend.deleteProfile() }
-        app.container.googleIdTokenProvider = CredentialManagerGoogleIdTokenProvider()
+        app.container.googleIdTokenProvider = CredentialManagerGoogleIdTokenProvider(
+            webClientIdProvider = { "" }
+        )
 
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {

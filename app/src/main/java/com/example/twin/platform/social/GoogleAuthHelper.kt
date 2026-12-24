@@ -59,12 +59,16 @@ internal fun mapCredentialException(context: Context, error: GetCredentialExcept
     }
 }
 
-class CredentialManagerGoogleIdTokenProvider : GoogleIdTokenProvider {
-
-    override suspend fun requestGoogleIdToken(context: Context): GoogleIdTokenOutcome {
-        val webClientId = runCatching {
+class CredentialManagerGoogleIdTokenProvider(
+    private val webClientIdProvider: (Context) -> String = { context ->
+        runCatching {
             context.getString(R.string.default_web_client_id).trim()
         }.getOrDefault("")
+    }
+) : GoogleIdTokenProvider {
+
+    override suspend fun requestGoogleIdToken(context: Context): GoogleIdTokenOutcome {
+        val webClientId = webClientIdProvider(context).trim()
         if (webClientId.isBlank()) {
             return GoogleIdTokenOutcome.Failure(
                 message = context.getString(R.string.google_signin_missing_config),

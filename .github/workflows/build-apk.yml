@@ -70,7 +70,7 @@ jobs:
           echo "gradle_extra=$GRADLE_EXTRA" >> "$GITHUB_OUTPUT"
           echo "Build config: build_type=$BUILD_TYPE allow_test_ids=$ALLOW_TEST_IDS artifact=$ARTIFACT_LABEL"
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
