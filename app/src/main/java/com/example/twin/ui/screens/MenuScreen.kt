@@ -215,6 +215,15 @@ fun MenuScreen(
         }
     }
 
+    LaunchedEffect(socialProfile?.uid) {
+        if (socialProfile != null && container.socialBackend.isAvailable) {
+            val legacyRun = container.twinRepository.getBestClaimableLegacyRun()
+            if (legacyRun != null) {
+                container.socialBackend.claimLocalBest(legacyRun.first, legacyRun.second)
+            }
+        }
+    }
+
     BackHandler {
         showExitConfirm = true
     }

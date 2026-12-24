@@ -130,6 +130,8 @@ class UnavailableSocialBackend(
         runHash: String?
     ): Result<Unit> = unavailable()
 
+    override suspend fun claimLocalBest(score: Int, durationMs: Long): Result<Unit> = unavailable()
+
     override suspend fun flushPendingBest(): Result<Unit> = unavailable()
 
     override suspend fun deleteProfile(): Result<Unit> = unavailable()

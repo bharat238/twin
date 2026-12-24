@@ -92,7 +92,9 @@ data class SocialLocalState(
     val country: String = CountryUtils.defaultCountryCode(),
     val isGoogleLinked: Boolean = false,
     val notificationDeniedCount: Int = 0,
-    val fcmToken: String = ""
+    val fcmToken: String = "",
+    val legacyClaimUid: String = "",
+    val legacyClaimDone: Boolean = false
 ) {
     fun hasProfile(): Boolean = uid.isNotBlank() && friendCode.isNotBlank() && nickname.isNotBlank()
 
@@ -144,7 +146,9 @@ class InMemorySocialStore(initial: SocialLocalState = SocialLocalState()) : Soci
                 notifyWorldRank = prev.notifyWorldRank,
                 lastAppOpenedDayIst = prev.lastAppOpenedDayIst,
                 lastAppOpenedMs = prev.lastAppOpenedMs,
-                notificationDeniedCount = prev.notificationDeniedCount
+                notificationDeniedCount = prev.notificationDeniedCount,
+                legacyClaimUid = prev.legacyClaimUid,
+                legacyClaimDone = prev.legacyClaimDone
             )
         }
     }
@@ -213,6 +217,8 @@ class SocialIdentityStore internal constructor(
         val IS_GOOGLE_LINKED = booleanPreferencesKey("is_google_linked")
         val NOTIF_DENIED_COUNT = intPreferencesKey("notif_denied_count")
         val FCM_TOKEN = stringPreferencesKey("fcm_token")
+        val LEGACY_CLAIM_UID = stringPreferencesKey("legacy_claim_uid")
+        val LEGACY_CLAIM_DONE = booleanPreferencesKey("legacy_claim_done")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + decodeDispatcher)
@@ -291,7 +297,9 @@ class SocialIdentityStore internal constructor(
                     notifyWorldRank = cur.notifyWorldRank,
                     lastAppOpenedDayIst = cur.lastAppOpenedDayIst,
                     lastAppOpenedMs = cur.lastAppOpenedMs,
-                    notificationDeniedCount = cur.notificationDeniedCount
+                    notificationDeniedCount = cur.notificationDeniedCount,
+                    legacyClaimUid = cur.legacyClaimUid,
+                    legacyClaimDone = cur.legacyClaimDone
                 )
                 prefs.clear()
                 writeChangedState(prefs, prev = null, next = next)
@@ -445,7 +453,9 @@ class SocialIdentityStore internal constructor(
             country = CountryUtils.normalizeCountryCode(prefs[Keys.COUNTRY]),
             isGoogleLinked = prefs[Keys.IS_GOOGLE_LINKED] ?: false,
             notificationDeniedCount = (prefs[Keys.NOTIF_DENIED_COUNT] ?: 0).coerceAtLeast(0),
-            fcmToken = prefs[Keys.FCM_TOKEN].orEmpty()
+            fcmToken = prefs[Keys.FCM_TOKEN].orEmpty(),
+            legacyClaimUid = prefs[Keys.LEGACY_CLAIM_UID].orEmpty(),
+            legacyClaimDone = prefs[Keys.LEGACY_CLAIM_DONE] ?: false
         )
     }
 
@@ -525,6 +535,8 @@ class SocialIdentityStore internal constructor(
         if (prev == null || prev.isGoogleLinked != next.isGoogleLinked) prefs[Keys.IS_GOOGLE_LINKED] = next.isGoogleLinked
         if (prev == null || prev.notificationDeniedCount != next.notificationDeniedCount) prefs[Keys.NOTIF_DENIED_COUNT] = next.notificationDeniedCount.coerceAtLeast(0)
         if (prev == null || prev.fcmToken != next.fcmToken) prefs[Keys.FCM_TOKEN] = next.fcmToken
+        if (prev == null || prev.legacyClaimUid != next.legacyClaimUid) prefs[Keys.LEGACY_CLAIM_UID] = next.legacyClaimUid
+        if (prev == null || prev.legacyClaimDone != next.legacyClaimDone) prefs[Keys.LEGACY_CLAIM_DONE] = next.legacyClaimDone
     }
 
     private fun decodeLongList(raw: String?): List<Long> =

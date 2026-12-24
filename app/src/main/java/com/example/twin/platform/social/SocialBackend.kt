@@ -76,6 +76,7 @@ interface SocialBackend {
         durationMs: Long = 0L,
         runHash: String? = null
     ): Result<Unit>
+    suspend fun claimLocalBest(score: Int, durationMs: Long): Result<Unit>
     suspend fun flushPendingBest(): Result<Unit>
     suspend fun deleteProfile(): Result<Unit>
     suspend fun reauthenticateWithGoogleAndDelete(idToken: String): Result<Unit>

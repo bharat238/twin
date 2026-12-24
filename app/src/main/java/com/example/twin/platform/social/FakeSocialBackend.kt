@@ -677,6 +677,83 @@ class FakeSocialBackend(
         Result.success(Unit)
     }
 
+    override suspend fun claimLocalBest(score: Int, durationMs: Long): Result<Unit> = mutex.withLock {
+        val cur = store.current()
+        if (!cur.hasProfile()) return@withLock Result.success(Unit)
+        if (cur.legacyClaimDone) return@withLock Result.success(Unit)
+        if (cur.legacyClaimUid.isNotBlank() && cur.legacyClaimUid != cur.uid) {
+            return@withLock Result.success(Unit)
+        }
+        val cleanDur = durationMs.coerceAtLeast(0L)
+        if (score !in 1..ScorePlausibility.RUN_HASH_REQUIRED_ABOVE ||
+            cleanDur < score.toLong() * ScorePlausibility.MIN_MS_PER_POINT ||
+            cleanDur > ScorePlausibility.MAX_RUN_DURATION_MS
+        ) {
+            return@withLock Result.success(Unit)
+        }
+        val uid = cur.uid
+        if (cur.legacyClaimUid != uid) {
+            store.update { it.copy(legacyClaimUid = uid) }
+        }
+        if (simulateNetworkError) {
+            updateBackendStatus(uid = uid, error = "Offline")
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cloudUser = usersByUid[uid]
+            ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Profile not found"))
+        if (cloudUser.best >= score) {
+            store.update { it.copy(legacyClaimUid = uid, legacyClaimDone = true) }
+            return@withLock Result.success(Unit)
+        }
+        val now = nowMs()
+        val prevBestServerAt = world.bestServerAtMsByUid[uid]
+        if (cloudUser.best > 0 && prevBestServerAt != null) {
+            val minElapsedMs = (score - cloudUser.best).toLong() * ScorePlausibility.MIN_MS_PER_POINT
+            if (now - prevBestServerAt < minElapsedMs) {
+                return@withLock Result.failure(
+                    SocialException(SocialErrorReason.PERMISSION_DENIED, "Score jumped faster than server time allows")
+                )
+            }
+        }
+        lastWriteAtMs = now
+        val updatedPlayer = cloudUser.copy(
+            best = score,
+            bestAtMs = now,
+            bestDurationMs = cleanDur
+        )
+        usersByUid[uid] = updatedPlayer
+        world.bestServerAtMsByUid[uid] = now
+        cloudUser.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { sqId ->
+            val member = squads[sqId]?.members?.get(uid)
+            if (member != null && member.best < score) {
+                squads[sqId]?.members?.set(
+                    uid,
+                    member.copy(
+                        best = score,
+                        bestAtMs = now,
+                        bestDurationMs = cleanDur
+                    )
+                )
+            }
+        }
+        store.update { st ->
+            st.copy(
+                best = maxOf(st.best, score),
+                bestDurationMs = if (score > st.best) cleanDur else st.bestDurationMs,
+                bestAtMs = if (score > st.best || st.bestAtMs == 0L) now else st.bestAtMs,
+                legacyClaimUid = uid,
+                legacyClaimDone = true,
+                friendsCache = emptyList(),
+                friendsCacheUpdatedAtMs = 0L
+            )
+        }
+        _profile.value = store.current().toSocialProfile(isLocalOnly = true)
+        memoryFriendsCache = null
+        memoryWorldCache.clear()
+        updateBackendStatus(uid = uid, clearError = true)
+        Result.success(Unit)
+    }
+
     override suspend fun flushPendingBest(): Result<Unit> {
         val cur = store.current()
         val pending = cur.pendingBestScore

@@ -6,6 +6,11 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class ClaimableRunTuple(
+    val score: Int,
+    val durationMs: Long
+)
+
 data class RunScoreTuple(
     val score: Int,
     val timestampUtc: Long
@@ -25,7 +30,21 @@ interface RunDao {
     @Query("SELECT score, timestampUtc FROM runs ORDER BY timestampUtc DESC LIMIT :limit")
     fun observeRecentRuns(limit: Int): Flow<List<RunScoreTuple>>
 
-    @Query("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY timestampUtc DESC LIMIT :keep)")
+    @Query(
+        "SELECT score, durationMs FROM runs " +
+            "WHERE score BETWEEN 1 AND 150 AND durationMs >= score * 300 AND durationMs <= 14400000 " +
+            "ORDER BY score DESC, durationMs ASC, timestampUtc ASC LIMIT 1"
+    )
+    suspend fun getBestClaimableLegacyRun(): ClaimableRunTuple?
+
+    @Query(
+        "DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY timestampUtc DESC LIMIT :keep) " +
+            "AND id NOT IN (" +
+            "SELECT id FROM runs " +
+            "WHERE score BETWEEN 1 AND 150 AND durationMs >= score * 300 AND durationMs <= 14400000 " +
+            "ORDER BY score DESC, durationMs ASC, timestampUtc ASC LIMIT 1" +
+            ")"
+    )
     suspend fun pruneOldRuns(keep: Int = 50)
 
     @Query("SELECT COUNT(*) FROM runs")

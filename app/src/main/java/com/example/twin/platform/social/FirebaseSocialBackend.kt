@@ -715,6 +715,115 @@ class FirebaseSocialBackend(
         }
     }
 
+    override suspend fun claimLocalBest(score: Int, durationMs: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = store.current()
+            if (!cur.hasProfile()) return@withLock Result.success(Unit)
+            if (cur.legacyClaimDone) return@withLock Result.success(Unit)
+            if (cur.legacyClaimUid.isNotBlank() && cur.legacyClaimUid != cur.uid) {
+                return@withLock Result.success(Unit)
+            }
+            val cleanDur = durationMs.coerceAtLeast(0L)
+            if (score !in 1..ScorePlausibility.RUN_HASH_REQUIRED_ABOVE ||
+                cleanDur < score.toLong() * ScorePlausibility.MIN_MS_PER_POINT ||
+                cleanDur > ScorePlausibility.MAX_RUN_DURATION_MS
+            ) {
+                return@withLock Result.success(Unit)
+            }
+            val uid = cur.uid
+            if (cur.legacyClaimUid != uid) {
+                store.update { it.copy(legacyClaimUid = uid) }
+            }
+            val authUid = ensureSignedInInternal().getOrElse {
+                recordBackendError(it)
+                return@withLock Result.failure(it)
+            }
+            if (authUid != uid) {
+                return@withLock Result.failure(
+                    SocialException(SocialErrorReason.NOT_SIGNED_IN, "Account mismatch")
+                )
+            }
+            val firestore = db()
+            val now = System.currentTimeMillis()
+            return@withLock runCatching {
+                val userRef = firestore.collection("users").document(authUid)
+                val userSnap = userRef.get().await()
+                if (!userSnap.exists()) {
+                    throw SocialException(SocialErrorReason.NOT_FOUND, "Profile not found")
+                }
+                val cloudBest = (userSnap.getLong("best") ?: 0L).toInt().coerceAtLeast(0)
+                if (cloudBest >= score) {
+                    store.update { it.copy(legacyClaimUid = authUid, legacyClaimDone = true) }
+                    return@runCatching
+                }
+                val cloudWeekId = userSnap.getString("weekId").orEmpty()
+                val cloudWeekBest = (userSnap.getLong("weekBest") ?: 0L).toInt().coerceAtLeast(0)
+                val cloudCountry = CountryUtils.normalizeCountryCode(userSnap.getString("country") ?: cur.country)
+                val cloudShowOnWorldBoard = userSnap.getBoolean("showOnWorldBoard") ?: cur.showOnWorldBoard
+                @Suppress("UNCHECKED_CAST")
+                val cloudSquadIds = (userSnap.get("squadIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.filter { it.isNotBlank() }
+                    ?: cur.squadIds
+
+                val squadMemberRefsToUpdate = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+                for (squadId in cloudSquadIds.distinct().take(SocialConfig.SQUADS_PER_USER_MAX)) {
+                    val memberRef = firestore.collection("squads").document(squadId)
+                        .collection("members").document(authUid)
+                    val memberSnap = memberRef.get().await()
+                    if (memberSnap.exists()) {
+                        val memberBest = (memberSnap.getLong("best") ?: 0L).toInt().coerceAtLeast(0)
+                        if (memberBest < score) {
+                            squadMemberRefsToUpdate.add(memberRef)
+                        }
+                    }
+                }
+
+                val scoreUpdate = mapOf<String, Any>(
+                    "best" to score,
+                    "bestDurationMs" to cleanDur,
+                    "bestAtMs" to now,
+                    "bestServerAt" to FieldValue.serverTimestamp()
+                )
+                val worldScoreFields = mapOf<String, Any>(
+                    "best" to score,
+                    "weekBest" to cloudWeekBest,
+                    "weekId" to cloudWeekId,
+                    "country" to cloudCountry,
+                    "showOnWorldBoard" to cloudShowOnWorldBoard
+                )
+
+                val batch = firestore.batch()
+                batch.update(userRef, scoreUpdate)
+                batch.set(firestore.collection("worldScores").document(authUid), worldScoreFields)
+                squadMemberRefsToUpdate.forEach { memberRef ->
+                    batch.update(memberRef, scoreUpdate)
+                }
+                batch.commit().await()
+
+                lastWriteAtMs = now
+                store.update { st ->
+                    st.copy(
+                        best = maxOf(st.best, score),
+                        bestDurationMs = if (score > st.best) cleanDur else st.bestDurationMs,
+                        bestAtMs = if (score > st.best || st.bestAtMs == 0L) now else st.bestAtMs,
+                        legacyClaimUid = authUid,
+                        legacyClaimDone = true,
+                        friendsCache = emptyList(),
+                        friendsCacheUpdatedAtMs = 0L
+                    )
+                }
+                _profile.value = store.current().toSocialProfile(isLocalOnly = false)
+                memoryFriendsCache = null
+                synchronized(memoryWorldCache) { memoryWorldCache.clear() }
+                refreshBackendStatus(uidOverride = authUid, clearError = true)
+            }.onFailure {
+                recordBackendError(it)
+                crashReporter?.recordNonFatal(it)
+            }
+        }
+    }
+
     private fun queuePendingBest(
         cur: SocialLocalState,
         score: Int,

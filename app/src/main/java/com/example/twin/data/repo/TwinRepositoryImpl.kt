@@ -209,6 +209,10 @@ class TwinRepositoryImpl(
         }
     }
 
+    override suspend fun getBestClaimableLegacyRun(): Pair<Int, Long>? = withContext(Dispatchers.IO) {
+        db.runDao().getBestClaimableLegacyRun()?.let { it.score to it.durationMs }
+    }
+
     override suspend fun resetLocalProgress() = withContext(Dispatchers.IO) {
         db.withTransaction {
             db.runDao().clearAll()
