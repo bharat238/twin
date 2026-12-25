@@ -155,19 +155,22 @@ fun MenuScreen(
             didInitialStart = true
             return@LifecycleEventEffect
         }
-        if (socialProfile != null && container.socialBackend.isAvailable) {
+        if (!settings.isGuestMode && container.socialBackend.isAvailable) {
             scope.launch {
-                val (res, rival) = coroutineScope {
-                    val flushDef = async { container.socialBackend.flushPendingBest() }
-                    val reqDef = async { container.socialBackend.loadFriendRequests(forceRefresh = false) }
-                    val chDef = async { container.socialBackend.loadIncomingChallenges(forceRefresh = false) }
-                    val rivalDef = async { container.socialBackend.bestFriendRival(profile.bestScore) }
-                    flushDef.await()
-                    chDef.await()
-                    reqDef.await() to rivalDef.await()
+                container.socialBackend.retryCloudBestRestoreIfNeeded()
+                if (socialProfile != null) {
+                    val (res, rival) = coroutineScope {
+                        val flushDef = async { container.socialBackend.flushPendingBest() }
+                        val reqDef = async { container.socialBackend.loadFriendRequests(forceRefresh = false) }
+                        val chDef = async { container.socialBackend.loadIncomingChallenges(forceRefresh = false) }
+                        val rivalDef = async { container.socialBackend.bestFriendRival(profile.bestScore) }
+                        flushDef.await()
+                        chDef.await()
+                        reqDef.await() to rivalDef.await()
+                    }
+                    challengeOffline = res.isFailure
+                    rivalPrompt = rival
                 }
-                challengeOffline = res.isFailure
-                rivalPrompt = rival
             }
         }
     }
@@ -176,15 +179,18 @@ fun MenuScreen(
         if (nowDate != todayDate) {
             todayDate = nowDate
         }
-        if (didInitialStart && socialProfile != null && container.socialBackend.isAvailable) {
+        if (didInitialStart && !settings.isGuestMode && container.socialBackend.isAvailable) {
             scope.launch {
-                val rival = coroutineScope {
-                    val chDef = async { container.socialBackend.loadIncomingChallenges(forceRefresh = false) }
-                    val rivalDef = async { container.socialBackend.bestFriendRival(profile.bestScore) }
-                    chDef.await()
-                    rivalDef.await()
+                container.socialBackend.retryCloudBestRestoreIfNeeded()
+                if (socialProfile != null) {
+                    val rival = coroutineScope {
+                        val chDef = async { container.socialBackend.loadIncomingChallenges(forceRefresh = false) }
+                        val rivalDef = async { container.socialBackend.bestFriendRival(profile.bestScore) }
+                        chDef.await()
+                        rivalDef.await()
+                    }
+                    rivalPrompt = rival
                 }
-                rivalPrompt = rival
             }
         }
     }
@@ -215,7 +221,10 @@ fun MenuScreen(
         }
     }
 
-    LaunchedEffect(socialProfile?.uid) {
+    LaunchedEffect(settings.isGuestMode, socialProfile?.uid) {
+        if (!settings.isGuestMode && container.socialBackend.isAvailable) {
+            container.socialBackend.retryCloudBestRestoreIfNeeded()
+        }
         if (socialProfile != null && container.socialBackend.isAvailable) {
             val legacyRun = container.twinRepository.getBestClaimableLegacyRun()
             if (legacyRun != null) {

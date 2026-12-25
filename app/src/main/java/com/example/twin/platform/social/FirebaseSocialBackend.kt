@@ -82,7 +82,8 @@ class FirebaseSocialBackend(
     private val context: Context,
     private val store: SocialStore,
     private val crashReporter: CrashReporter? = null,
-    private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null
+    private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null,
+    private val onCloudBestRestored: (suspend (Int) -> Unit)? = null
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = true
@@ -95,6 +96,8 @@ class FirebaseSocialBackend(
     private var lastBackendError: String? = null
     @Volatile
     private var lastSuccessfulReadAtMs: Long? = null
+    @Volatile
+    private var cloudBestRestorePending: Boolean = false
     private var lastWriteAtMs = 0L
     private val searchTimestampsMs = ArrayDeque<Long>()
     private var memoryFriendsCache: FriendsLeaderboardSnapshot? = null
@@ -239,16 +242,57 @@ class FirebaseSocialBackend(
                     if (!cur.hasProfile() && linked) {
                         val remoteSnap = runCatching {
                             db().collection("users").document(authUser.uid).get().await()
+                        }.onFailure { err ->
+                            cloudBestRestorePending = true
+                            recordBackendError(err)
+                            crashReporter?.recordNonFatal(err)
                         }.getOrNull()
-                        if (remoteSnap != null && remoteSnap.exists()) {
-                            hydrateFromCloudDocLocked(authUser.uid, remoteSnap, isGoogleLinked = true)
-                            cur = store.current()
-                            shouldRefreshSocial = true
+                        if (remoteSnap != null) {
+                            if (remoteSnap.exists()) {
+                                hydrateFromCloudDocLocked(authUser.uid, remoteSnap, isGoogleLinked = true)
+                                cur = store.current()
+                                shouldRefreshSocial = true
+                            } else {
+                                cloudBestRestorePending = false
+                            }
                         }
+                    } else if (cur.hasProfile() && linked) {
+                        // Repair already-affected phones immediately from local store even when offline.
+                        if (cur.best > 0) {
+                            onCloudBestRestored?.invoke(cur.best)
+                        }
+                        if (cur.legacyClaimUid.isBlank()) {
+                            store.update { it.copy(legacyClaimUid = it.legacyClaimUid.ifBlank { authUser.uid }) }
+                            cur = store.current()
+                        }
+                        val remoteSnap = runCatching {
+                            db().collection("users").document(authUser.uid).get().await()
+                        }.onFailure { err ->
+                            cloudBestRestorePending = true
+                            recordBackendError(err)
+                            crashReporter?.recordNonFatal(err)
+                        }.getOrNull()
+                        if (remoteSnap != null) {
+                            if (remoteSnap.exists()) {
+                                syncRemoteBestFromSnapLocked(authUser.uid, remoteSnap)
+                                cur = store.current()
+                                recordBackendReadSuccess(uidOverride = authUser.uid)
+                            } else {
+                                cloudBestRestorePending = false
+                            }
+                        }
+                        runCatching { syncRemoteBlockedUids(authUser.uid) }
                     } else if (cur.hasProfile()) {
                         runCatching { syncRemoteBlockedUids(authUser.uid) }
                     }
+                } else if (cur.hasProfile() && cur.isGoogleLinked && cur.best > 0) {
+                    onCloudBestRestored?.invoke(cur.best)
                 }
+            } else if (cur.isGoogleLinked) {
+                if (cur.hasProfile() && cur.best > 0) {
+                    onCloudBestRestored?.invoke(cur.best)
+                }
+                cloudBestRestorePending = true
             }
             _profile.value = cur.toSocialProfile(isLocalOnly = false)
             _pendingRequestCount.value = cur.pendingRequestCount
@@ -265,6 +309,51 @@ class FirebaseSocialBackend(
         if (shouldRefreshSocial) {
             refreshAllSocialDataBestEffort()
         }
+    }
+
+    override suspend fun retryCloudBestRestoreIfNeeded(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!cloudBestRestorePending) return@withContext Result.success(Unit)
+        var shouldRefreshSocial = false
+        val outcome = mutex.withLock {
+            if (!cloudBestRestorePending) return@withLock Result.success(Unit)
+            if (!ensureFirebaseReady()) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Online features unavailable"))
+            }
+            val authUser = runCatching { auth().currentUser }.getOrNull()
+                ?: return@withLock Result.success(Unit).also { cloudBestRestorePending = false }
+            val linked = authUser.providerData.any { it.providerId == GoogleAuthProvider.PROVIDER_ID }
+            if (!linked) {
+                cloudBestRestorePending = false
+                return@withLock Result.success(Unit)
+            }
+            val cur = store.current()
+            if (cur.uid.isNotBlank() && authUser.uid != cur.uid) {
+                cloudBestRestorePending = false
+                return@withLock Result.success(Unit)
+            }
+            return@withLock runCatching {
+                val snap = db().collection("users").document(authUser.uid).get().await()
+                if (snap.exists()) {
+                    if (!cur.hasProfile()) {
+                        hydrateFromCloudDocLocked(authUser.uid, snap, isGoogleLinked = true)
+                        shouldRefreshSocial = true
+                    } else {
+                        syncRemoteBestFromSnapLocked(authUser.uid, snap)
+                    }
+                } else {
+                    cloudBestRestorePending = false
+                }
+                recordBackendReadSuccess(uidOverride = authUser.uid)
+            }.onFailure { err ->
+                cloudBestRestorePending = true
+                recordBackendError(err)
+                crashReporter?.recordNonFatal(err)
+            }
+        }
+        if (shouldRefreshSocial) {
+            refreshAllSocialDataBestEffort()
+        }
+        outcome
     }
 
     private suspend fun syncRemoteBlockedUids(uid: String) {
@@ -1201,6 +1290,7 @@ class FirebaseSocialBackend(
                 friendUids = mergedFriends,
                 squadIds = mergedSquads,
                 seenLocalProfileNotice = true,
+                legacyClaimUid = cur.legacyClaimUid.ifBlank { if (isGoogleLinked) uid else "" },
                 isGoogleLinked = isGoogleLinked
             )
         }
@@ -1208,7 +1298,30 @@ class FirebaseSocialBackend(
         _profile.value = latest.toSocialProfile(isLocalOnly = false)
         memoryFriendsCache = null
         memoryRequestsCache = null
+        cloudBestRestorePending = false
+        if (isGoogleLinked && raw.best > 0) {
+            onCloudBestRestored?.invoke(raw.best)
+        }
         refreshBackendStatus(uidOverride = uid, clearError = true)
+    }
+
+    private suspend fun syncRemoteBestFromSnapLocked(uid: String, userSnap: DocumentSnapshot) {
+        val remoteBest = (userSnap.getLong("best") ?: 0L).toInt().coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+        val remoteDur = (userSnap.getLong("bestDurationMs") ?: 0L).coerceAtLeast(0L)
+        val remoteBestAt = (userSnap.getLong("bestAtMs") ?: 0L).coerceAtLeast(0L)
+        store.update { cur ->
+            cur.copy(
+                best = maxOf(cur.best, remoteBest),
+                bestDurationMs = if (remoteBest > cur.best && remoteDur > 0L) remoteDur else cur.bestDurationMs,
+                bestAtMs = if (remoteBest > cur.best && remoteBestAt > 0L) remoteBestAt else cur.bestAtMs,
+                legacyClaimUid = cur.legacyClaimUid.ifBlank { uid }
+            )
+        }
+        _profile.value = store.current().toSocialProfile(isLocalOnly = false)
+        cloudBestRestorePending = false
+        if (remoteBest > 0) {
+            onCloudBestRestored?.invoke(remoteBest)
+        }
     }
 
     private suspend fun refreshAllSocialDataBestEffort() {
@@ -1222,6 +1335,7 @@ class FirebaseSocialBackend(
         memoryFriendsCache = null
         memoryWorldCache.clear()
         memoryRequestsCache = null
+        cloudBestRestorePending = false
         _profile.value = null
         _pendingInvite.value = null
         _activeChallenge.value = null

@@ -150,6 +150,12 @@ fun OrbAvatarCircle(
     }
 }
 
+private suspend fun clearGuestModeIfNeeded(container: AppContainer) {
+    container.settingsRepository.update { cur ->
+        if (cur.isGuestMode) cur.copy(accountOnboardingDone = true, isGuestMode = false) else cur
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateProfileBottomSheet(
@@ -238,14 +244,17 @@ fun CreateProfileForm(
                             googleBusy = false
                             when (res) {
                                 is GoogleSignInResult.LinkedExistingProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     onRestored?.invoke(res.profile.name) ?: onCreated()
                                 }
                                 is GoogleSignInResult.RestoredProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     onRestored?.invoke(res.profile.name) ?: onCreated()
                                 }
                                 is GoogleSignInResult.NeedsNewProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     googleConnectedNeedsProfile = true
                                 }
                                 is GoogleSignInResult.CollisionNeedsSwitch -> {
@@ -455,6 +464,7 @@ fun CreateProfileForm(
                     )
                     submitting = false
                     res.onSuccess {
+                        clearGuestModeIfNeeded(container)
                         container.audioEngine.playUnlock()
                         onCreated()
                     }.onFailure { err ->
@@ -492,14 +502,17 @@ fun CreateProfileForm(
                             googleBusy = false
                             when (res) {
                                 is GoogleSignInResult.RestoredProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     onRestored?.invoke(res.profile.name) ?: onCreated()
                                 }
                                 is GoogleSignInResult.LinkedExistingProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     onRestored?.invoke(res.profile.name) ?: onCreated()
                                 }
                                 is GoogleSignInResult.NeedsNewProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     googleConnectedNeedsProfile = true
                                 }
                                 is GoogleSignInResult.CollisionNeedsSwitch -> Unit
@@ -583,17 +596,21 @@ fun ProfileScreen(
                             googleBusy = false
                             when (res) {
                                 is GoogleSignInResult.LinkedExistingProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     googleNotice = context.getString(R.string.google_account_linked_success, res.profile.name)
                                 }
                                 is GoogleSignInResult.RestoredProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     restoredBannerMessage = context.getString(R.string.google_account_restored_banner, res.profile.name)
                                 }
                                 is GoogleSignInResult.CollisionNeedsSwitch -> {
                                     collisionPrompt = res
                                 }
-                                is GoogleSignInResult.NeedsNewProfile -> Unit
+                                is GoogleSignInResult.NeedsNewProfile -> {
+                                    clearGuestModeIfNeeded(container)
+                                }
                             }
                         }
                         .onFailure { err ->
@@ -1119,10 +1136,12 @@ fun ProfileScreen(
                             googleBusy = false
                             when (res) {
                                 is GoogleSignInResult.RestoredProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     restoredBannerMessage = context.getString(R.string.google_account_restored_banner, res.profile.name)
                                 }
                                 is GoogleSignInResult.LinkedExistingProfile -> {
+                                    clearGuestModeIfNeeded(container)
                                     container.audioEngine.playUnlock()
                                     googleNotice = context.getString(R.string.google_account_linked_success, res.profile.name)
                                 }

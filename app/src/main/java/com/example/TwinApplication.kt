@@ -5,6 +5,7 @@ import com.example.twin.di.AppContainer
 import com.example.twin.platform.notifications.TwinNotificationHelper
 import com.example.twin.platform.social.InstallReferrerHelper
 import com.google.android.gms.games.PlayGamesSdk
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 open class TwinApplication : Application() {
@@ -37,11 +38,18 @@ open class TwinApplication : Application() {
             container.syncReminderSchedule(socialState.notificationsEnabled)
         }
         container.ioScope.launch {
-            container.socialBackend.restoreLocalSession()
+            val isGuest = runCatching {
+                container.settingsRepository.settings.first().isGuestMode
+            }.getOrDefault(false)
+            val preState = container.socialStore.current()
+            val trueGuest = isGuest && !preState.hasProfile() && !preState.isGoogleLinked
+            if (!trueGuest) {
+                container.socialBackend.restoreLocalSession()
+            }
             container.recordAppOpenedToday()
 
             val socialState = container.socialStore.current()
-            if (socialState.hasProfile()) {
+            if (!trueGuest && socialState.hasProfile()) {
                 container.socialBackend.flushPendingBest()
             }
             if (!socialState.installReferrerChecked) {

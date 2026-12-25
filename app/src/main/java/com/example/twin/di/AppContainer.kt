@@ -101,17 +101,22 @@ class AppContainer(
         val milestoneHook: suspend (Int) -> Boolean = { wins ->
             twinRepository.syncChallengeWinMilestone(wins)
         }
+        val restoreBestHook: suspend (Int) -> Unit = { cloudBest ->
+            twinRepository.restoreBestScore(cloudBest)
+        }
         when {
             useRealSocial -> FirebaseSocialBackend(
                 context = appContext,
                 store = socialStore,
                 crashReporter = crashReporter,
-                onChallengeWinMilestone = milestoneHook
+                onChallengeWinMilestone = milestoneHook,
+                onCloudBestRestored = restoreBestHook
             )
             isReleaseBuild -> UnavailableSocialBackend(store = socialStore)
             else -> FakeSocialBackend(
                 store = socialStore,
-                onChallengeWinMilestone = milestoneHook
+                onChallengeWinMilestone = milestoneHook,
+                onCloudBestRestored = restoreBestHook
             )
         }
     }

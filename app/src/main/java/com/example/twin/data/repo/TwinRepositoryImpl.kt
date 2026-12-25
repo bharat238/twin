@@ -209,6 +209,18 @@ class TwinRepositoryImpl(
         }
     }
 
+    override suspend fun restoreBestScore(cloudBest: Int) = withContext(Dispatchers.IO) {
+        val safeCloudBest = clampStoredScore(cloudBest, "restoreBestScore")
+        db.withTransaction {
+            val profileRow = db.profileDao().get() ?: ProfileEntity()
+            val localBest = clampStoredScore(profileRow.bestScore, "profile.bestScore")
+            val merged = max(localBest, safeCloudBest)
+            if (merged != profileRow.bestScore) {
+                db.profileDao().upsert(profileRow.copy(bestScore = merged))
+            }
+        }
+    }
+
     override suspend fun getBestClaimableLegacyRun(): Pair<Int, Long>? = withContext(Dispatchers.IO) {
         db.runDao().getBestClaimableLegacyRun()?.let { it.score to it.durationMs }
     }

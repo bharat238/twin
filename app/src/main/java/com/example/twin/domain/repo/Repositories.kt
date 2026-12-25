@@ -37,6 +37,7 @@ interface TwinRepository {
     suspend fun equipOrbSkin(orbId: String)
     suspend fun syncChallengeWinMilestone(totalWins: Int): Boolean
     suspend fun addGiftCoins(amount: Int): Int
+    suspend fun restoreBestScore(cloudBest: Int) = Unit
     suspend fun getBestClaimableLegacyRun(): Pair<Int, Long>? = null
     suspend fun resetLocalProgress()
 }

@@ -116,7 +116,8 @@ class FakeSocialBackend(
     private val store: SocialStore = InMemorySocialStore(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null,
-    val world: FakeSocialWorld = FakeSocialWorld()
+    val world: FakeSocialWorld = FakeSocialWorld(),
+    private val onCloudBestRestored: (suspend (Int) -> Unit)? = null
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = false
@@ -136,6 +137,8 @@ class FakeSocialBackend(
 
     private var lastBackendError: String? = null
     private var lastSuccessfulReadAtMs: Long? = null
+    @Volatile
+    private var cloudBestRestorePending: Boolean = false
 
     private val mutex get() = world.mutex
 
@@ -276,7 +279,28 @@ class FakeSocialBackend(
 
     override suspend fun restoreLocalSession() {
         mutex.withLock {
-            val cur = store.current()
+            var cur = store.current()
+            if (cur.isGoogleLinked && cur.uid.isNotBlank()) {
+                if (cur.hasProfile() && cur.best > 0) {
+                    onCloudBestRestored?.invoke(cur.best)
+                }
+                if (simulateNetworkError) {
+                    cloudBestRestorePending = true
+                    updateBackendStatus(uid = cur.uid, error = "Offline")
+                } else {
+                    val cloudPlayer = usersByUid[cur.uid]
+                    if (cloudPlayer != null) {
+                        if (!cur.hasProfile()) {
+                            hydrateFromWorldLocked(cur.uid, cloudPlayer, isGoogleLinked = true)
+                        } else {
+                            syncRemoteBestFromWorldLocked(cur.uid, cloudPlayer)
+                        }
+                        cur = store.current()
+                    } else {
+                        cloudBestRestorePending = false
+                    }
+                }
+            }
             val prof = cur.toSocialProfile(isLocalOnly = true)
             _profile.value = prof
             _pendingRequestCount.value = cur.pendingRequestCount
@@ -318,6 +342,51 @@ class FakeSocialBackend(
             }
             refreshIncomingChallengeCount(cur.challengesCache, cur.uid, nowMs())
             updateBackendStatus(uid = prof?.uid ?: cur.uid)
+        }
+    }
+
+    override suspend fun retryCloudBestRestoreIfNeeded(): Result<Unit> {
+        if (!cloudBestRestorePending) return Result.success(Unit)
+        return mutex.withLock {
+            if (!cloudBestRestorePending) return@withLock Result.success(Unit)
+            val cur = store.current()
+            if (!cur.isGoogleLinked || cur.uid.isBlank()) {
+                cloudBestRestorePending = false
+                return@withLock Result.success(Unit)
+            }
+            if (simulateNetworkError) {
+                updateBackendStatus(uid = cur.uid, error = "Offline")
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+            }
+            val cloudPlayer = usersByUid[cur.uid]
+            if (cloudPlayer != null) {
+                if (!cur.hasProfile()) {
+                    hydrateFromWorldLocked(cur.uid, cloudPlayer, isGoogleLinked = true)
+                } else {
+                    syncRemoteBestFromWorldLocked(cur.uid, cloudPlayer)
+                }
+            } else {
+                cloudBestRestorePending = false
+            }
+            recordSuccessfulRead(cur.uid, nowMs())
+            Result.success(Unit)
+        }
+    }
+
+    private suspend fun syncRemoteBestFromWorldLocked(uid: String, cloud: RawSocialPlayer) {
+        val remoteBest = cloud.best.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+        store.update { cur ->
+            cur.copy(
+                best = maxOf(cur.best, remoteBest),
+                bestDurationMs = if (remoteBest > cur.best && cloud.bestDurationMs > 0L) cloud.bestDurationMs else cur.bestDurationMs,
+                bestAtMs = if (remoteBest > cur.best && cloud.bestAtMs > 0L) cloud.bestAtMs else cur.bestAtMs,
+                legacyClaimUid = cur.legacyClaimUid.ifBlank { uid }
+            )
+        }
+        _profile.value = store.current().toSocialProfile(isLocalOnly = true)
+        cloudBestRestorePending = false
+        if (remoteBest > 0) {
+            onCloudBestRestored?.invoke(remoteBest)
         }
     }
 
@@ -847,6 +916,7 @@ class FakeSocialBackend(
     private fun clearInMemoryStateLocked() {
         memoryFriendsCache = null
         memoryWorldCache.clear()
+        cloudBestRestorePending = false
         _profile.value = null
         _pendingInvite.value = null
         _activeChallenge.value = null
@@ -1000,11 +1070,16 @@ class FakeSocialBackend(
                 friendUids = mergedFriends,
                 squadIds = mergedSquads,
                 seenLocalProfileNotice = true,
+                legacyClaimUid = cur.legacyClaimUid.ifBlank { if (isGoogleLinked) uid else "" },
                 isGoogleLinked = isGoogleLinked
             )
         }
         _profile.value = store.current().toSocialProfile(isLocalOnly = true)
         memoryFriendsCache = null
+        cloudBestRestorePending = false
+        if (isGoogleLinked && cloud.best > 0) {
+            onCloudBestRestored?.invoke(cloud.best)
+        }
         updateBackendStatus(uid = uid, clearError = true)
     }
 
