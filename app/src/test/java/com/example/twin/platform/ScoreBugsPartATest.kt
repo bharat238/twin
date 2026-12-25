@@ -100,6 +100,46 @@ class ScoreBugsPartATest {
     }
 
     @Test
+    fun `backing out before creating profile keeps local best runs and pre-sign-in best unlinked`() = runBlocking {
+        val world = FakeSocialWorld()
+        val store = InMemorySocialStore()
+        var clearedCalls = 0
+        val backend = FakeSocialBackend(
+            store = store,
+            world = world,
+            onCloudBestRestored = { repo.restoreBestScore(it) },
+            onLocalIdentityCleared = {
+                clearedCalls++
+                repo.clearScoreAndRuns()
+            }
+        )
+        val validHash = "b".repeat(64)
+
+        playRun("pre_r1", score = 95, durationMs = 45_000L)
+        assertTrue(backend.submitBest(score = 95, lifetimeRuns = 1, durationMs = 45_000L, runHash = validHash).isSuccess)
+        assertEquals(95, db.profileDao().get()!!.bestScore)
+        assertEquals(1, db.runDao().count())
+        assertEquals(95, store.current().preProfileBestScore)
+
+        // Start Google sign-in for a brand-new account (NeedsNewProfile, no profile created yet).
+        val signInRes = backend.signInOrLinkWithGoogle("tok_backout").getOrThrow()
+        assertTrue(signInRes is com.example.twin.domain.social.GoogleSignInResult.NeedsNewProfile)
+        val abandonedUid = (signInRes as com.example.twin.domain.social.GoogleSignInResult.NeedsNewProfile).uid
+
+        // User backs out from Google profile step -> calls signOutSocial().
+        assertTrue(backend.signOutSocial().isSuccess)
+
+        assertEquals(0, clearedCalls)
+        assertEquals(95, db.profileDao().get()!!.bestScore)
+        assertEquals(1, db.runDao().count())
+        assertEquals(95, store.current().preProfileBestScore)
+        assertEquals(validHash, store.current().preProfileBestRunHash)
+        assertEquals("", store.current().legacyClaimUid)
+        assertEquals("", store.current().pendingBestUid)
+        assertFalse(world.usersByUid.containsKey(abandonedUid))
+    }
+
+    @Test
     fun `A1 deleteProfile clears Room best score and run rows while keeping coins and skins`() = runBlocking {
         val world = FakeSocialWorld()
         val store = InMemorySocialStore()

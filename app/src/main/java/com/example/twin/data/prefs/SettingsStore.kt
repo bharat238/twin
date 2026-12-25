@@ -258,33 +258,29 @@ class SettingsStore internal constructor(
 
     override suspend fun update(transform: (GameSettings) -> GameSettings) {
         withContext(ioDispatcher) {
-            var curState: GameSettings? = null
-            var nextState: GameSettings? = null
-            var didWrite = false
-            val committedPrefs = dataStore.edit { prefs ->
-                val cur = resolveCurrent(prefs)
-                val next = normalizeForWrite(transform(cur))
-                curState = cur
-                nextState = next
-                if (next != cur) {
-                    didWrite = true
-                    writeChangedSettings(prefs, cur, next)
+            decodeMutex.withLock {
+                var curState: GameSettings? = null
+                var nextState: GameSettings? = null
+                var didWrite = false
+                val committedPrefs = dataStore.edit { prefs ->
+                    val cur = resolveCurrent(prefs)
+                    val next = normalizeForWrite(transform(cur))
+                    curState = cur
+                    nextState = next
+                    if (next != cur) {
+                        didWrite = true
+                        writeChangedSettings(prefs, cur, next)
+                    }
                 }
-            }
-            if (didWrite && nextState != null) {
-                decodeMutex.withLock {
+                if (didWrite && nextState != null) {
                     lastWriteEpoch.incrementAndGet()
                     cachedPrefs = committedPrefs
                     cachedSettings = nextState
                     stateFlow.value = nextState
-                }
-            } else if (curState != null && stateFlow.value == null) {
-                decodeMutex.withLock {
-                    if (stateFlow.value == null) {
-                        cachedPrefs = committedPrefs
-                        cachedSettings = curState
-                        stateFlow.value = curState
-                    }
+                } else if (curState != null && stateFlow.value == null) {
+                    cachedPrefs = committedPrefs
+                    cachedSettings = curState
+                    stateFlow.value = curState
                 }
             }
         }
@@ -308,9 +304,9 @@ class SettingsStore internal constructor(
 
     override suspend fun resetAll() {
         withContext(ioDispatcher) {
-            val committedPrefs = dataStore.edit { it.clear() }
-            val cleared = GameSettings()
             decodeMutex.withLock {
+                val committedPrefs = dataStore.edit { it.clear() }
+                val cleared = GameSettings()
                 lastWriteEpoch.incrementAndGet()
                 cachedPrefs = committedPrefs
                 cachedSettings = cleared

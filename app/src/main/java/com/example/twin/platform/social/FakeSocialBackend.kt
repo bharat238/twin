@@ -1190,8 +1190,9 @@ class FakeSocialBackend(
         mutex.withLock {
             runCatching { clearDeviceCredentialState?.invoke() }
             val latest = store.current()
+            val hadProfile = before.hasProfile() || latest.hasProfile()
             val uid = latest.uid
-            if (latest.pendingBestScore > 0 && uid.isNotBlank() &&
+            if (hadProfile && latest.pendingBestScore > 0 && uid.isNotBlank() &&
                 (latest.pendingBestUid.isBlank() || latest.pendingBestUid == uid)
             ) {
                 store.update { it.copy(pendingBestUid = uid) }
@@ -1201,7 +1202,9 @@ class FakeSocialBackend(
             }
             clearInMemoryStateLocked()
             store.clearIdentityAndCaches()
-            onLocalIdentityCleared?.invoke()
+            if (hadProfile) {
+                onLocalIdentityCleared?.invoke()
+            }
             updateBackendStatus(uid = null, clearError = true)
             Result.success(Unit)
         }

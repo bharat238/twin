@@ -1336,10 +1336,11 @@ class FirebaseSocialBackend(
             mutex.withLock {
                 runCatching { clearDeviceCredentialState?.invoke() }
                 val latest = store.current()
+                val hadProfile = before.hasProfile() || latest.hasProfile()
                 val uid = latest.uid.ifBlank {
                     if (ensureFirebaseReady()) auth().currentUser?.uid.orEmpty() else ""
                 }
-                if (latest.pendingBestScore > 0 && latest.uid.isNotBlank() &&
+                if (hadProfile && latest.pendingBestScore > 0 && latest.uid.isNotBlank() &&
                     (latest.pendingBestUid.isBlank() || latest.pendingBestUid == latest.uid)
                 ) {
                     store.update { it.copy(pendingBestUid = latest.uid) }
@@ -1359,7 +1360,9 @@ class FirebaseSocialBackend(
                 }
                 clearInMemoryStateLocked()
                 store.clearIdentityAndCaches()
-                onLocalIdentityCleared?.invoke()
+                if (hadProfile) {
+                    onLocalIdentityCleared?.invoke()
+                }
                 refreshBackendStatus(uidOverride = null, clearError = true)
                 Result.success(Unit)
             }
