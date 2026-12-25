@@ -146,6 +146,20 @@
     <string name="settings_privacy_policy">Privacy Policy</string>
     <string name="settings_data">Local Data</string>
     <string name="settings_reset_progress">Reset Local Progress</string>
+    <string name="settings_help_haptics">Tap vibration during play.</string>
+    <string name="settings_help_input_mode">Absolute follows your finger; Relative moves as you drag.</string>
+    <string name="settings_help_sensitivity">Controls how far the orbs move when you drag.</string>
+    <string name="settings_help_left_handed">Swaps touch sides for left-handed play.</string>
+    <string name="settings_help_hud_scale">Changes score text size during a run.</string>
+    <string name="settings_help_reduced_motion">Turns down flashes and screen shake.</string>
+    <string name="settings_help_colorblind">Uses higher-contrast orb colours.</string>
+    <string name="settings_help_near_miss_fx">Shows extra sparks when you pass close.</string>
+    <string name="settings_help_discoverable">Lets other players find your nickname in search.</string>
+    <string name="settings_help_world_board">Shows your nickname and best score on the World Board.</string>
+    <string name="settings_help_notif_master">Turns friend, challenge, and reminder alerts on or off.</string>
+    <string name="settings_help_reset">Clears local progress on this device.</string>
+    <string name="settings_reset_dialog_body_1">Coins and orb skins are erased for good on this device. If you are signed in with Google, your cloud best score will come back.</string>
+    <string name="settings_reset_dialog_body_2">Coins and orb skins cannot be recovered once erased. A signed-in player\'s cloud best score will come back when you reconnect.</string>
     <string name="settings_about">About</string>
     <string name="settings_age_notice">Twin is for players aged 13 and over.</string>
     <string name="share_chooser_title">Share Score</string>
@@ -411,7 +425,7 @@
     <string name="player_detail_request_pending">Request pending</string>
     <string name="player_detail_already_friends">Already friends</string>
     <string name="player_detail_you">You</string>
-    <string name="settings_privacy_summary_body">Twin is for players aged 13 and over. Your game scores, coins, orb skins, and preferences are stored locally on your device (coins and orb unlocks always stay on this phone). Creating an optional Player Profile stores your chosen nickname, orb avatar, selected country flag, discoverability setting, random invite codes, scores, friends, squads, and challenges in Firebase using an anonymous ID or optional Sign in with Google (for cross-reinstall backup — Twin never reads or stores your Google email or photo). Sign Out clears this phone while keeping cloud backup; Delete My Profile permanently erases cloud profile data. World ranking uses Google Play Games Services when signed in; Google AdMob, UMP, Play Install Referrer, and Play Billing handle ads, invite links, and purchases per Google Play policies.</string>
+    <string name="settings_privacy_summary_body">• Ages 13+ only.\n• Guest mode keeps scores, coins, skins, and settings on this device only.\n• Google sign-in uses Firebase Authentication (which stores Google account details like email and name, though Twin does not show them or save them in Firestore) to sync your nickname, orb, country, scores, friends, squads, and challenges.\n• Others can see your nickname, orb, country, scores, and friend code. Coins and skins always stay on your phone.\n• AdMob/UMP handle ads and consent, Play Billing handles purchases, Play Install Referrer handles invite links, and FCM stores an optional push token if notifications are on.\n• Crash reporting is disabled in this build (no-op reporter).\n• Delete My Profile removes your cloud profile, friend requests, gifts, and outgoing challenges, and anonymises incoming challenges (other players\' challenge attempts and abuse reports may stay as minimal records). Email mrbharat.238@gmail.com to request deletion.</string>
 
     <!-- Score Beating (M3) -->
     <string name="rival_hud_target">NEXT: %1$s %2$d</string>

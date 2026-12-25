@@ -194,7 +194,7 @@ internal fun LazyListScope.worldLeaderboardLazyItems(
         )
     }
 
-    if (!showCommunityWorldBoard || GamesIds.isConfigured()) {
+    if (GamesIds.isConfigured()) {
         item(key = "pgs_span_selector", contentType = "lb_selector") {
             TwinSegmentedControl(
                 options = listOf(
@@ -583,7 +583,7 @@ fun WorldLeaderboardBody(
             )
         }
 
-        if (!showCommunityWorldBoard || GamesIds.isConfigured()) {
+        if (GamesIds.isConfigured()) {
             TwinSegmentedControl(
                 options = listOf(
                     LeaderboardSpan.ALL_TIME to stringResource(R.string.lb_tab_all_time),

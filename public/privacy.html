@@ -45,7 +45,6 @@
     }
     h1 { margin-top: 0; font-size: 1.85rem; line-height: 1.25; }
     h2 { margin-top: 2rem; font-size: 1.25rem; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
-    h3 { margin-top: 1.25rem; font-size: 1.05rem; }
     p, li { color: var(--text); }
     ul { padding-left: 1.4rem; }
     li { margin-bottom: 0.45rem; }
@@ -56,8 +55,15 @@
       font-size: 0.9em;
     }
     a { color: var(--accent); }
-    .meta { color: var(--muted); font-size: 0.95rem; margin-bottom: 1.5rem; }
+    .meta { color: var(--muted); font-size: 0.95rem; margin-bottom: 1.25rem; }
     .meta p { margin: 0.2rem 0; color: var(--muted); }
+    .summary {
+      background: var(--code-bg);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      padding: 14px 18px;
+      margin: 1rem 0 1.5rem;
+    }
     footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.9rem; color: var(--muted); }
   </style>
 </head>
@@ -65,101 +71,86 @@
   <main>
     <h1>Privacy Policy — Twin</h1>
     <div class="meta">
-      <p><strong>Effective Date:</strong> <code>[EFFECTIVE DATE]</code></p>
-      <p><strong>Developer:</strong> <code>[DEVELOPER NAME]</code></p>
-      <p><strong>Contact:</strong> <code>[CONTACT EMAIL]</code></p>
+      <p><strong>Effective date:</strong> 25 December 2026</p>
+      <p><strong>Developer:</strong> Bharat Harijan</p>
+      <p><strong>Contact email:</strong> <a href="mailto:mrbharat.238@gmail.com">mrbharat.238@gmail.com</a></p>
     </div>
 
-    <p>Twin is a mirrored one-finger arcade game with optional friends, squads, and score challenges. We do not sell your personal information.</p>
-    <p><strong>Twin is for players aged 13 and over.</strong> It is not directed at children under 13 (or under the applicable age of digital consent in your region), and we do not knowingly collect personal information from children.</p>
+    <div class="summary">
+      <p><strong>Short summary:</strong> Twin is a mirrored one-finger arcade game for players aged 13 and over. You can play as a guest with everything saved only on your phone. If you sign in with Google to use friends, squads, and challenges, your profile and scores are saved in Firebase. We do not sell your personal information.</p>
+    </div>
 
-    <h2>1. Data Stored Locally on Your Device</h2>
-    <p>Twin stores gameplay and preference data locally using Android Room (<code>twin.db</code>) and Jetpack DataStore:</p>
+    <h2>Guest vs Google account</h2>
     <ul>
-      <li>Best score, challenge win count, total passes/runs/play time, and recent run scores (pruned locally to the top/recent 50 runs).</li>
-      <li><strong>Virtual coin balance and unlocked/equipped orb skins</strong> (including milestone unlocks such as <strong>Rival Slayer</strong>; virtual cosmetic items only with zero monetary value). <strong>Coins and unlocked orbs always stay on this phone</strong> and are never synced to the social cloud database.</li>
-      <li>Gameplay, audio, haptic, control, accessibility, and reminder settings.</li>
-      <li>Social profile cache (excluded from Android Auto Backup so stale identities do not transfer across devices unexpectedly).</li>
-      <li>Cached offline Google Play Billing entitlement state (<code>ad_free_monthly</code> / <code>ad_free_lifetime</code>), including a short SHA-256 hash of the purchase token for local state reconciliation.</li>
-    </ul>
-    <p>You can erase local gameplay progress at any time via <strong>Settings &rarr; Reset Local Progress</strong>, or delete all local data by uninstalling Twin.</p>
-
-    <h2>2. Optional Social Profile &amp; Google Sign-In Recovery (Friends, Squads &amp; Challenges)</h2>
-    <ul>
-      <li>Creating a <strong>Player Profile</strong> is <strong>optional</strong> and is never required to play solo (<strong>Play</strong> works completely offline and without an account).</li>
-      <li>You can create a profile with <strong>Firebase Anonymous Authentication</strong>, or optionally use <strong>Sign in with Google</strong> (via Android Jetpack Credential Manager and Firebase Authentication) so your profile, friends, squads, and challenges survive app reinstalls:
-        <ul>
-          <li><strong>What Google Sign-In does:</strong> Twin requests a Google ID token solely to sign into or link your <strong>Firebase Authentication</strong> account (preserving your existing UID when linking an anonymous profile). If your Google account already has a separate Twin profile, Twin asks before switching and never merges profiles silently.</li>
-          <li><strong>What Twin does NOT read or store:</strong> Twin's application code and Firestore documents never read, request, or store your Google email address, legal name, phone number, contacts list, precise GPS location, or Google profile photo. Firebase Authentication processes the Google ID token strictly to verify your account identity (<code>uid</code>).</li>
-        </ul>
-      </li>
-      <li>Inside <strong>Cloud Firestore</strong> (protected by <strong>Firebase App Check (Play Integrity)</strong>), your profile stores:
-        <ul>
-          <li>Your Firebase User ID (<code>uid</code>) and Google-linked status</li>
-          <li>Your chosen <strong>nickname</strong> (<code>3–16</code> characters, filtered for abusive words) and lowercase prefix field (<code>nameLower</code>) when <strong>Allow players to find me by nickname</strong> is enabled, your selected <strong>orb avatar ID</strong>, and your selected <strong>country flag code</strong> (<code>country</code>, defaulting to device region and editable anytime)</li>
-          <li>Randomly generated friend, squad, and challenge invite codes (<code>TW-XXXXXX</code>, <code>TW-XXXX</code>, <code>TW-CH-XXXX</code>)</li>
-          <li>Your high score (<code>best</code>), weekly score (<code>weekBest</code>, ISO week in IST), run duration (<code>bestDurationMs</code>), optional SHA-256 run integrity hash (<code>runHash</code>), moderation visibility flag (<code>hidden</code>, set only by the app owner), run count milestone, consent-based friend requests and accepted friend connections, block list (<code>users/{uid}/blocked</code>), squad memberships (<code>squadIds</code>), and challenge attempts</li>
-          <li>Abuse reports you submit (reporter UID, target UID, reason category, timestamp)</li>
-        </ul>
-      </li>
-      <li><strong>What Other Players See:</strong> As shown on your Profile (<strong>Other players see</strong> card) and in the <strong>View player</strong> sheet, signed-in players who look up your code, search discoverable nicknames, browse the <strong>World Board (Top 50 Global / Country)</strong> when <strong>Let people find me by name</strong> is enabled, view a shared squad/challenge, or appear on your friend list can see your nickname, orb avatar, selected country code, friend code, all-time best, and weekly best. Private friend edges (<code>users/{uid}/friends</code>), notification tokens (<code>users/{uid}/private/fcm</code>), and block lists (<code>users/{uid}/blocked</code>) remain readable only by your account.</li>
-      <li><strong>Transport Security:</strong> All network traffic uses HTTPS/TLS; cleartext HTTP is disabled via <code>network_security_config.xml</code>.</li>
+      <li><strong>Guest mode:</strong> No sign-in is required to play solo. In guest mode, Twin keeps your scores, coins, orb skins, and settings on your device only and does not save your game data to our cloud database.</li>
+      <li><strong>Google account:</strong> You can optionally sign in with Google (through Android Credential Manager and <strong>Firebase Authentication</strong>) so your profile, best score, friends, squads, and challenges can be restored after a reinstall.</li>
+      <li><strong>Google account details:</strong> <strong>Firebase Authentication</strong> stores Google account details such as your email address and name to manage sign-in, even though Twin does not display those details in the game or save them in Cloud Firestore.</li>
+      <li>If you switch to a Google account that already has a Twin profile, the app asks before switching and does not silently merge accounts.</li>
     </ul>
 
-    <h2>3. Third-Party Services Used in Twin</h2>
-
-    <h3>Google AdMob &amp; User Messaging Platform (UMP)</h3>
+    <h2>What we store</h2>
+    <p><strong>On your device (Android Room and DataStore):</strong></p>
     <ul>
-      <li>Free users see Interstitial ads between runs (respecting pacing rules) and optional Rewarded ads provided by <strong>Google AdMob</strong> (<code>play-services-ads</code>). No ads are shown on Menu, Profile, Compete, Squads, or Challenge screens.</li>
-      <li>AdMob may collect and process your <strong>Advertising ID (<code>AD_ID</code>)</strong>, IP-derived approximate location/country, device diagnostics, and ad interaction metrics to deliver and measure ads.</li>
+      <li>Your best score, challenge win count, play stats, and recent runs (kept up to 50 recent runs plus your best claimable run).</li>
+      <li>Your virtual coin balance and unlocked/equipped orb skins. <strong>Coins and orb skins always stay on your phone</strong> and are never synced to Cloud Firestore.</li>
+      <li>Audio, haptic, control, display, and notification settings.</li>
+      <li>A local cache of your social profile and offline ad-free entitlement status (with a short SHA-256 hash of a purchase token for local checks). Android Auto Backup is turned off (<code>allowBackup="false"</code>) so old account data does not unexpectedly copy to another phone.</li>
+    </ul>
+    <p><strong>In Firebase (when you create a social profile or sign in with Google):</strong></p>
+    <ul>
+      <li><strong>Firebase Authentication:</strong> Your account ID (<code>uid</code>) and sign-in provider details, including Google account details (such as email and name) when you use Google sign-in.</li>
+      <li><strong>Cloud Firestore:</strong> Your chosen nickname (3–16 characters), lowercase search copy (<code>nameLower</code>), orb avatar ID, country code, discoverability and World Board toggles, random invite codes, all-time and weekly best scores, best run duration, optional SHA-256 run integrity hash, run count, friend requests, friend list, block list, squad memberships, challenges, challenge attempts, gifts, and abuse reports.</li>
+      <li><strong>Optional push notifications (Firebase Cloud Messaging):</strong> If you turn on notifications, Twin stores your FCM registration token, timezone offset, and notification category switches in your owner-only document (<code>users/{uid}/private/fcm</code>).</li>
+      <li><strong>Crash reporting:</strong> The current build uses <code>NoOpCrashReporter</code> and does not send crash reports.</li>
+      <li><strong>Transport security:</strong> Network traffic uses HTTPS/TLS. Cleartext HTTP is disabled via <code>network_security_config.xml</code>.</li>
+    </ul>
+
+    <h2>What others can see</h2>
+    <ul>
+      <li>Other signed-in players can see your nickname, orb avatar, selected country code, friend code, all-time best score, and weekly best score when they look up your code, find you in search (if discoverable), browse the World Board (if World Board visibility is on), share a squad or challenge with you, or appear on your friend list.</li>
+      <li>Your friend list edges (<code>users/{uid}/friends</code>), block list (<code>users/{uid}/blocked</code>), and notification token document (<code>users/{uid}/private/fcm</code>) are readable only by your account.</li>
+      <li>Your coins, unlocked skins, and Google account email/name are not shown to other players.</li>
+    </ul>
+
+    <h2>Ads and purchases</h2>
+    <ul>
+      <li><strong>Google AdMob and UMP:</strong> Free play includes interstitial ads between runs and optional rewarded ads served by Google AdMob. AdMob may process your Advertising ID (<code>AD_ID</code>), approximate location from IP, device diagnostics, and ad interaction data. Where required by law (for example in the EEA/UK and some US states), Google UMP asks for consent first, and you can revisit your choice in <strong>Settings &rarr; Privacy settings</strong>.</li>
       <li>Twin configures AdMob with <code>TAG_FOR_CHILD_DIRECTED_TREATMENT_FALSE</code>, <code>TAG_FOR_UNDER_AGE_OF_CONSENT_FALSE</code>, and <code>MAX_AD_CONTENT_RATING_T</code>.</li>
-      <li>Where required (such as EEA/UK and applicable US states), <strong>Google UMP</strong> presents a consent prompt before ad requests begin. You can review or update consent anytime in <strong>Settings &rarr; Privacy settings</strong> (shown where required by law).</li>
-      <li>Purchasing <strong>Go Ad-Free</strong> (<code>ad_free_monthly</code> or <code>ad_free_lifetime</code>) stops ad initialization and ad requests in Twin.</li>
+      <li><strong>Google Play Billing:</strong> Optional ad-free plans (<code>ad_free_monthly</code> subscription and <code>ad_free_lifetime</code> one-time purchase) are handled by Google Play Billing. Subscriptions renew automatically until cancelled in Google Play Store subscriptions.</li>
+      <li><strong>Google Play Install Referrer:</strong> Once after install, Twin checks Play Install Referrer solely to pre-fill a friend, squad, or challenge invite code if you opened the app from an invite link.</li>
     </ul>
 
-    <h3>Google Play Games Services (v2)</h3>
+    <h2>Permissions</h2>
+    <p>Twin declares only these permissions:</p>
     <ul>
-      <li>Signing in with <strong>Google Play Games</strong> is optional.</li>
-      <li>If you sign in, Twin submits your score to Google Play Games Services and displays your Play Games <strong>gamertag</strong> and worldwide <strong>World Ranking</strong> (<code>All time</code>, <code>Weekly</code>, <code>Today</code>).</li>
-      <li>Play Games does not request precise GPS location.</li>
+      <li><code>INTERNET</code> and <code>ACCESS_NETWORK_STATE</code> — for cloud sync, ads, billing, and invite codes.</li>
+      <li><code>VIBRATE</code> — for optional haptic feedback during play.</li>
+      <li><code>com.google.android.gms.permission.AD_ID</code> — used by Google AdMob for ads and measurement.</li>
+      <li><code>com.android.vending.BILLING</code> (via Google Play Billing) — for ad-free purchases and restoring purchases.</li>
+      <li><code>POST_NOTIFICATIONS</code> (optional, Android 13+) — asked only if you enable notifications. Local reminders respect quiet hours (<code>22:00 – 08:00</code> local time).</li>
+    </ul>
+    <p>Twin does not request location, camera, microphone, contacts, phone/SMS, or photo/storage permissions.</p>
+
+    <h2>Delete your data</h2>
+    <ul>
+      <li><strong>Sign Out (keeps cloud profile):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Sign Out</strong>. Twin tries to upload any pending best score first, removes your FCM token, clears your session, and clears your local best score and run rows on this device (coins, skins, and settings stay). Signing back in restores your cloud best score.</li>
+      <li><strong>Delete My Profile (in-app deletion):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Delete My Profile</strong> and confirm both prompts (you may be asked to re-confirm with Google). Twin deletes your cloud profile (<code>users/{uid}</code>), World Board entry (<code>worldScores/{uid}</code>), friend code, owned friends and block lists, push token document (<code>users/{uid}/private/fcm</code>), outgoing and incoming friend requests, sent and received gifts (including claimed gifts), outgoing challenges and their codes, your own challenge attempt documents, squad memberships, local best score and run rows, and your Firebase Authentication account.</li>
+      <li><strong>What stays or is anonymised:</strong> Incoming challenges sent to you by another player stay for that sender, but your name and orb are replaced with <code>Deleted player</code> and the default orb. Another player's challenge attempt records and submitted abuse reports may stay as minimal records.</li>
+      <li><strong>Delete local data:</strong> Open <strong>Settings &rarr; Reset Local Progress</strong> (coins and orb skins are erased for good; a signed-in player's cloud best score comes back when reconnected), or uninstall Twin.</li>
+      <li><strong>Web / email deletion help:</strong> See <a href="./delete-account.html">Delete Your Twin Account &amp; Data</a> or email <a href="mailto:mrbharat.238@gmail.com">mrbharat.238@gmail.com</a>.</li>
     </ul>
 
-    <h3>Google Play Billing</h3>
-    <ul>
-      <li>Ad-free purchases (<code>ad_free_monthly</code> auto-renewing subscription and <code>ad_free_lifetime</code> one-time purchase) are processed by <strong>Google Play Billing</strong> using your Google Account.</li>
-      <li>Subscriptions auto-renew until cancelled in <strong>Google Play Store &rarr; Payments &amp; subscriptions &rarr; Subscriptions</strong>.</li>
-    </ul>
+    <h2>Children (13+)</h2>
+    <p>Twin is intended for players aged 13 and over (or older if required by digital consent laws in your country). We do not knowingly collect personal information from children under 13. If you believe a child under 13 has provided personal information, contact <a href="mailto:mrbharat.238@gmail.com">mrbharat.238@gmail.com</a> so we can remove it.</p>
 
-    <h3>Google Play Install Referrer &amp; Invite Links</h3>
-    <ul>
-      <li>Invite links point to Twin's Google Play listing with a referral code (<code>twin_*</code>). Once after installation, Twin reads the <strong>Google Play Install Referrer</strong> API solely to pre-fill an invite code if you tapped a friend, squad, or challenge link. No tracking profiles or external ad attribution chains are created.</li>
-    </ul>
-
-    <h3>Crash Reporting &amp; Diagnostics</h3>
-    <ul>
-      <li>The current Twin build ships with <code>NoOpCrashReporter</code> and does <strong>not</strong> send crash telemetry to Firebase Crashlytics unless explicitly configured in a later release build.</li>
-    </ul>
-
-    <h2>4. Permissions &amp; Local Notifications</h2>
-    <p>Twin declares:</p>
-    <ul>
-      <li><code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>, <code>VIBRATE</code>, <code>com.google.android.gms.permission.AD_ID</code>, and Google Play <code>BILLING</code>.</li>
-      <li><code>POST_NOTIFICATIONS</code> (Android 13+): requested <strong>only</strong> after you opt into social features (sending/accepting a friend request, joining a squad, or accepting a challenge) or toggle reminders in <strong>Settings &rarr; Notifications</strong>. If you decline twice, Twin stops prompting automatically and shows a Settings link instead. Reminders are scheduled <strong>locally on-device</strong> with WorkManager using your device-local clock (maximum 1 per day, never during quiet hours <code>22:00 – 08:00</code> local time, and paused after 3 ignored reminders). If optional real-time push notifications are enabled on the backend (<strong>Firebase Cloud Messaging</strong>), Twin stores your FCM registration token, timezone offset, and notification category toggles strictly in your owner-only document (<code>users/{uid}/private/fcm</code>) and deletes it when you sign out or delete your profile.</li>
-    </ul>
-    <p>Twin <strong>never</strong> requests location, camera, microphone, contacts, phone/SMS, or photo/storage permissions.</p>
-
-    <h2>5. Sign Out, Data Deletion, Rights, and Contact</h2>
-    <ul>
-      <li><strong>Sign Out (Keep Cloud Profile):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Sign Out</strong>. Twin clears Credential Manager state and local social caches on this phone while keeping your backed-up cloud profile, friends, squads, and scores intact for later sign-in.</li>
-      <li><strong>Delete Social Profile (Permanent Cloud Deletion):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Delete My Profile</strong> and complete the two-step confirmation (plus Google confirmation if Firebase requires recent re-authentication). Twin deletes your user document (<code>users/{uid}</code>), notification document (<code>users/{uid}/private/fcm</code>), <code>friendCodes</code> entry, owned <code>friends</code> and <code>blocked</code> subcollections, outgoing friend requests, squad memberships, local run records, and Firebase Authentication account immediately.</li>
-      <li><strong>Delete Local Data:</strong> Erase anytime in <strong>Settings &rarr; Reset Local Progress</strong>, or uninstall Twin.</li>
-      <li><strong>Play Games Data:</strong> Manage or delete Play Games activity directly in your <strong>Google Account / Play Games</strong> settings.</li>
-      <li><strong>Ad Personalization:</strong> Manage via <strong>Settings &rarr; Privacy settings</strong> (where available) or your device's <strong>Android Ads / Reset Advertising ID</strong> settings.</li>
-      <li><strong>Questions or Web Deletion Help:</strong> Contact <code>[DEVELOPER NAME]</code> at <code>[CONTACT EMAIL]</code> or visit <a href="./delete-account.html">Account Deletion Instructions</a> (<code>[ACCOUNT DELETION HELP URL]</code>).</li>
-    </ul>
+    <h2>Contact</h2>
+    <p><strong>Developer:</strong> Bharat Harijan<br>
+    <strong>Email:</strong> <a href="mailto:mrbharat.238@gmail.com">mrbharat.238@gmail.com</a><br>
+    <strong>Effective date:</strong> 25 December 2026<br>
+    <strong>Account deletion instructions:</strong> <a href="./delete-account.html">delete-account.html</a></p>
 
     <footer>
-      Twin Privacy Policy &middot; Fill in the bracketed placeholders before deploying with Firebase Hosting.
+      Twin Privacy Policy &middot; Developer: Bharat Harijan &middot; Effective 25 December 2026.
     </footer>
   </main>
 </body>

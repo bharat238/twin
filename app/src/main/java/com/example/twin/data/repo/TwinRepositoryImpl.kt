@@ -225,6 +225,14 @@ class TwinRepositoryImpl(
         db.runDao().getBestClaimableLegacyRun()?.let { it.score to it.durationMs }
     }
 
+    override suspend fun clearScoreAndRuns() = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            db.runDao().clearAll()
+            val profileRow = db.profileDao().get() ?: ProfileEntity()
+            db.profileDao().upsert(profileRow.copy(bestScore = 0))
+        }
+    }
+
     override suspend fun resetLocalProgress() = withContext(Dispatchers.IO) {
         db.withTransaction {
             db.runDao().clearAll()

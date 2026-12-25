@@ -821,6 +821,10 @@ class FakeBillingManager(
         _justPurchasedCelebration.value = false
     }
 
+    fun setProductsForTest(products: List<PremiumProduct>) {
+        _products.value = products
+    }
+
     override suspend fun connect() {
         refreshFromOfflineCache()
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)

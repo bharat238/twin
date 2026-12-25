@@ -39,5 +39,6 @@ interface TwinRepository {
     suspend fun addGiftCoins(amount: Int): Int
     suspend fun restoreBestScore(cloudBest: Int) = Unit
     suspend fun getBestClaimableLegacyRun(): Pair<Int, Long>? = null
+    suspend fun clearScoreAndRuns() = Unit
     suspend fun resetLocalProgress()
 }

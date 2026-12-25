@@ -83,7 +83,8 @@ class FirebaseSocialBackend(
     private val store: SocialStore,
     private val crashReporter: CrashReporter? = null,
     private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null,
-    private val onCloudBestRestored: (suspend (Int) -> Unit)? = null
+    private val onCloudBestRestored: (suspend (Int) -> Unit)? = null,
+    private val onLocalIdentityCleared: (suspend () -> Unit)? = null
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = true
@@ -512,6 +513,8 @@ class FirebaseSocialBackend(
                 isGoogleLinked = isLinked
             )
             store.update {
+                val keepOtherPending = it.pendingBestScore > 0 &&
+                    it.pendingBestUid.isNotBlank() && it.pendingBestUid != uid
                 it.copy(
                     uid = uid,
                     friendCode = code,
@@ -525,9 +528,10 @@ class FirebaseSocialBackend(
                     bestAtMs = now,
                     bestDurationMs = 0L,
                     bestRunHash = "",
-                    pendingBestScore = 0,
-                    pendingBestDurationMs = 0L,
-                    pendingBestRunHash = "",
+                    pendingBestScore = if (keepOtherPending) it.pendingBestScore else 0,
+                    pendingBestDurationMs = if (keepOtherPending) it.pendingBestDurationMs else 0L,
+                    pendingBestRunHash = if (keepOtherPending) it.pendingBestRunHash else "",
+                    pendingBestUid = if (keepOtherPending) it.pendingBestUid else "",
                     discoverable = discoverable,
                     showOnWorldBoard = showOnWorldBoard,
                     country = cleanCountry,
@@ -664,7 +668,6 @@ class FirebaseSocialBackend(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = store.current()
-            if (!cur.hasProfile()) return@withLock Result.success(Unit)
             val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
             val cleanDur = durationMs.coerceAtLeast(0L)
             if (!ScorePlausibility.isStrictlyPlausible(clamped, cleanDur)) {
@@ -683,13 +686,30 @@ class FirebaseSocialBackend(
                     SocialException(SocialErrorReason.PERMISSION_DENIED, "Run hash required above ${ScorePlausibility.RUN_HASH_REQUIRED_ABOVE}")
                 )
             }
+            if (!cur.hasProfile()) {
+                if (cur.legacyClaimUid.isBlank() && !cur.legacyClaimDone && clamped > 0) {
+                    store.update { st ->
+                        val replace = clamped > st.preProfileBestScore || (
+                            clamped == st.preProfileBestScore && cleanDur > 0L &&
+                                (st.preProfileBestDurationMs == 0L || cleanDur < st.preProfileBestDurationMs)
+                            )
+                        if (!replace) st
+                        else st.copy(
+                            preProfileBestScore = clamped,
+                            preProfileBestDurationMs = cleanDur,
+                            preProfileBestRunHash = validIncomingHash.orEmpty()
+                        )
+                    }
+                }
+                return@withLock Result.success(Unit)
+            }
             val now = System.currentTimeMillis()
             if (now - lastWriteAtMs < SocialConfig.WRITE_COOLDOWN_MS) {
-                store.update { queuePendingBest(it, clamped, cleanDur, validIncomingHash.orEmpty()) }
+                store.update { queuePendingBest(it, cur.uid, clamped, cleanDur, validIncomingHash.orEmpty()) }
                 return@withLock Result.failure(SocialException(SocialErrorReason.RATE_LIMITED, "Rate limited"))
             }
             val uid = ensureSignedInInternal().getOrElse {
-                store.update { st -> queuePendingBest(st, clamped, cleanDur, validIncomingHash.orEmpty()) }
+                store.update { st -> queuePendingBest(st, cur.uid, clamped, cleanDur, validIncomingHash.orEmpty()) }
                 return@withLock Result.failure(it)
             }
             val firestore = db()
@@ -779,6 +799,8 @@ class FirebaseSocialBackend(
                 batch.commit().await()
                 lastWriteAtMs = now
                 store.update {
+                    val keepPending = it.pendingBestScore > nextBest ||
+                        (it.pendingBestUid.isNotBlank() && it.pendingBestUid != uid)
                     it.copy(
                         best = nextBest,
                         weekId = week,
@@ -787,9 +809,10 @@ class FirebaseSocialBackend(
                         bestAtMs = nextBestAt,
                         bestDurationMs = nextBestDurationMs,
                         bestRunHash = nextBestRunHash,
-                        pendingBestScore = 0,
-                        pendingBestDurationMs = 0L,
-                        pendingBestRunHash = ""
+                        pendingBestScore = if (keepPending) it.pendingBestScore else 0,
+                        pendingBestDurationMs = if (keepPending) it.pendingBestDurationMs else 0L,
+                        pendingBestRunHash = if (keepPending) it.pendingBestRunHash else "",
+                        pendingBestUid = if (keepPending) it.pendingBestUid else ""
                     )
                 }
                 _profile.value = store.current().toSocialProfile(isLocalOnly = false)
@@ -797,14 +820,14 @@ class FirebaseSocialBackend(
                 synchronized(memoryWorldCache) { memoryWorldCache.clear() }
                 refreshBackendStatus(uidOverride = uid, clearError = true)
             }.onFailure {
-                store.update { st -> queuePendingBest(st, clamped, cleanDur, validIncomingHash.orEmpty()) }
+                store.update { st -> queuePendingBest(st, uid, clamped, cleanDur, validIncomingHash.orEmpty()) }
                 recordBackendError(it)
                 crashReporter?.recordNonFatal(it)
             }
         }
     }
 
-    override suspend fun claimLocalBest(score: Int, durationMs: Long): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun claimLocalBest(score: Int, durationMs: Long, runHash: String?): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = store.current()
             if (!cur.hasProfile()) return@withLock Result.success(Unit)
@@ -813,7 +836,10 @@ class FirebaseSocialBackend(
                 return@withLock Result.success(Unit)
             }
             val cleanDur = durationMs.coerceAtLeast(0L)
-            if (score !in 1..ScorePlausibility.RUN_HASH_REQUIRED_ABOVE ||
+            val effectiveHash = runHash?.takeIf { ScorePlausibility.isValidRunHash(it) }
+                ?: cur.preProfileBestRunHash.takeIf { cur.preProfileBestScore == score && ScorePlausibility.isValidRunHash(it) }
+            val maxAllowed = if (effectiveHash != null) SocialConfig.MAX_PLAUSIBLE_SCORE else ScorePlausibility.RUN_HASH_REQUIRED_ABOVE
+            if (score !in 1..maxAllowed ||
                 cleanDur < score.toLong() * ScorePlausibility.MIN_MS_PER_POINT ||
                 cleanDur > ScorePlausibility.MAX_RUN_DURATION_MS
             ) {
@@ -842,7 +868,15 @@ class FirebaseSocialBackend(
                 }
                 val cloudBest = (userSnap.getLong("best") ?: 0L).toInt().coerceAtLeast(0)
                 if (cloudBest >= score) {
-                    store.update { it.copy(legacyClaimUid = authUid, legacyClaimDone = true) }
+                    store.update {
+                        it.copy(
+                            legacyClaimUid = authUid,
+                            legacyClaimDone = true,
+                            preProfileBestScore = 0,
+                            preProfileBestDurationMs = 0L,
+                            preProfileBestRunHash = ""
+                        )
+                    }
                     return@runCatching
                 }
                 val cloudWeekId = userSnap.getString("weekId").orEmpty()
@@ -868,12 +902,16 @@ class FirebaseSocialBackend(
                     }
                 }
 
-                val scoreUpdate = mapOf<String, Any>(
-                    "best" to score,
-                    "bestDurationMs" to cleanDur,
-                    "bestAtMs" to now,
-                    "bestServerAt" to FieldValue.serverTimestamp()
-                )
+                val scoreUpdate = HashMap<String, Any>(6).apply {
+                    put("best", score)
+                    put("bestDurationMs", cleanDur)
+                    put("bestAtMs", now)
+                    put("bestServerAt", FieldValue.serverTimestamp())
+                    if (effectiveHash != null) {
+                        put("runHash", effectiveHash)
+                        put("bestRunHash", effectiveHash)
+                    }
+                }
                 val worldScoreFields = mapOf<String, Any>(
                     "best" to score,
                     "weekBest" to cloudWeekBest,
@@ -896,8 +934,12 @@ class FirebaseSocialBackend(
                         best = maxOf(st.best, score),
                         bestDurationMs = if (score > st.best) cleanDur else st.bestDurationMs,
                         bestAtMs = if (score > st.best || st.bestAtMs == 0L) now else st.bestAtMs,
+                        bestRunHash = if (score > st.best && effectiveHash != null) effectiveHash else st.bestRunHash,
                         legacyClaimUid = authUid,
                         legacyClaimDone = true,
+                        preProfileBestScore = 0,
+                        preProfileBestDurationMs = 0L,
+                        preProfileBestRunHash = "",
                         friendsCache = emptyList(),
                         friendsCacheUpdatedAtMs = 0L
                     )
@@ -915,10 +957,14 @@ class FirebaseSocialBackend(
 
     private fun queuePendingBest(
         cur: SocialLocalState,
+        ownerUid: String,
         score: Int,
         durationMs: Long,
         runHash: String
     ): SocialLocalState {
+        if (cur.pendingBestUid.isNotBlank() && cur.pendingBestUid != ownerUid) {
+            return cur
+        }
         val nextScore = maxOf(cur.pendingBestScore, score)
         val replace = score > cur.pendingBestScore || (
             score == cur.pendingBestScore && durationMs > 0L &&
@@ -929,7 +975,8 @@ class FirebaseSocialBackend(
         return cur.copy(
             pendingBestScore = nextScore,
             pendingBestDurationMs = nextDur,
-            pendingBestRunHash = nextHash
+            pendingBestRunHash = nextHash,
+            pendingBestUid = if (nextScore > 0) ownerUid else ""
         )
     }
 
@@ -937,6 +984,9 @@ class FirebaseSocialBackend(
         val cur = store.current()
         val pending = cur.pendingBestScore
         if (pending <= 0) return Result.success(Unit)
+        if (cur.pendingBestUid.isNotBlank() && cur.pendingBestUid != cur.uid) {
+            return Result.success(Unit)
+        }
         return submitBest(
             score = pending,
             durationMs = cur.pendingBestDurationMs,
@@ -948,8 +998,10 @@ class FirebaseSocialBackend(
         mutex.withLock {
             val cur = store.current()
             if (!ensureFirebaseReady()) {
+                clearDeletedAccountPendingAndPreProfileLocked(cur.uid)
                 store.clearIdentityAndCaches()
                 clearInMemoryStateLocked()
+                onLocalIdentityCleared?.invoke()
                 return@withLock Result.success(Unit)
             }
             val authUser = auth().currentUser
@@ -981,8 +1033,10 @@ class FirebaseSocialBackend(
                         }
                     }
                 }
+                clearDeletedAccountPendingAndPreProfileLocked(uid)
                 clearInMemoryStateLocked()
                 store.clearIdentityAndCaches()
+                onLocalIdentityCleared?.invoke()
                 refreshBackendStatus(uidOverride = null, clearError = true)
             }.onFailure {
                 recordBackendError(it)
@@ -1022,13 +1076,31 @@ class FirebaseSocialBackend(
                 val uid = authedUser.uid
                 deleteFirestoreProfileDocs(uid, cur)
                 authedUser.delete().await()
+                clearDeletedAccountPendingAndPreProfileLocked(uid)
                 clearInMemoryStateLocked()
                 store.clearIdentityAndCaches()
+                onLocalIdentityCleared?.invoke()
                 refreshBackendStatus(uidOverride = null, clearError = true)
             }.onFailure {
                 recordBackendError(it)
                 crashReporter?.recordNonFatal(it)
             }
+        }
+    }
+
+    private suspend fun clearDeletedAccountPendingAndPreProfileLocked(uid: String) {
+        store.update { st ->
+            val clearPending = st.pendingBestUid.isBlank() || st.pendingBestUid == uid
+            val clearPreProfile = st.legacyClaimUid.isBlank() || st.legacyClaimUid == uid
+            st.copy(
+                pendingBestScore = if (clearPending) 0 else st.pendingBestScore,
+                pendingBestDurationMs = if (clearPending) 0L else st.pendingBestDurationMs,
+                pendingBestRunHash = if (clearPending) "" else st.pendingBestRunHash,
+                pendingBestUid = if (clearPending) "" else st.pendingBestUid,
+                preProfileBestScore = if (clearPreProfile) 0 else st.preProfileBestScore,
+                preProfileBestDurationMs = if (clearPreProfile) 0L else st.preProfileBestDurationMs,
+                preProfileBestRunHash = if (clearPreProfile) "" else st.preProfileBestRunHash
+            )
         }
     }
 
@@ -1044,6 +1116,86 @@ class FirebaseSocialBackend(
             runCatching { squadsAndChallenges.leaveSquad(squadId) }
         }
 
+        // Delete outgoing and incoming friend requests owned by/targeting this user (paged, limit <= 50).
+        for (field in listOf("fromUid", "toUid")) {
+            repeat(10) {
+                val docs = runCatching {
+                    firestore.collection("friendRequests")
+                        .whereEqualTo(field, uid).limit(50).get().await().documents
+                }.getOrDefault(emptyList())
+                if (docs.isEmpty()) return@repeat
+                val reqBatch = firestore.batch()
+                docs.forEach { d -> reqBatch.delete(d.reference) }
+                runCatching { reqBatch.commit().await() }
+                if (docs.size < 50) return@repeat
+            }
+        }
+
+        // Delete sent and received gifts (including CLAIMED) for this user (paged, limit <= 50).
+        for (field in listOf("fromUid", "toUid")) {
+            repeat(10) {
+                val docs = runCatching {
+                    firestore.collection("gifts")
+                        .whereEqualTo(field, uid).limit(50).get().await().documents
+                }.getOrDefault(emptyList())
+                if (docs.isEmpty()) return@repeat
+                val giftBatch = firestore.batch()
+                docs.forEach { d -> giftBatch.delete(d.reference) }
+                runCatching { giftBatch.commit().await() }
+                if (docs.size < 50) return@repeat
+            }
+        }
+
+        // Delete outgoing challenges, their lookup codes, and user's own attempt docs (limit <= 20).
+        repeat(10) {
+            val outChallenges = runCatching {
+                firestore.collection("challenges")
+                    .whereEqualTo("fromUid", uid).limit(20).get().await().documents
+            }.getOrDefault(emptyList())
+            if (outChallenges.isEmpty()) return@repeat
+            val chBatch = firestore.batch()
+            for (chDoc in outChallenges) {
+                val code = chDoc.getString("code").orEmpty()
+                if (code.isNotBlank()) {
+                    chBatch.delete(firestore.collection("challengeCodes").document(code))
+                }
+                val ownAttempts = runCatching {
+                    chDoc.reference.collection("attempts")
+                        .whereEqualTo("uid", uid).limit(10).get().await().documents
+                }.getOrDefault(emptyList())
+                ownAttempts.forEach { att -> chBatch.delete(att.reference) }
+                chBatch.delete(chDoc.reference)
+            }
+            runCatching { chBatch.commit().await() }
+            if (outChallenges.size < 20) return@repeat
+        }
+
+        // Anonymise incoming challenges and delete this user's own attempt docs on them.
+        val incomingChallenges = runCatching {
+            firestore.collection("challenges")
+                .whereEqualTo("toUid", uid).limit(20).get().await().documents
+        }.getOrDefault(emptyList())
+        if (incomingChallenges.isNotEmpty()) {
+            val inBatch = firestore.batch()
+            for (chDoc in incomingChallenges) {
+                if (chDoc.getString("fromUid") == uid) continue
+                val ownAttempts = runCatching {
+                    chDoc.reference.collection("attempts")
+                        .whereEqualTo("uid", uid).limit(10).get().await().documents
+                }.getOrDefault(emptyList())
+                ownAttempts.forEach { att -> inBatch.delete(att.reference) }
+                inBatch.update(
+                    chDoc.reference,
+                    mapOf(
+                        "toName" to "Deleted player",
+                        "toOrb" to "orb_classic",
+                        "status" to "DONE"
+                    )
+                )
+            }
+            runCatching { inBatch.commit().await() }
+        }
+
         val friendDocs = runCatching {
             firestore.collection("users").document(uid)
                 .collection("friends").get().await().documents
@@ -1051,10 +1203,6 @@ class FirebaseSocialBackend(
         val blockedDocs = runCatching {
             firestore.collection("users").document(uid)
                 .collection("blocked").get().await().documents
-        }.getOrDefault(emptyList())
-        val outgoingReqs = runCatching {
-            firestore.collection("friendRequests")
-                .whereEqualTo("fromUid", uid).limit(50).get().await().documents
         }.getOrDefault(emptyList())
 
         val remoteFriendCode = runCatching {
@@ -1066,7 +1214,6 @@ class FirebaseSocialBackend(
         // Owner-only deletes (never touch users/{other}/friends/*)
         friendDocs.forEach { d -> batch.delete(d.reference) }
         blockedDocs.forEach { d -> batch.delete(d.reference) }
-        outgoingReqs.forEach { d -> batch.delete(d.reference) }
         if (codeToDelete.isNotBlank()) {
             batch.delete(firestore.collection("friendCodes").document(codeToDelete))
         }
@@ -1180,13 +1327,28 @@ class FirebaseSocialBackend(
         clearDeviceCredentialState: (suspend () -> Unit)?
     ): Result<Unit> = withContext(Dispatchers.IO) {
         withContext(NonCancellable) {
+            val before = store.current()
+            if (before.hasProfile() && before.pendingBestScore > 0 &&
+                (before.pendingBestUid.isBlank() || before.pendingBestUid == before.uid)
+            ) {
+                runCatching { flushPendingBest() }
+            }
             mutex.withLock {
                 runCatching { clearDeviceCredentialState?.invoke() }
+                val latest = store.current()
+                val uid = latest.uid.ifBlank {
+                    if (ensureFirebaseReady()) auth().currentUser?.uid.orEmpty() else ""
+                }
+                if (latest.pendingBestScore > 0 && latest.uid.isNotBlank() &&
+                    (latest.pendingBestUid.isBlank() || latest.pendingBestUid == latest.uid)
+                ) {
+                    store.update { it.copy(pendingBestUid = latest.uid) }
+                }
                 if (ensureFirebaseReady()) {
-                    val uid = auth().currentUser?.uid
-                    if (!uid.isNullOrBlank()) {
+                    val authUid = auth().currentUser?.uid
+                    if (!authUid.isNullOrBlank()) {
                         runCatching {
-                            db().collection("users").document(uid)
+                            db().collection("users").document(authUid)
                                 .collection("private").document("fcm")
                                 .delete()
                                 .await()
@@ -1197,6 +1359,7 @@ class FirebaseSocialBackend(
                 }
                 clearInMemoryStateLocked()
                 store.clearIdentityAndCaches()
+                onLocalIdentityCleared?.invoke()
                 refreshBackendStatus(uidOverride = null, clearError = true)
                 Result.success(Unit)
             }

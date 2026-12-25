@@ -1158,3 +1158,82 @@ test('P6: gifts enforces mutual friends, server day key, exact coinAmount 25, si
   await assertSucceeds(bob.doc(giftId).delete());
 });
 
+test('Part D: account deletion rules allow listing/deleting own CLAIMED gifts, deleting own attempts only, and anonymising expired incoming challenges', async () => {
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+  const charlie = authedDb('charlie');
+  const now = new Date();
+  const dayKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
+  const claimedGiftId = `bob_alice_${dayKey}`;
+  const expiredChallengeId = 'ch_expired_1';
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const admin = ctx.firestore();
+    await admin.doc(`gifts/${claimedGiftId}`).set({
+      fromUid: 'bob',
+      toUid: 'alice',
+      fromName: 'Bob',
+      fromOrb: 'orb_classic',
+      dayKey,
+      coinAmount: 25,
+      status: 'CLAIMED',
+      createdAtMs: Date.now() - 1000,
+      claimedAtMs: Date.now() - 500
+    });
+    await admin.doc(`challenges/${expiredChallengeId}`).set({
+      code: 'EXP123',
+      fromUid: 'bob',
+      fromName: 'Bob',
+      fromOrb: 'orb_classic',
+      targetScore: 20,
+      toUid: 'alice',
+      toName: 'Alice',
+      toOrb: 'orb_coral',
+      status: 'ACCEPTED',
+      createdAtMs: Date.now() - 300_000_000,
+      expiresAtMs: Date.now() - 100_000_000
+    });
+    await admin.doc(`challenges/${expiredChallengeId}/attempts/alice_1`).set({
+      uid: 'alice',
+      score: 18,
+      atMs: Date.now() - 200_000_000
+    });
+    await admin.doc(`challenges/${expiredChallengeId}/attempts/bob_1`).set({
+      uid: 'bob',
+      score: 20,
+      atMs: Date.now() - 200_000_000
+    });
+  });
+
+  // Recipient can list and delete their own CLAIMED gift; stranger cannot.
+  await assertSucceeds(
+    alice.collection('gifts').where('toUid', '==', 'alice').limit(50).get()
+  );
+  await assertFails(
+    charlie.collection('gifts').where('toUid', '==', 'alice').limit(50).get()
+  );
+  await assertSucceeds(alice.doc(`gifts/${claimedGiftId}`).delete());
+
+  // User can delete ONLY their own challenge attempt doc.
+  await assertFails(alice.doc(`challenges/${expiredChallengeId}/attempts/bob_1`).delete());
+  await assertFails(charlie.doc(`challenges/${expiredChallengeId}/attempts/alice_1`).delete());
+  await assertSucceeds(alice.doc(`challenges/${expiredChallengeId}/attempts/alice_1`).delete());
+
+  // Recipient can anonymise an expired incoming challenge ONLY to the fixed tombstone.
+  await assertFails(alice.doc(`challenges/${expiredChallengeId}`).update({
+    toName: 'Still Alice',
+    toOrb: 'orb_classic',
+    status: 'DONE'
+  }));
+  await assertFails(charlie.doc(`challenges/${expiredChallengeId}`).update({
+    toName: 'Deleted player',
+    toOrb: 'orb_classic',
+    status: 'DONE'
+  }));
+  await assertSucceeds(alice.doc(`challenges/${expiredChallengeId}`).update({
+    toName: 'Deleted player',
+    toOrb: 'orb_classic',
+    status: 'DONE'
+  }));
+});
+

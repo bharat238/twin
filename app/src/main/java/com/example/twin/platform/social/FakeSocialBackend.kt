@@ -117,7 +117,8 @@ class FakeSocialBackend(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null,
     val world: FakeSocialWorld = FakeSocialWorld(),
-    private val onCloudBestRestored: (suspend (Int) -> Unit)? = null
+    private val onCloudBestRestored: (suspend (Int) -> Unit)? = null,
+    private val onLocalIdentityCleared: (suspend () -> Unit)? = null
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = false
@@ -473,6 +474,8 @@ class FakeSocialBackend(
         )
         friendCodeToUid[code] = uid
         store.update {
+            val keepOtherPending = it.pendingBestScore > 0 &&
+                it.pendingBestUid.isNotBlank() && it.pendingBestUid != uid
             it.copy(
                 uid = uid,
                 friendCode = code,
@@ -484,7 +487,10 @@ class FakeSocialBackend(
                 lifetimeRuns = lifetimeRuns,
                 createdAtMs = now,
                 bestAtMs = now,
-                pendingBestScore = 0,
+                pendingBestScore = if (keepOtherPending) it.pendingBestScore else 0,
+                pendingBestDurationMs = if (keepOtherPending) it.pendingBestDurationMs else 0L,
+                pendingBestRunHash = if (keepOtherPending) it.pendingBestRunHash else "",
+                pendingBestUid = if (keepOtherPending) it.pendingBestUid else "",
                 discoverable = discoverable,
                 showOnWorldBoard = showOnWorldBoard,
                 country = cleanCountry,
@@ -613,7 +619,6 @@ class FakeSocialBackend(
         runHash: String?
     ): Result<Unit> = mutex.withLock {
         val cur = store.current()
-        if (!cur.hasProfile()) return@withLock Result.success(Unit)
         val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
         val cleanDur = durationMs.coerceAtLeast(0L)
         if (!ScorePlausibility.isStrictlyPlausible(clamped, cleanDur)) {
@@ -632,22 +637,26 @@ class FakeSocialBackend(
                 SocialException(SocialErrorReason.PERMISSION_DENIED, "Run hash required above ${ScorePlausibility.RUN_HASH_REQUIRED_ABOVE}")
             )
         }
+        if (!cur.hasProfile()) {
+            if (cur.legacyClaimUid.isBlank() && !cur.legacyClaimDone && clamped > 0) {
+                store.update { st ->
+                    val replace = clamped > st.preProfileBestScore || (
+                        clamped == st.preProfileBestScore && cleanDur > 0L &&
+                            (st.preProfileBestDurationMs == 0L || cleanDur < st.preProfileBestDurationMs)
+                        )
+                    if (!replace) st
+                    else st.copy(
+                        preProfileBestScore = clamped,
+                        preProfileBestDurationMs = cleanDur,
+                        preProfileBestRunHash = validIncomingHash.orEmpty()
+                    )
+                }
+            }
+            return@withLock Result.success(Unit)
+        }
         val now = nowMs()
         if (simulateNetworkError || (enforceRateLimit && now - lastWriteAtMs < SocialConfig.WRITE_COOLDOWN_MS)) {
-            store.update { st ->
-                val nextScore = maxOf(st.pendingBestScore, clamped)
-                val replace = clamped > st.pendingBestScore || (
-                    clamped == st.pendingBestScore && cleanDur > 0L &&
-                        (st.pendingBestDurationMs == 0L || cleanDur < st.pendingBestDurationMs)
-                    )
-                val nextDur = if (replace) cleanDur else st.pendingBestDurationMs
-                val nextHash = if (replace && !validIncomingHash.isNullOrBlank()) validIncomingHash else st.pendingBestRunHash
-                st.copy(
-                    pendingBestScore = nextScore,
-                    pendingBestDurationMs = nextDur,
-                    pendingBestRunHash = nextHash
-                )
-            }
+            store.update { st -> queuePendingBestLocked(st, cur.uid, clamped, cleanDur, validIncomingHash.orEmpty()) }
             val reason = if (simulateNetworkError) SocialErrorReason.NETWORK_ERROR else SocialErrorReason.RATE_LIMITED
             val msg = if (simulateNetworkError) "Offline" else "Queued offline"
             updateBackendStatus(uid = cur.uid, error = msg)
@@ -726,6 +735,8 @@ class FakeSocialBackend(
             squads[sqId]?.members?.set(cur.uid, updatedPlayer)
         }
         store.update {
+            val keepPending = it.pendingBestScore > nextBest ||
+                (it.pendingBestUid.isNotBlank() && it.pendingBestUid != cur.uid)
             it.copy(
                 best = nextBest,
                 weekId = week,
@@ -734,9 +745,10 @@ class FakeSocialBackend(
                 bestAtMs = nextBestAt,
                 bestDurationMs = nextBestDurationMs,
                 bestRunHash = nextBestRunHash,
-                pendingBestScore = 0,
-                pendingBestDurationMs = 0L,
-                pendingBestRunHash = ""
+                pendingBestScore = if (keepPending) it.pendingBestScore else 0,
+                pendingBestDurationMs = if (keepPending) it.pendingBestDurationMs else 0L,
+                pendingBestRunHash = if (keepPending) it.pendingBestRunHash else "",
+                pendingBestUid = if (keepPending) it.pendingBestUid else ""
             )
         }
         _profile.value = store.current().toSocialProfile(isLocalOnly = true)
@@ -746,7 +758,32 @@ class FakeSocialBackend(
         Result.success(Unit)
     }
 
-    override suspend fun claimLocalBest(score: Int, durationMs: Long): Result<Unit> = mutex.withLock {
+    private fun queuePendingBestLocked(
+        st: SocialLocalState,
+        ownerUid: String,
+        score: Int,
+        durationMs: Long,
+        runHash: String
+    ): SocialLocalState {
+        if (st.pendingBestUid.isNotBlank() && st.pendingBestUid != ownerUid) {
+            return st
+        }
+        val nextScore = maxOf(st.pendingBestScore, score)
+        val replace = score > st.pendingBestScore || (
+            score == st.pendingBestScore && durationMs > 0L &&
+                (st.pendingBestDurationMs == 0L || durationMs < st.pendingBestDurationMs)
+            )
+        val nextDur = if (replace) durationMs else st.pendingBestDurationMs
+        val nextHash = if (replace && runHash.isNotBlank()) runHash else st.pendingBestRunHash
+        return st.copy(
+            pendingBestScore = nextScore,
+            pendingBestDurationMs = nextDur,
+            pendingBestRunHash = nextHash,
+            pendingBestUid = if (nextScore > 0) ownerUid else ""
+        )
+    }
+
+    override suspend fun claimLocalBest(score: Int, durationMs: Long, runHash: String?): Result<Unit> = mutex.withLock {
         val cur = store.current()
         if (!cur.hasProfile()) return@withLock Result.success(Unit)
         if (cur.legacyClaimDone) return@withLock Result.success(Unit)
@@ -754,7 +791,10 @@ class FakeSocialBackend(
             return@withLock Result.success(Unit)
         }
         val cleanDur = durationMs.coerceAtLeast(0L)
-        if (score !in 1..ScorePlausibility.RUN_HASH_REQUIRED_ABOVE ||
+        val effectiveHash = runHash?.takeIf { ScorePlausibility.isValidRunHash(it) }
+            ?: cur.preProfileBestRunHash.takeIf { cur.preProfileBestScore == score && ScorePlausibility.isValidRunHash(it) }
+        val maxAllowed = if (effectiveHash != null) SocialConfig.MAX_PLAUSIBLE_SCORE else ScorePlausibility.RUN_HASH_REQUIRED_ABOVE
+        if (score !in 1..maxAllowed ||
             cleanDur < score.toLong() * ScorePlausibility.MIN_MS_PER_POINT ||
             cleanDur > ScorePlausibility.MAX_RUN_DURATION_MS
         ) {
@@ -771,7 +811,15 @@ class FakeSocialBackend(
         val cloudUser = usersByUid[uid]
             ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Profile not found"))
         if (cloudUser.best >= score) {
-            store.update { it.copy(legacyClaimUid = uid, legacyClaimDone = true) }
+            store.update {
+                it.copy(
+                    legacyClaimUid = uid,
+                    legacyClaimDone = true,
+                    preProfileBestScore = 0,
+                    preProfileBestDurationMs = 0L,
+                    preProfileBestRunHash = ""
+                )
+            }
             return@withLock Result.success(Unit)
         }
         val now = nowMs()
@@ -792,6 +840,9 @@ class FakeSocialBackend(
         )
         usersByUid[uid] = updatedPlayer
         world.bestServerAtMsByUid[uid] = now
+        if (effectiveHash != null) {
+            world.bestRunHashByUid[uid] = effectiveHash
+        }
         cloudUser.squadIds.take(SocialConfig.SQUADS_PER_USER_MAX).forEach { sqId ->
             val member = squads[sqId]?.members?.get(uid)
             if (member != null && member.best < score) {
@@ -810,8 +861,12 @@ class FakeSocialBackend(
                 best = maxOf(st.best, score),
                 bestDurationMs = if (score > st.best) cleanDur else st.bestDurationMs,
                 bestAtMs = if (score > st.best || st.bestAtMs == 0L) now else st.bestAtMs,
+                bestRunHash = if (score > st.best && effectiveHash != null) effectiveHash else st.bestRunHash,
                 legacyClaimUid = uid,
                 legacyClaimDone = true,
+                preProfileBestScore = 0,
+                preProfileBestDurationMs = 0L,
+                preProfileBestRunHash = "",
                 friendsCache = emptyList(),
                 friendsCacheUpdatedAtMs = 0L
             )
@@ -827,6 +882,9 @@ class FakeSocialBackend(
         val cur = store.current()
         val pending = cur.pendingBestScore
         if (pending <= 0) return Result.success(Unit)
+        if (cur.pendingBestUid.isNotBlank() && cur.pendingBestUid != cur.uid) {
+            return Result.success(Unit)
+        }
         return submitBest(
             score = pending,
             durationMs = cur.pendingBestDurationMs,
@@ -897,9 +955,32 @@ class FakeSocialBackend(
             blockedEdges.remove(uid)
             world.privateFcmByUid.remove(uid)
             val toDeleteReqs = friendRequests.entries
-                .filter { it.value.fromUid == uid }
+                .filter { it.value.fromUid == uid || it.value.toUid == uid }
                 .map { it.key }
             toDeleteReqs.forEach { friendRequests.remove(it) }
+            val toDeleteGifts = world.gifts.entries
+                .filter { it.value.fromUid == uid || it.value.toUid == uid }
+                .map { it.key }
+            toDeleteGifts.forEach { world.gifts.remove(it) }
+            val outgoingChallenges = challenges.entries
+                .filter { it.value.fromUid == uid }
+                .toList()
+            outgoingChallenges.forEach { (chId, rec) ->
+                challengeCodeToId.remove(rec.code)
+                challengeAttempts.remove(chId)
+                challenges.remove(chId)
+            }
+            val incomingChallenges = challenges.entries
+                .filter { it.value.toUid == uid && it.value.fromUid != uid }
+                .toList()
+            incomingChallenges.forEach { (chId, rec) ->
+                challengeAttempts[chId]?.entries?.removeIf { it.value.uid == uid }
+                challenges[chId] = rec.copy(
+                    toName = "Deleted player",
+                    toOrb = "orb_classic",
+                    status = ChallengeStatus.DONE
+                )
+            }
             squadIds.forEach { sqId ->
                 squads[sqId]?.let { sq ->
                     if (sq.members.remove(uid) != null) {
@@ -908,8 +989,22 @@ class FakeSocialBackend(
                 }
             }
         }
+        store.update { st ->
+            val clearPending = st.pendingBestUid.isBlank() || st.pendingBestUid == uid
+            val clearPreProfile = st.legacyClaimUid.isBlank() || st.legacyClaimUid == uid
+            st.copy(
+                pendingBestScore = if (clearPending) 0 else st.pendingBestScore,
+                pendingBestDurationMs = if (clearPending) 0L else st.pendingBestDurationMs,
+                pendingBestRunHash = if (clearPending) "" else st.pendingBestRunHash,
+                pendingBestUid = if (clearPending) "" else st.pendingBestUid,
+                preProfileBestScore = if (clearPreProfile) 0 else st.preProfileBestScore,
+                preProfileBestDurationMs = if (clearPreProfile) 0L else st.preProfileBestDurationMs,
+                preProfileBestRunHash = if (clearPreProfile) "" else st.preProfileBestRunHash
+            )
+        }
         clearInMemoryStateLocked()
         store.clearIdentityAndCaches()
+        onLocalIdentityCleared?.invoke()
         updateBackendStatus(uid = null, clearError = true)
     }
 
@@ -1086,14 +1181,27 @@ class FakeSocialBackend(
     override suspend fun signOutSocial(
         clearDeviceCredentialState: (suspend () -> Unit)?
     ): Result<Unit> = withContext(NonCancellable) {
+        val before = store.current()
+        if (before.hasProfile() && before.pendingBestScore > 0 &&
+            (before.pendingBestUid.isBlank() || before.pendingBestUid == before.uid)
+        ) {
+            runCatching { flushPendingBest() }
+        }
         mutex.withLock {
             runCatching { clearDeviceCredentialState?.invoke() }
-            val uid = store.current().uid
+            val latest = store.current()
+            val uid = latest.uid
+            if (latest.pendingBestScore > 0 && uid.isNotBlank() &&
+                (latest.pendingBestUid.isBlank() || latest.pendingBestUid == uid)
+            ) {
+                store.update { it.copy(pendingBestUid = uid) }
+            }
             if (uid.isNotBlank()) {
                 world.privateFcmByUid.remove(uid)
             }
             clearInMemoryStateLocked()
             store.clearIdentityAndCaches()
+            onLocalIdentityCleared?.invoke()
             updateBackendStatus(uid = null, clearError = true)
             Result.success(Unit)
         }

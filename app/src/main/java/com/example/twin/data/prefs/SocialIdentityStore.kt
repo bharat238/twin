@@ -60,6 +60,7 @@ data class SocialLocalState(
     val pendingBestScore: Int = 0,
     val pendingBestDurationMs: Long = 0L,
     val pendingBestRunHash: String = "",
+    val pendingBestUid: String = "",
     val seenLocalProfileNotice: Boolean = false,
     val pendingInviteRaw: String = "",
     val installReferrerChecked: Boolean = false,
@@ -94,7 +95,10 @@ data class SocialLocalState(
     val notificationDeniedCount: Int = 0,
     val fcmToken: String = "",
     val legacyClaimUid: String = "",
-    val legacyClaimDone: Boolean = false
+    val legacyClaimDone: Boolean = false,
+    val preProfileBestScore: Int = 0,
+    val preProfileBestDurationMs: Long = 0L,
+    val preProfileBestRunHash: String = ""
 ) {
     fun hasProfile(): Boolean = uid.isNotBlank() && friendCode.isNotBlank() && nickname.isNotBlank()
 
@@ -138,7 +142,12 @@ class InMemorySocialStore(initial: SocialLocalState = SocialLocalState()) : Soci
 
     override suspend fun clearIdentityAndCaches() {
         _state.update { prev ->
+            val keepPending = prev.pendingBestScore > 0 && prev.pendingBestUid.isNotBlank()
             SocialLocalState(
+                pendingBestScore = if (keepPending) prev.pendingBestScore else 0,
+                pendingBestDurationMs = if (keepPending) prev.pendingBestDurationMs else 0L,
+                pendingBestRunHash = if (keepPending) prev.pendingBestRunHash else "",
+                pendingBestUid = if (keepPending) prev.pendingBestUid else "",
                 installReferrerChecked = prev.installReferrerChecked,
                 notificationsEnabled = prev.notificationsEnabled,
                 notifyFriendsSquads = prev.notifyFriendsSquads,
@@ -148,7 +157,10 @@ class InMemorySocialStore(initial: SocialLocalState = SocialLocalState()) : Soci
                 lastAppOpenedMs = prev.lastAppOpenedMs,
                 notificationDeniedCount = prev.notificationDeniedCount,
                 legacyClaimUid = prev.legacyClaimUid,
-                legacyClaimDone = prev.legacyClaimDone
+                legacyClaimDone = prev.legacyClaimDone,
+                preProfileBestScore = prev.preProfileBestScore,
+                preProfileBestDurationMs = prev.preProfileBestDurationMs,
+                preProfileBestRunHash = prev.preProfileBestRunHash
             )
         }
     }
@@ -184,6 +196,7 @@ class SocialIdentityStore internal constructor(
         val PENDING_BEST = intPreferencesKey("pending_best")
         val PENDING_BEST_DURATION_MS = longPreferencesKey("pending_best_duration_ms")
         val PENDING_BEST_RUN_HASH = stringPreferencesKey("pending_best_run_hash")
+        val PENDING_BEST_UID = stringPreferencesKey("pending_best_uid")
         val SEEN_LOCAL_NOTICE = booleanPreferencesKey("seen_local_notice")
         val PENDING_INVITE = stringPreferencesKey("pending_invite")
         val REFERRER_CHECKED = booleanPreferencesKey("referrer_checked")
@@ -219,6 +232,9 @@ class SocialIdentityStore internal constructor(
         val FCM_TOKEN = stringPreferencesKey("fcm_token")
         val LEGACY_CLAIM_UID = stringPreferencesKey("legacy_claim_uid")
         val LEGACY_CLAIM_DONE = booleanPreferencesKey("legacy_claim_done")
+        val PRE_PROFILE_BEST_SCORE = intPreferencesKey("pre_profile_best_score")
+        val PRE_PROFILE_BEST_DURATION_MS = longPreferencesKey("pre_profile_best_duration_ms")
+        val PRE_PROFILE_BEST_RUN_HASH = stringPreferencesKey("pre_profile_best_run_hash")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + decodeDispatcher)
@@ -289,7 +305,12 @@ class SocialIdentityStore internal constructor(
             var cleared: SocialLocalState? = null
             val committedPrefs = dataStore.edit { prefs ->
                 val cur = resolveCurrent(prefs)
+                val keepPending = cur.pendingBestScore > 0 && cur.pendingBestUid.isNotBlank()
                 val next = SocialLocalState(
+                    pendingBestScore = if (keepPending) cur.pendingBestScore else 0,
+                    pendingBestDurationMs = if (keepPending) cur.pendingBestDurationMs else 0L,
+                    pendingBestRunHash = if (keepPending) cur.pendingBestRunHash else "",
+                    pendingBestUid = if (keepPending) cur.pendingBestUid else "",
                     installReferrerChecked = cur.installReferrerChecked,
                     notificationsEnabled = cur.notificationsEnabled,
                     notifyFriendsSquads = cur.notifyFriendsSquads,
@@ -299,7 +320,10 @@ class SocialIdentityStore internal constructor(
                     lastAppOpenedMs = cur.lastAppOpenedMs,
                     notificationDeniedCount = cur.notificationDeniedCount,
                     legacyClaimUid = cur.legacyClaimUid,
-                    legacyClaimDone = cur.legacyClaimDone
+                    legacyClaimDone = cur.legacyClaimDone,
+                    preProfileBestScore = cur.preProfileBestScore,
+                    preProfileBestDurationMs = cur.preProfileBestDurationMs,
+                    preProfileBestRunHash = cur.preProfileBestRunHash
                 )
                 prefs.clear()
                 writeChangedState(prefs, prev = null, next = next)
@@ -391,6 +415,8 @@ class SocialIdentityStore internal constructor(
             bestDurationMs = raw.bestDurationMs.coerceAtLeast(0L),
             pendingBestScore = raw.pendingBestScore.coerceIn(0, Config.SCORE_CAP),
             pendingBestDurationMs = raw.pendingBestDurationMs.coerceAtLeast(0L),
+            preProfileBestScore = raw.preProfileBestScore.coerceIn(0, Config.SCORE_CAP),
+            preProfileBestDurationMs = raw.preProfileBestDurationMs.coerceAtLeast(0L),
             country = CountryUtils.normalizeCountryCode(raw.country),
             notificationDeniedCount = raw.notificationDeniedCount.coerceAtLeast(0),
             friendsCache = clampedFriends,
@@ -421,6 +447,7 @@ class SocialIdentityStore internal constructor(
             pendingBestScore = clampSocialScore(prefs[Keys.PENDING_BEST] ?: 0, "pendingBestScore"),
             pendingBestDurationMs = (prefs[Keys.PENDING_BEST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
             pendingBestRunHash = prefs[Keys.PENDING_BEST_RUN_HASH].orEmpty(),
+            pendingBestUid = prefs[Keys.PENDING_BEST_UID].orEmpty(),
             seenLocalProfileNotice = prefs[Keys.SEEN_LOCAL_NOTICE] ?: false,
             pendingInviteRaw = prefs[Keys.PENDING_INVITE].orEmpty(),
             installReferrerChecked = prefs[Keys.REFERRER_CHECKED] ?: false,
@@ -455,7 +482,10 @@ class SocialIdentityStore internal constructor(
             notificationDeniedCount = (prefs[Keys.NOTIF_DENIED_COUNT] ?: 0).coerceAtLeast(0),
             fcmToken = prefs[Keys.FCM_TOKEN].orEmpty(),
             legacyClaimUid = prefs[Keys.LEGACY_CLAIM_UID].orEmpty(),
-            legacyClaimDone = prefs[Keys.LEGACY_CLAIM_DONE] ?: false
+            legacyClaimDone = prefs[Keys.LEGACY_CLAIM_DONE] ?: false,
+            preProfileBestScore = clampSocialScore(prefs[Keys.PRE_PROFILE_BEST_SCORE] ?: 0, "preProfileBestScore"),
+            preProfileBestDurationMs = (prefs[Keys.PRE_PROFILE_BEST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
+            preProfileBestRunHash = prefs[Keys.PRE_PROFILE_BEST_RUN_HASH].orEmpty()
         )
     }
 
@@ -479,6 +509,7 @@ class SocialIdentityStore internal constructor(
         if (prev == null || prev.pendingBestScore != next.pendingBestScore) prefs[Keys.PENDING_BEST] = next.pendingBestScore.coerceIn(0, Config.SCORE_CAP)
         if (prev == null || prev.pendingBestDurationMs != next.pendingBestDurationMs) prefs[Keys.PENDING_BEST_DURATION_MS] = next.pendingBestDurationMs.coerceAtLeast(0L)
         if (prev == null || prev.pendingBestRunHash != next.pendingBestRunHash) prefs[Keys.PENDING_BEST_RUN_HASH] = next.pendingBestRunHash
+        if (prev == null || prev.pendingBestUid != next.pendingBestUid) prefs[Keys.PENDING_BEST_UID] = next.pendingBestUid
         if (prev == null || prev.seenLocalProfileNotice != next.seenLocalProfileNotice) prefs[Keys.SEEN_LOCAL_NOTICE] = next.seenLocalProfileNotice
         if (prev == null || prev.pendingInviteRaw != next.pendingInviteRaw) prefs[Keys.PENDING_INVITE] = next.pendingInviteRaw
         if (prev == null || prev.installReferrerChecked != next.installReferrerChecked) prefs[Keys.REFERRER_CHECKED] = next.installReferrerChecked
@@ -537,6 +568,9 @@ class SocialIdentityStore internal constructor(
         if (prev == null || prev.fcmToken != next.fcmToken) prefs[Keys.FCM_TOKEN] = next.fcmToken
         if (prev == null || prev.legacyClaimUid != next.legacyClaimUid) prefs[Keys.LEGACY_CLAIM_UID] = next.legacyClaimUid
         if (prev == null || prev.legacyClaimDone != next.legacyClaimDone) prefs[Keys.LEGACY_CLAIM_DONE] = next.legacyClaimDone
+        if (prev == null || prev.preProfileBestScore != next.preProfileBestScore) prefs[Keys.PRE_PROFILE_BEST_SCORE] = next.preProfileBestScore.coerceIn(0, Config.SCORE_CAP)
+        if (prev == null || prev.preProfileBestDurationMs != next.preProfileBestDurationMs) prefs[Keys.PRE_PROFILE_BEST_DURATION_MS] = next.preProfileBestDurationMs.coerceAtLeast(0L)
+        if (prev == null || prev.preProfileBestRunHash != next.preProfileBestRunHash) prefs[Keys.PRE_PROFILE_BEST_RUN_HASH] = next.preProfileBestRunHash
     }
 
     private fun decodeLongList(raw: String?): List<Long> =

@@ -380,22 +380,35 @@ service cloud.firestore {
         ]);
       allow update: if signedIn()
         && resource.data.fromUid != request.auth.uid
-        && request.time.toMillis() < resource.data.expiresAtMs
         && (
           (
-            resource.data.toUid == null
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              "toUid", "toName", "toOrb", "status"
-            ])
-            && request.resource.data.toUid == request.auth.uid
-            && request.resource.data.status == "ACCEPTED"
+            request.time.toMillis() < resource.data.expiresAtMs
+            && (
+              (
+                resource.data.toUid == null
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  "toUid", "toName", "toOrb", "status"
+                ])
+                && request.resource.data.toUid == request.auth.uid
+                && request.resource.data.status == "ACCEPTED"
+              )
+              || (
+                resource.data.toUid == request.auth.uid
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  "toName", "toOrb", "status"
+                ])
+                && request.resource.data.status in ["ACCEPTED", "DONE"]
+              )
+            )
           )
           || (
             resource.data.toUid == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               "toName", "toOrb", "status"
             ])
-            && request.resource.data.status in ["ACCEPTED", "DONE"]
+            && request.resource.data.toName == "Deleted player"
+            && request.resource.data.toOrb == "orb_classic"
+            && request.resource.data.status == "DONE"
           )
         );
       allow delete: if signedIn() && resource.data.fromUid == request.auth.uid;
@@ -421,7 +434,8 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/challenges/$(challengeId)).data.toUid == request.auth.uid
           )
           && request.time.toMillis() < get(/databases/$(database)/documents/challenges/$(challengeId)).data.expiresAtMs;
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if signedIn() && resource.data.uid == request.auth.uid;
       }
     }
 
@@ -450,7 +464,7 @@ service cloud.firestore {
       allow list: if signedIn()
         && request.query.limit <= 50
         && (
-          (resource.data.toUid == request.auth.uid && resource.data.status == "PENDING")
+          resource.data.toUid == request.auth.uid
           || resource.data.fromUid == request.auth.uid
         );
       allow create: if signedIn()

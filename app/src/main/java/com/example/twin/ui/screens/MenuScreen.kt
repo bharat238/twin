@@ -226,9 +226,18 @@ fun MenuScreen(
             container.socialBackend.retryCloudBestRestoreIfNeeded()
         }
         if (socialProfile != null && container.socialBackend.isAvailable) {
+            val st = container.socialStore.current()
             val legacyRun = container.twinRepository.getBestClaimableLegacyRun()
-            if (legacyRun != null) {
-                container.socialBackend.claimLocalBest(legacyRun.first, legacyRun.second)
+            val preScore = st.preProfileBestScore
+            val preDur = st.preProfileBestDurationMs
+            val preHash = st.preProfileBestRunHash.takeIf { it.isNotBlank() }
+            when {
+                preScore > 0 && preScore >= (legacyRun?.first ?: 0) -> {
+                    container.socialBackend.claimLocalBest(preScore, preDur, preHash)
+                }
+                legacyRun != null -> {
+                    container.socialBackend.claimLocalBest(legacyRun.first, legacyRun.second)
+                }
             }
         }
     }

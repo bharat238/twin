@@ -66,47 +66,52 @@
     <h1>Delete Your Twin Account &amp; Data</h1>
     <div class="meta">
       <p><strong>App:</strong> Twin</p>
-      <p><strong>Developer:</strong> <code>[DEVELOPER NAME]</code></p>
-      <p><strong>Support Email:</strong> <code>[CONTACT EMAIL]</code></p>
-      <p><strong>Last Updated:</strong> <code>[EFFECTIVE DATE]</code></p>
+      <p><strong>Developer:</strong> Bharat Harijan</p>
+      <p><strong>Support email:</strong> <a href="mailto:mrbharat.238@gmail.com">mrbharat.238@gmail.com</a></p>
+      <p><strong>Effective date:</strong> 25 December 2026</p>
     </div>
 
     <h2>Option 1: Delete Directly Inside the App (Immediate)</h2>
-    <p>Solo play in Twin does not require an account. If you created an optional <strong>Player Profile</strong> (via Firebase Anonymous Auth or Sign in with Google), you can delete it permanently in-app:</p>
+    <p>Guest mode does not create a cloud account. If you signed in with Google and created a <strong>Player Profile</strong>, you can delete it permanently inside Twin:</p>
     <ol>
       <li>Open <strong>Twin</strong>.</li>
       <li>From the <strong>Menu</strong>, tap your <strong>Profile avatar</strong> in the top bar.</li>
       <li>Scroll down and tap <strong>Delete My Profile</strong>.</li>
-      <li>Confirm both prompts (<strong>Delete Forever</strong>). If you signed in with Google and Firebase asks for a recent login, confirm your Google sign-in to complete deletion.</li>
+      <li>Confirm both prompts. If Firebase asks for a recent login, confirm your Google sign-in to finish deletion.</li>
     </ol>
 
     <h3>What is deleted immediately</h3>
     <ul>
-      <li>Your public player profile (<code>users/{uid}</code>: nickname, orb avatar, country flag code, friend code, scores, run metadata).</li>
-      <li>Your notification settings &amp; push token document (<code>users/{uid}/private/fcm</code>), if present.</li>
+      <li>Your public player profile (<code>users/{uid}</code>: nickname, orb avatar, country code, friend code, scores, run metadata).</li>
+      <li>Your World Board entry (<code>worldScores/{uid}</code>).</li>
+      <li>Your notification settings and push token document (<code>users/{uid}/private/fcm</code>), if present.</li>
       <li>Your friend code mapping (<code>friendCodes/{code}</code>), owned friend edges (<code>users/{uid}/friends</code>), and block list (<code>users/{uid}/blocked</code>).</li>
-      <li>Your outgoing friend requests and squad member entries.</li>
-      <li>Your Firebase Authentication account and local run records on this device.</li>
+      <li>Your outgoing and incoming friend requests.</li>
+      <li>Your sent and received gifts (including claimed gifts).</li>
+      <li>Your outgoing challenges, their lookup codes (<code>challengeCodes/{code}</code>), and your own challenge attempt documents.</li>
+      <li>Your squad memberships.</li>
+      <li>Your Firebase Authentication account (including stored Google sign-in details such as email and name managed by Firebase Auth).</li>
+      <li>Your local best score and run rows on this device.</li>
     </ul>
 
-    <h3>What stays or must be cleared separately</h3>
+    <h3>What is anonymised or stays</h3>
     <ul>
-      <li><strong>Local game data</strong> (best score, virtual coins, unlocked orb skins, and preferences) stays on your device. To erase it, open <strong>Settings &rarr; Reset Local Progress</strong> or uninstall Twin.</li>
-      <li><strong>Google Play Games Services</strong> scores and gamertag activity are managed in your Google Account / Play Games settings.</li>
-      <li><strong>Abuse reports</strong> submitted by or about accounts are retained separately as minimal moderation records until reviewed.</li>
-      <li><strong>Sign Out</strong> (instead of Delete My Profile) clears this device's session and cached social data while keeping your cloud backup intact.</li>
+      <li><strong>Incoming challenges from another player:</strong> The sender's challenge stays, but your recipient name and orb are replaced with <code>Deleted player</code> and the default orb (<code>orb_classic</code>), and the challenge is marked done.</li>
+      <li><strong>Minimal retained records:</strong> Other players' challenge attempt documents and submitted abuse reports may stay as minimal records.</li>
+      <li><strong>Local coins, skins, and settings:</strong> Virtual coins, unlocked orb skins, and preferences stay on your phone until you use <strong>Settings &rarr; Reset Local Progress</strong> (which erases coins and skins for good) or uninstall Twin.</li>
+      <li><strong>Sign Out (keeps cloud profile):</strong> Choosing <strong>Sign Out</strong> instead of <strong>Delete My Profile</strong> clears your session and local best score/runs on this phone while keeping your cloud profile intact.</li>
     </ul>
 
-    <h2>Option 2: Request Deletion Help Without the App</h2>
-    <p>If you no longer have access to the device where you used Twin, email <strong><code>[CONTACT EMAIL]</code></strong> with:</p>
+    <h2>Option 2: Request Deletion by Email</h2>
+    <p>If you no longer have access to the device where you played Twin, email <a href="mailto:mrbharat.238@gmail.com">mrbharat.238@gmail.com</a> with:</p>
     <ul>
       <li>Subject: <code>Twin Account Deletion Request</code></li>
-      <li>Your approximate <strong>Friend Code</strong> (e.g., <code>TW-XXXXXX</code>) or <strong>nickname</strong></li>
+      <li>Your <strong>Friend Code</strong> (e.g., <code>TW-XXXXXX</code>) or <strong>nickname</strong></li>
     </ul>
-    <p>Because Twin does not read or store your Google email address, legal name, or phone number, manual deletion requests may require verifying your Friend Code or account details. We will respond within <code>[RESPONSE WINDOW, e.g. 7 days]</code>.</p>
+    <p>Twin does not display your Google email or name inside the app or store them in Cloud Firestore (though Firebase Authentication stores Google account details for sign-in), so manual deletion requests may require verifying your Friend Code or account details. We will respond within <strong>7 days</strong>.</p>
 
     <footer>
-      <a href="./privacy.html">Privacy Policy</a> &middot; Fill in the bracketed placeholders before deploying with Firebase Hosting.
+      <a href="./privacy.html">Privacy Policy</a> &middot; Developer: Bharat Harijan &middot; Effective 25 December 2026.
     </footer>
   </main>
 </body>

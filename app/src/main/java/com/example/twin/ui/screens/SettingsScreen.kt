@@ -51,7 +51,6 @@ import com.example.twin.di.AppContainer
 import com.example.twin.domain.model.GameSettings
 import com.example.twin.domain.model.HapticIntensity
 import com.example.twin.domain.model.HudScale
-import com.example.twin.domain.model.HudStyle
 import com.example.twin.domain.model.ThemeChoice
 import com.example.twin.engine.InputMode
 import com.example.twin.platform.billing.AdFreeSource
@@ -152,6 +151,12 @@ fun SettingsScreen(
                     selected = settings.hapticIntensity,
                     onSelect = { h -> scope.launch { container.settingsRepository.update { it.copy(hapticIntensity = h) } } }
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.settings_help_haptics),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
+                )
             }
         }
 
@@ -169,6 +174,12 @@ fun SettingsScreen(
                     selected = settings.inputMode,
                     onSelect = { m -> scope.launch { container.settingsRepository.setInputMode(m) } }
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.settings_help_input_mode),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
+                )
                 Spacer(Modifier.height(6.dp))
                 TwinSliderRow(
                     title = stringResource(R.string.settings_sensitivity),
@@ -179,19 +190,20 @@ fun SettingsScreen(
                         scope.launch { container.settingsRepository.update { it.copy(sensitivity = v) } }
                     }
                 )
-                TwinSliderRow(
-                    title = stringResource(R.string.settings_deadzone),
-                    valueLabel = { v -> "%.0f%%".format(v * 100f) },
-                    value = settings.deadZone,
-                    valueRange = 0f..0.06f,
-                    onValueChangeFinished = { v ->
-                        scope.launch { container.settingsRepository.update { it.copy(deadZone = v) } }
-                    }
+                Text(
+                    text = stringResource(R.string.settings_help_sensitivity),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
                 )
                 TwinToggleRow(
                     title = stringResource(R.string.settings_left_handed),
                     checked = settings.leftHanded,
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(leftHanded = v) } } }
+                )
+                Text(
+                    text = stringResource(R.string.settings_help_left_handed),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
                 )
             }
         }
@@ -212,18 +224,6 @@ fun SettingsScreen(
                     onSelect = { t -> scope.launch { container.settingsRepository.update { it.copy(themeChoice = t) } } }
                 )
                 Spacer(Modifier.height(10.dp))
-                Text(stringResource(R.string.settings_hud_style), style = MaterialTheme.typography.titleMedium, color = colors.ink)
-                Spacer(Modifier.height(6.dp))
-                TwinSegmentedControl(
-                    options = listOf(
-                        HudStyle.DIVIDER to "Divider",
-                        HudStyle.TOP to "Top",
-                        HudStyle.MINIMAL to "Minimal"
-                    ),
-                    selected = settings.hudStyle,
-                    onSelect = { h -> scope.launch { container.settingsRepository.update { it.copy(hudStyle = h) } } }
-                )
-                Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.settings_hud_scale), style = MaterialTheme.typography.titleMedium, color = colors.ink)
                 Spacer(Modifier.height(6.dp))
                 TwinSegmentedControl(
@@ -231,14 +231,11 @@ fun SettingsScreen(
                     selected = settings.hudScale,
                     onSelect = { hs -> scope.launch { container.settingsRepository.update { it.copy(hudScale = hs) } } }
                 )
-                TwinSliderRow(
-                    title = stringResource(R.string.settings_hud_opacity),
-                    valueLabel = { v -> "${(v * 100).toInt()}%" },
-                    value = settings.hudOpacity,
-                    valueRange = 0.4f..1.0f,
-                    onValueChangeFinished = { v ->
-                        scope.launch { container.settingsRepository.update { it.copy(hudOpacity = v) } }
-                    }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.settings_help_hud_scale),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
                 )
                 TwinToggleRow(
                     title = stringResource(R.string.settings_reduced_motion),
@@ -246,49 +243,32 @@ fun SettingsScreen(
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(reducedMotion = v) } } },
                     testTag = "settings_reduced_motion_toggle"
                 )
+                Text(
+                    text = stringResource(R.string.settings_help_reduced_motion),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
+                )
                 TwinToggleRow(
                     title = stringResource(R.string.settings_colorblind),
                     checked = settings.colorBlindPalette,
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(colorBlindPalette = v) } } },
                     testTag = "settings_colorblind_toggle"
                 )
-                TwinToggleRow(
-                    title = stringResource(R.string.settings_lane_texture),
-                    checked = settings.laneTexturesEnabled,
-                    onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(laneTexturesEnabled = v) } } }
+                Text(
+                    text = stringResource(R.string.settings_help_colorblind),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
                 )
                 TwinToggleRow(
                     title = stringResource(R.string.settings_near_miss_fx),
                     checked = settings.nearMissEffects,
                     onCheckedChange = { v -> scope.launch { container.settingsRepository.update { it.copy(nearMissEffects = v) } } }
                 )
-            }
-        }
-
-        item(key = "settings_play_games", contentType = "settings_card") {
-            val pgsSignedIn by container.playGamesManager.signedIn.collectAsStateWithLifecycle()
-            val pgsName by container.playGamesManager.displayName.collectAsStateWithLifecycle()
-            TwinCard(modifier = cardWidthMod) {
-                Text(stringResource(R.string.settings_play_games).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = if (pgsSignedIn) {
-                        stringResource(R.string.pgs_connected_as, pgsName ?: "Player")
-                    } else {
-                        stringResource(R.string.pgs_not_signed_in)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = stringResource(R.string.settings_help_near_miss_fx),
+                    style = MaterialTheme.typography.labelSmall,
                     color = colors.muted
                 )
-                if (!pgsSignedIn) {
-                    Spacer(Modifier.height(8.dp))
-                    TwinButton(
-                        text = stringResource(R.string.lb_sign_in),
-                        onClick = { scope.launch { container.playGamesManager.signInInteractive(activity) } },
-                        style = TwinButtonStyle.SECONDARY,
-                        testTag = "settings_play_games_signin_button"
-                    )
-                }
             }
         }
 
@@ -334,6 +314,11 @@ fun SettingsScreen(
                         },
                         testTag = "settings_discoverable_toggle"
                     )
+                    Text(
+                        text = stringResource(R.string.settings_help_discoverable),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted
+                    )
                     TwinToggleRow(
                         title = stringResource(R.string.profile_show_on_world_board_toggle),
                         checked = socialLocal.showOnWorldBoard,
@@ -341,6 +326,11 @@ fun SettingsScreen(
                             scope.launch { container.socialBackend.setShowOnWorldBoard(enabled) }
                         },
                         testTag = "settings_world_board_toggle"
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_help_world_board),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted
                     )
                 }
                 TwinToggleRow(
@@ -366,6 +356,11 @@ fun SettingsScreen(
                         }
                     },
                     testTag = "settings_notif_master_toggle"
+                )
+                Text(
+                    text = stringResource(R.string.settings_help_notif_master),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
                 )
                 if (socialLocal.notificationsEnabled) {
                     TwinToggleRow(
@@ -428,6 +423,8 @@ fun SettingsScreen(
 
         item(key = "settings_premium", contentType = "settings_card") {
             val adFreeState by container.billingManager.adFree.collectAsStateWithLifecycle()
+            val billingProducts by container.billingManager.products.collectAsStateWithLifecycle()
+            val hasLoadedProducts = billingProducts.any { it.isLoaded }
             TwinCard(modifier = cardWidthMod.testTag("settings_premium_card")) {
                 Text(stringResource(R.string.settings_premium).uppercase(), style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Spacer(Modifier.height(6.dp))
@@ -437,7 +434,7 @@ fun SettingsScreen(
                     AdFreeSource.NONE -> stringResource(R.string.settings_premium_free)
                 }
                 Text(text = statusText, style = MaterialTheme.typography.bodyMedium, color = colors.muted)
-                if (adFreeState.source != AdFreeSource.LIFETIME) {
+                if (adFreeState.source != AdFreeSource.LIFETIME && hasLoadedProducts) {
                     Spacer(Modifier.height(8.dp))
                     TwinButton(
                         text = if (adFreeState.source == AdFreeSource.MONTHLY) {
@@ -491,6 +488,12 @@ fun SettingsScreen(
                     text = stringResource(R.string.settings_reset_progress),
                     onClick = { resetConfirmStep = 1 },
                     style = TwinButtonStyle.SECONDARY
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.settings_help_reset),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted
                 )
             }
         }
@@ -579,7 +582,7 @@ fun SettingsScreen(
     if (resetConfirmStep == 1) {
         TwinConfirmDialog(
             title = "Reset Local Progress?",
-            body = "This clears your local best score, coins, and unlocked orb skins on this device.",
+            body = stringResource(R.string.settings_reset_dialog_body_1),
             confirmText = "Continue",
             dismissText = stringResource(R.string.btn_cancel),
             onConfirm = { resetConfirmStep = 2 },
@@ -588,7 +591,7 @@ fun SettingsScreen(
     } else if (resetConfirmStep == 2) {
         TwinConfirmDialog(
             title = "Confirm Permanent Reset",
-            body = "Are you sure? Local data cannot be recovered once wiped.",
+            body = stringResource(R.string.settings_reset_dialog_body_2),
             confirmText = "Erase All",
             dismissText = stringResource(R.string.btn_cancel),
             onConfirm = {
