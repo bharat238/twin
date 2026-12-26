@@ -143,3 +143,15 @@ interface WalletPendingBatchDao {
     @Query("DELETE FROM wallet_pending_batches WHERE uid = :uid")
     suspend fun deleteAllForUid(uid: String)
 }
+
+@Dao
+interface WalletPendingCosmeticsDao {
+    @Query("SELECT * FROM wallet_pending_cosmetics WHERE uid = :uid")
+    suspend fun get(uid: String): WalletPendingCosmeticsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: WalletPendingCosmeticsEntity)
+
+    @Query("DELETE FROM wallet_pending_cosmetics WHERE uid = :uid")
+    suspend fun delete(uid: String)
+}

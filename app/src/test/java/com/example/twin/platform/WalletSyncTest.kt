@@ -314,7 +314,7 @@ class WalletSyncTest {
         seedV4Database(ctx, dbName)
 
         val migrated = Room.databaseBuilder(ctx, TwinDatabase::class.java, dbName)
-            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4, TwinDatabase.MIGRATION_4_5)
+            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4, TwinDatabase.MIGRATION_4_5, TwinDatabase.MIGRATION_5_6)
             .allowMainThreadQueries()
             .build()
         openDbs.add(migrated)
@@ -350,6 +350,7 @@ class WalletSyncTest {
         assertTrue(backend.deleteProfile().isSuccess)
         assertFalse(world.walletsByUid.containsKey(prof.uid))
         assertEquals(null, db.walletPendingBatchDao().getOldest(prof.uid))
+        assertEquals(null, db.walletPendingCosmeticsDao().get(prof.uid))
     }
 
     @Test
@@ -399,5 +400,227 @@ class WalletSyncTest {
         assertTrue(backend.syncWallet().isSuccess)
         assertEquals(0, world.walletsByUid[prof.uid]!!.coins)
         assertEquals(0, db.profileDao().get()!!.coins)
+    }
+
+    @Test
+    fun `offline skin purchase and equip survives failed sign-out stays hidden from guest and B and restores for A`() = runBlocking {
+        val world = FakeSocialWorld()
+        val (db, repo) = newDeviceDb()
+        val store = InMemorySocialStore()
+        val backend = newBackend(world, store, repo)
+
+        // Account A starts with 300 coins in cloud and only starter skins.
+        assertTrue(backend.signInOrLinkWithGoogle("tok_offline_buy").isSuccess)
+        val profA = backend.createProfile("BuyerA", "orb_classic", 0, 0).getOrThrow()
+        world.walletsByUid[profA.uid] = FakeSocialWorld.FakeWalletDoc(
+            coins = 300,
+            ownedSkinIds = CosmeticCatalog.starterIds,
+            equippedOrbId = "orb_classic",
+            applied = LinkedHashMap()
+        )
+        assertTrue(backend.syncWallet().isSuccess)
+        assertEquals(300, db.profileDao().get()!!.coins)
+
+        // A goes offline, buys and equips orb_teal (150 coins).
+        backend.simulateNetworkError = true
+        val cost = CosmeticCatalog.byId("orb_teal")!!.costCoins
+        assertTrue(repo.purchaseOrbSkin("orb_teal"))
+        assertEquals(300 - cost, db.profileDao().get()!!.coins)
+        assertEquals("orb_teal", db.profileDao().get()!!.equippedOrbId)
+        assertTrue("orb_teal" in db.unlockDao().getIds())
+
+        // A signs out offline -> syncWalletLocked() fails.
+        assertTrue(backend.signOutSocial().isSuccess)
+
+        // Guest sees cleared local wallet (no A coins, no A skin, classic orb).
+        assertEquals(0, db.profileDao().get()!!.coins)
+        assertEquals(CosmeticCatalog.starterIds, db.unlockDao().getIds().toSet())
+        assertEquals("orb_classic", db.profileDao().get()!!.equippedOrbId)
+
+        // Account B signs in online -> B gets nothing from A.
+        backend.simulateNetworkError = false
+        assertTrue(backend.signInOrLinkWithGoogle("tok_other_b").isSuccess)
+        val profB = backend.createProfile("OtherB", "orb_classic", 0, 0).getOrThrow()
+        assertEquals(0, db.profileDao().get()!!.coins)
+        assertEquals(0, world.walletsByUid[profB.uid]!!.coins)
+        assertFalse("orb_teal" in db.unlockDao().getIds())
+        assertFalse("orb_teal" in world.walletsByUid[profB.uid]!!.ownedSkinIds)
+        assertEquals("orb_classic", world.walletsByUid[profB.uid]!!.equippedOrbId)
+
+        // Switch back to A online -> A gets deducted coins, orb_teal owned, AND orb_teal equipped in both Room & cloud!
+        assertTrue(backend.signOutSocial().isSuccess)
+        assertTrue(backend.signInOrLinkWithGoogle("tok_offline_buy").isSuccess)
+        assertEquals(300 - cost, world.walletsByUid[profA.uid]!!.coins)
+        assertEquals(300 - cost, db.profileDao().get()!!.coins)
+        assertTrue("orb_teal" in world.walletsByUid[profA.uid]!!.ownedSkinIds)
+        assertTrue("orb_teal" in db.unlockDao().getIds())
+        assertEquals("orb_teal", world.walletsByUid[profA.uid]!!.equippedOrbId)
+        assertEquals("orb_teal", db.profileDao().get()!!.equippedOrbId)
+    }
+
+    @Test
+    fun `offline equip of already-owned skin survives failed sign-out with zero coin delta`() = runBlocking {
+        val world = FakeSocialWorld()
+        val (db, repo) = newDeviceDb()
+        val store = InMemorySocialStore()
+        val backend = newBackend(world, store, repo)
+
+        assertTrue(backend.signInOrLinkWithGoogle("tok_equip_only").isSuccess)
+        val profA = backend.createProfile("EquipA", "orb_classic", 0, 0).getOrThrow()
+        world.walletsByUid[profA.uid] = FakeSocialWorld.FakeWalletDoc(
+            coins = 100,
+            ownedSkinIds = CosmeticCatalog.starterIds + "orb_teal",
+            equippedOrbId = "orb_classic",
+            applied = LinkedHashMap()
+        )
+        assertTrue(backend.syncWallet().isSuccess)
+
+        // Equip orb_teal offline (delta == 0, equippedDirty == true), then sign out offline.
+        backend.simulateNetworkError = true
+        repo.equipOrbSkin("orb_teal")
+        assertEquals("orb_teal", db.profileDao().get()!!.equippedOrbId)
+        assertTrue(backend.signOutSocial().isSuccess)
+
+        // Guest sees orb_classic.
+        assertEquals("orb_classic", db.profileDao().get()!!.equippedOrbId)
+        assertEquals(CosmeticCatalog.starterIds, db.unlockDao().getIds().toSet())
+
+        // Account A signs back in online -> orb_teal equip is restored and uploaded to cloud.
+        backend.simulateNetworkError = false
+        assertTrue(backend.signInOrLinkWithGoogle("tok_equip_only").isSuccess)
+        assertEquals("orb_teal", world.walletsByUid[profA.uid]!!.equippedOrbId)
+        assertEquals("orb_teal", db.profileDao().get()!!.equippedOrbId)
+    }
+
+    @Test
+    fun `offline account switch preserves A unsynced purchased and equipped skin without leaking to B`() = runBlocking {
+        val world = FakeSocialWorld()
+        val (db, repo) = newDeviceDb()
+        val store = InMemorySocialStore()
+        val backend = newBackend(world, store, repo)
+
+        // Pre-seed Account B in cloud.
+        val seedStore = InMemorySocialStore()
+        val seedBackend = FakeSocialBackend(store = seedStore, world = world)
+        assertTrue(seedBackend.signInOrLinkWithGoogle("tok_switch_b").isSuccess)
+        val profB = seedBackend.createProfile("SwitchB", "orb_classic", 0, 0).getOrThrow()
+        world.walletsByUid[profB.uid] = FakeSocialWorld.FakeWalletDoc(
+            coins = 40,
+            ownedSkinIds = CosmeticCatalog.starterIds,
+            equippedOrbId = "orb_classic",
+            applied = LinkedHashMap()
+        )
+
+        // Account A signs in with 300 coins.
+        assertTrue(backend.signInOrLinkWithGoogle("tok_switch_a").isSuccess)
+        val profA = backend.createProfile("SwitchA", "orb_classic", 0, 0).getOrThrow()
+        world.walletsByUid[profA.uid] = FakeSocialWorld.FakeWalletDoc(
+            coins = 300,
+            ownedSkinIds = CosmeticCatalog.starterIds,
+            equippedOrbId = "orb_classic",
+            applied = LinkedHashMap()
+        )
+        assertTrue(backend.syncWallet().isSuccess)
+
+        // A buys and equips orb_teal while wallet sync is failing, then directly switches to B.
+        backend.simulateWalletSyncError = true
+        val cost = CosmeticCatalog.byId("orb_teal")!!.costCoins
+        assertTrue(repo.purchaseOrbSkin("orb_teal"))
+        assertTrue(backend.signInOrLinkWithGoogle("tok_switch_b", confirmSwitch = true).isSuccess)
+
+        // B comes online and syncs -> B must NOT get A's orb_teal, equipped orb, or coin delta.
+        backend.simulateWalletSyncError = false
+        assertTrue(backend.syncWallet().isSuccess)
+        assertEquals(40, world.walletsByUid[profB.uid]!!.coins)
+        assertEquals(40, db.profileDao().get()!!.coins)
+        assertFalse("orb_teal" in world.walletsByUid[profB.uid]!!.ownedSkinIds)
+        assertFalse("orb_teal" in db.unlockDao().getIds())
+        assertEquals("orb_classic", world.walletsByUid[profB.uid]!!.equippedOrbId)
+
+        // Switch back to A -> A restores deducted coins, orb_teal owned, and orb_teal equipped!
+        assertTrue(backend.signInOrLinkWithGoogle("tok_switch_a", confirmSwitch = true).isSuccess)
+        assertEquals(300 - cost, world.walletsByUid[profA.uid]!!.coins)
+        assertEquals(300 - cost, db.profileDao().get()!!.coins)
+        assertTrue("orb_teal" in world.walletsByUid[profA.uid]!!.ownedSkinIds)
+        assertTrue("orb_teal" in db.unlockDao().getIds())
+        assertEquals("orb_teal", world.walletsByUid[profA.uid]!!.equippedOrbId)
+        assertEquals("orb_teal", db.profileDao().get()!!.equippedOrbId)
+    }
+
+    @Test
+    fun `migration 5 to 6 preserves wallet tables and adds wallet_pending_cosmetics`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "test_migration_5_6.db"
+        diskDbNames.add(dbName)
+        TwinDatabase.deleteDatabaseFiles(ctx, dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(ctx)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `runs` (`id` TEXT NOT NULL, `seed` INTEGER NOT NULL, `score` INTEGER NOT NULL, `passes` INTEGER NOT NULL, `nearMisses` INTEGER NOT NULL, `perfects` INTEGER NOT NULL, `maxSync` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, `continued` INTEGER NOT NULL, `timestampUtc` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `profile` (`id` INTEGER NOT NULL, `coins` INTEGER NOT NULL, `bestScore` INTEGER NOT NULL, `lifetimePasses` INTEGER NOT NULL, `lifetimeRuns` INTEGER NOT NULL, `lifetimeNearMisses` INTEGER NOT NULL, `lifetimePerfects` INTEGER NOT NULL, `playTimeMs` INTEGER NOT NULL, `equippedOrbId` TEXT NOT NULL, PRIMARY KEY(`id`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `unlocks` (`cosmeticId` TEXT NOT NULL, `unlockedAt` INTEGER NOT NULL, PRIMARY KEY(`cosmeticId`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `entitlements` (`productId` TEXT NOT NULL, `state` TEXT NOT NULL, `purchaseTimeMs` INTEGER NOT NULL, `lastSeenMs` INTEGER NOT NULL, `purchaseTokenHash` TEXT NOT NULL, `acknowledged` INTEGER NOT NULL, PRIMARY KEY(`productId`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `challenge_stats` (`id` INTEGER NOT NULL, `wins` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `wallet_sync` (`id` INTEGER NOT NULL, `deviceId` TEXT NOT NULL, `ownerUid` TEXT NOT NULL, `pendingCoinDelta` INTEGER NOT NULL, `lastSyncedSeq` INTEGER NOT NULL, `equippedDirty` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                        )
+                        db.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `wallet_pending_batches` (`uid` TEXT NOT NULL, `deviceId` TEXT NOT NULL, `seq` INTEGER NOT NULL, `delta` INTEGER NOT NULL, PRIMARY KEY(`uid`, `seq`))"
+                        )
+                        db.execSQL("INSERT INTO `profile` VALUES(1, 250, 60, 120, 10, 5, 12, 90000, 'orb_teal')")
+                        db.execSQL("INSERT INTO `unlocks` VALUES('orb_classic', 1000)")
+                        db.execSQL("INSERT INTO `unlocks` VALUES('orb_teal', 2000)")
+                        db.execSQL("INSERT INTO `wallet_sync` VALUES(1, 'dev_abc', 'uid_1', 25, 2, 1)")
+                        db.execSQL("INSERT INTO `wallet_pending_batches` VALUES('uid_1', 'dev_abc', 2, -150)")
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.writableDatabase.close()
+        helper.close()
+
+        val migrated = Room.databaseBuilder(ctx, TwinDatabase::class.java, dbName)
+            .addMigrations(TwinDatabase.MIGRATION_5_6)
+            .allowMainThreadQueries()
+            .build()
+        openDbs.add(migrated)
+
+        assertEquals(250, migrated.profileDao().get()!!.coins)
+        assertEquals("orb_teal", migrated.profileDao().get()!!.equippedOrbId)
+        assertEquals(setOf("orb_classic", "orb_teal"), migrated.unlockDao().getIds().toSet())
+        val ws = migrated.walletSyncDao().get()!!
+        assertEquals("dev_abc", ws.deviceId)
+        assertEquals("uid_1", ws.ownerUid)
+        assertEquals(25L, ws.pendingCoinDelta)
+        assertEquals(2L, ws.lastSyncedSeq)
+        assertTrue(ws.equippedDirty)
+        val batch = migrated.walletPendingBatchDao().getOldest("uid_1")!!
+        assertEquals(-150L, batch.delta)
+
+        assertEquals(null, migrated.walletPendingCosmeticsDao().get("uid_1"))
+        migrated.walletPendingCosmeticsDao().upsert(
+            com.example.twin.data.db.WalletPendingCosmeticsEntity(
+                uid = "uid_1",
+                ownedSkinIdsCsv = "orb_teal",
+                equippedOrbId = "orb_teal",
+                equippedDirty = true
+            )
+        )
+        assertEquals("orb_teal", migrated.walletPendingCosmeticsDao().get("uid_1")!!.equippedOrbId)
     }
 }

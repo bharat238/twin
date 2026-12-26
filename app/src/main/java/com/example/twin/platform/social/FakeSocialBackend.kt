@@ -214,6 +214,7 @@ class FakeSocialBackend(
 
     // Test hooks & rule-audit log
     var simulateNetworkError: Boolean = false
+    var simulateWalletSyncError: Boolean = false
     var nextCodeOverrideQueue: ArrayDeque<String> = ArrayDeque()
     var forcedCodeCollisionsRemaining: Int = 0
     var enforceRateLimit: Boolean = false
@@ -542,7 +543,7 @@ class FakeSocialBackend(
         val cur = store.current()
         if (!cur.canSyncWallet()) return Result.success(Unit)
         walletSyncCallCount++
-        if (simulateNetworkError) {
+        if (simulateNetworkError || simulateWalletSyncError) {
             return Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
         val uid = cur.uid

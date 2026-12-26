@@ -23,9 +23,10 @@ import kotlinx.coroutines.CancellationException
         EntitlementEntity::class,
         ChallengeStatsEntity::class,
         WalletSyncEntity::class,
-        WalletPendingBatchEntity::class
+        WalletPendingBatchEntity::class,
+        WalletPendingCosmeticsEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class TwinDatabase : RoomDatabase() {
@@ -36,6 +37,7 @@ abstract class TwinDatabase : RoomDatabase() {
     abstract fun challengeStatsDao(): ChallengeStatsDao
     abstract fun walletSyncDao(): WalletSyncDao
     abstract fun walletPendingBatchDao(): WalletPendingBatchDao
+    abstract fun walletPendingCosmeticsDao(): WalletPendingCosmeticsDao
 
     companion object {
         private const val TAG = "TwinDatabase"
@@ -101,6 +103,19 @@ abstract class TwinDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `wallet_pending_cosmetics` (" +
+                        "`uid` TEXT NOT NULL, " +
+                        "`ownedSkinIdsCsv` TEXT NOT NULL, " +
+                        "`equippedOrbId` TEXT NOT NULL, " +
+                        "`equippedDirty` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`uid`))"
+                )
+            }
+        }
+
         fun create(
             context: Context,
             crashReporter: CrashReporter? = null,
@@ -111,7 +126,7 @@ abstract class TwinDatabase : RoomDatabase() {
             val appContext = context.applicationContext
             val builder = Room.databaseBuilder(appContext, TwinDatabase::class.java, dbName)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .openHelperFactory(RecoveringOpenHelperFactory(appContext, dbName, crashReporter))
 
             if (allowDebugDestructiveFallback) {

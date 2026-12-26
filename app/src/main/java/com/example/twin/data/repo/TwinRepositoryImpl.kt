@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 
 import com.example.twin.data.db.ChallengeStatsEntity
 import com.example.twin.data.db.WalletPendingBatchEntity
+import com.example.twin.data.db.WalletPendingCosmeticsEntity
 import com.example.twin.data.db.WalletSyncEntity
 import com.example.twin.domain.repo.CloudWalletSnapshot
 import com.example.twin.domain.repo.LocalWalletSnapshot
@@ -272,7 +273,9 @@ class TwinRepositoryImpl(
         db.withTransaction {
             val ws = getOrCreateWalletSyncLocked()
             val profile = db.profileDao().get() ?: ProfileEntity()
-            val owned = (db.unlockDao().getIds().toSet() + CosmeticCatalog.starterIds)
+            val parkedCosmetics = db.walletPendingCosmeticsDao().get(uid)
+            val parkedOwned = parseSkinIdsCsv(parkedCosmetics?.ownedSkinIdsCsv.orEmpty())
+            val owned = (db.unlockDao().getIds().toSet() + parkedOwned + CosmeticCatalog.starterIds)
                 .filter { it.isNotBlank() && it.length <= WALLET_SKIN_ID_MAX_LEN }
                 .take(WALLET_MAX_SKINS)
                 .toSet()
@@ -307,16 +310,23 @@ class TwinRepositoryImpl(
             }
 
             val latestWs = db.walletSyncDao().get() ?: ws
-            val safeEquipped = profile.equippedOrbId
-                .takeIf { it.isNotBlank() && it.length <= WALLET_SKIN_ID_MAX_LEN && it in owned }
-                ?: "orb_classic"
+            val useParkedEquip = !latestWs.equippedDirty &&
+                parkedCosmetics?.equippedDirty == true &&
+                parkedCosmetics.equippedOrbId in owned
+            val safeEquipped = if (useParkedEquip) {
+                parkedCosmetics!!.equippedOrbId
+            } else {
+                profile.equippedOrbId
+                    .takeIf { it.isNotBlank() && it.length <= WALLET_SKIN_ID_MAX_LEN && it in owned }
+                    ?: "orb_classic"
+            }
 
             LocalWalletSnapshot(
                 deviceId = latestWs.deviceId,
                 coins = profile.coins.coerceIn(0, WALLET_COINS_MAX),
                 ownedSkinIds = owned,
                 equippedOrbId = safeEquipped,
-                equippedDirty = latestWs.equippedDirty,
+                equippedDirty = latestWs.equippedDirty || useParkedEquip,
                 pendingBatch = batch
             )
         }
@@ -332,6 +342,7 @@ class TwinRepositoryImpl(
             if (appliedBatchSeq != null) {
                 db.walletPendingBatchDao().delete(uid, appliedBatchSeq)
             }
+            db.walletPendingCosmeticsDao().delete(uid)
             val remainingBatchDelta = db.walletPendingBatchDao().sumDeltaForUid(uid) ?: 0L
             val ws = getOrCreateWalletSyncLocked()
             val unfrozenOwnDelta = if (ws.ownerUid.isBlank() || ws.ownerUid == uid) ws.pendingCoinDelta else 0L
@@ -380,23 +391,52 @@ class TwinRepositoryImpl(
         if (uid.isBlank()) return@withContext
         db.withTransaction {
             val ws = getOrCreateWalletSyncLocked()
-            if (ws.pendingCoinDelta != 0L && (ws.ownerUid.isBlank() || ws.ownerUid == uid)) {
-                val nextSeq = ws.lastSyncedSeq + 1L
-                db.walletPendingBatchDao().upsert(
-                    WalletPendingBatchEntity(
-                        uid = uid,
-                        deviceId = ws.deviceId,
-                        seq = nextSeq,
-                        delta = ws.pendingCoinDelta
+            if (ws.ownerUid.isBlank() || ws.ownerUid == uid) {
+                if (ws.pendingCoinDelta != 0L) {
+                    val nextSeq = ws.lastSyncedSeq + 1L
+                    db.walletPendingBatchDao().upsert(
+                        WalletPendingBatchEntity(
+                            uid = uid,
+                            deviceId = ws.deviceId,
+                            seq = nextSeq,
+                            delta = ws.pendingCoinDelta
+                        )
                     )
-                )
-                db.walletSyncDao().upsert(
-                    ws.copy(
-                        ownerUid = uid,
-                        pendingCoinDelta = 0L,
-                        lastSyncedSeq = nextSeq
+                    db.walletSyncDao().upsert(
+                        ws.copy(
+                            ownerUid = uid,
+                            pendingCoinDelta = 0L,
+                            lastSyncedSeq = nextSeq
+                        )
                     )
-                )
+                }
+                val nonStarterLocalOwned = db.unlockDao().getIds().toSet() - CosmeticCatalog.starterIds
+                val existingParked = db.walletPendingCosmeticsDao().get(uid)
+                val existingParkedOwned = parseSkinIdsCsv(existingParked?.ownedSkinIdsCsv.orEmpty())
+                val mergedOwned = (existingParkedOwned + nonStarterLocalOwned)
+                    .filter { it.isNotBlank() && it.length <= WALLET_SKIN_ID_MAX_LEN }
+                    .take(WALLET_MAX_SKINS)
+                    .toSet()
+                val allValidOwned = mergedOwned + CosmeticCatalog.starterIds
+                val profile = db.profileDao().get() ?: ProfileEntity()
+                val nextEquippedOrbId = when {
+                    ws.equippedDirty && profile.equippedOrbId in allValidOwned -> profile.equippedOrbId
+                    existingParked?.equippedDirty == true && existingParked.equippedOrbId in allValidOwned -> {
+                        existingParked.equippedOrbId
+                    }
+                    else -> ""
+                }
+                val nextEquippedDirty = nextEquippedOrbId.isNotBlank()
+                if (mergedOwned.isNotEmpty() || nextEquippedDirty) {
+                    db.walletPendingCosmeticsDao().upsert(
+                        WalletPendingCosmeticsEntity(
+                            uid = uid,
+                            ownedSkinIdsCsv = mergedOwned.joinToString(","),
+                            equippedOrbId = nextEquippedOrbId,
+                            equippedDirty = nextEquippedDirty
+                        )
+                    )
+                }
             }
         }
     }
@@ -428,6 +468,7 @@ class TwinRepositoryImpl(
         if (uid.isBlank()) return@withContext
         db.withTransaction {
             db.walletPendingBatchDao().deleteAllForUid(uid)
+            db.walletPendingCosmeticsDao().delete(uid)
             val ws = getOrCreateWalletSyncLocked()
             if (ws.ownerUid == uid) {
                 db.walletSyncDao().upsert(
@@ -440,6 +481,17 @@ class TwinRepositoryImpl(
             }
         }
     }
+
+    private fun parseSkinIdsCsv(csv: String): Set<String> =
+        if (csv.isBlank()) {
+            emptySet()
+        } else {
+            csv.split(',')
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it.length <= WALLET_SKIN_ID_MAX_LEN }
+                .take(WALLET_MAX_SKINS)
+                .toSet()
+        }
 
     /**
      * Single write path for every coin balance change in Twin.

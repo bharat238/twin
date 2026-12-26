@@ -73,3 +73,11 @@ data class WalletPendingBatchEntity(
     val seq: Long,
     val delta: Long
 )
+
+@Entity(tableName = "wallet_pending_cosmetics")
+data class WalletPendingCosmeticsEntity(
+    @PrimaryKey val uid: String,
+    val ownedSkinIdsCsv: String = "",
+    val equippedOrbId: String = "",
+    val equippedDirty: Boolean = false
+)
