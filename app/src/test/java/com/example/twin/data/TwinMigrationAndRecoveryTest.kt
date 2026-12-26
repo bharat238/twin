@@ -115,7 +115,7 @@ class TwinMigrationAndRecoveryTest {
         seedV2Database(ctx, dbName)
 
         val migrated = Room.databaseBuilder(ctx, TwinDatabase::class.java, dbName)
-            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4)
+            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4, TwinDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 
@@ -153,7 +153,7 @@ class TwinMigrationAndRecoveryTest {
         seedV3Database(ctx, dbName)
 
         val migrated = Room.databaseBuilder(ctx, TwinDatabase::class.java, dbName)
-            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4)
+            .addMigrations(TwinDatabase.MIGRATION_2_3, TwinDatabase.MIGRATION_3_4, TwinDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 

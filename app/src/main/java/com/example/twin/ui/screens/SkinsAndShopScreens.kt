@@ -326,6 +326,7 @@ fun SkinsScreen(
                                         }
                                         if (skin.id != profile.equippedOrbId) {
                                             container.twinRepository.equipOrbSkin(skin.id)
+                                            container.ioScope.launch { runCatching { container.socialBackend.syncWallet() } }
                                         }
                                     }
                                 } else if (canAfford) {
@@ -359,6 +360,7 @@ fun SkinsScreen(
                             scope.launch {
                                 container.settingsRepository.update { it.copy(customSkinEnabled = false) }
                                 container.twinRepository.equipOrbSkin(rivalSkin.id)
+                                container.ioScope.launch { runCatching { container.socialBackend.syncWallet() } }
                             }
                         }
                         .testTag("skin_card_${rivalSkin.id}")
@@ -416,6 +418,7 @@ fun SkinsScreen(
                     if (container.twinRepository.purchaseOrbSkin(target.id)) {
                         container.settingsRepository.update { it.copy(customSkinEnabled = false) }
                         container.audioEngine.playUnlock()
+                        container.ioScope.launch { runCatching { container.socialBackend.syncWallet() } }
                     }
                 }
             },

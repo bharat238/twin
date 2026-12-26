@@ -4,6 +4,13 @@ import com.example.twin.data.prefs.InMemorySocialStore
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
 import com.example.twin.domain.anticheat.ScorePlausibility
+import com.example.twin.domain.model.CosmeticCatalog
+import com.example.twin.domain.repo.CloudWalletSnapshot
+import com.example.twin.domain.repo.WALLET_COINS_MAX
+import com.example.twin.domain.repo.WALLET_MAX_APPLIED_DEVICES
+import com.example.twin.domain.repo.WALLET_MAX_SKINS
+import com.example.twin.domain.repo.WALLET_SKIN_ID_MAX_LEN
+import com.example.twin.domain.repo.WalletSyncBridge
 import com.example.twin.domain.social.ActiveChallengeRun
 import com.example.twin.domain.social.BackendSelfTestStatus
 import com.example.twin.domain.social.BackendSelfTestStep
@@ -83,7 +90,15 @@ class FakeSocialWorld {
     internal val bestServerAtMsByUid = LinkedHashMap<String, Long>()
     internal val bestRunHashByUid = LinkedHashMap<String, String>()
     internal val gifts = LinkedHashMap<String, GiftRecord>()
+    internal val walletsByUid = LinkedHashMap<String, FakeWalletDoc>()
     val submittedReports = mutableListOf<Triple<String, String, ReportReason>>()
+
+    internal data class FakeWalletDoc(
+        val coins: Int,
+        val ownedSkinIds: Set<String>,
+        val equippedOrbId: String,
+        val applied: LinkedHashMap<String, Long>
+    )
 
     internal data class FakeFcmDoc(
         val token: String,
@@ -118,11 +133,15 @@ class FakeSocialBackend(
     private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null,
     val world: FakeSocialWorld = FakeSocialWorld(),
     private val onCloudBestRestored: (suspend (Int) -> Unit)? = null,
-    private val onLocalIdentityCleared: (suspend () -> Unit)? = null
+    private val onLocalIdentityCleared: (suspend () -> Unit)? = null,
+    private val walletSyncBridge: WalletSyncBridge? = null
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = false
     override val isAvailable: Boolean = true
+    @Volatile
+    var walletSyncCallCount: Int = 0
+        private set
 
     private val _backendStatus = MutableStateFlow(
         BackendStatusInfo(
@@ -297,8 +316,14 @@ class FakeSocialBackend(
                             syncRemoteBestFromWorldLocked(cur.uid, cloudPlayer)
                         }
                         cur = store.current()
+                        if (cur.canSyncWallet()) {
+                            runCatching { syncWalletLocked() }
+                        }
                     } else {
                         cloudBestRestorePending = false
+                        if (cur.canSyncWallet()) {
+                            runCatching { syncWalletLocked() }
+                        }
                     }
                 }
             }
@@ -368,6 +393,9 @@ class FakeSocialBackend(
                 }
             } else {
                 cloudBestRestorePending = false
+            }
+            if (store.current().canSyncWallet()) {
+                runCatching { syncWalletLocked() }
             }
             recordSuccessfulRead(cur.uid, nowMs())
             Result.success(Unit)
@@ -498,8 +526,88 @@ class FakeSocialBackend(
             )
         }
         _profile.value = profile
+        if (isLinked) {
+            runCatching { syncWalletLocked() }
+        }
         updateBackendStatus(uid = uid, clearError = true)
         Result.success(profile)
+    }
+
+    override suspend fun syncWallet(): Result<Unit> = mutex.withLock {
+        syncWalletLocked()
+    }
+
+    private suspend fun syncWalletLocked(): Result<Unit> {
+        val bridge = walletSyncBridge ?: return Result.success(Unit)
+        val cur = store.current()
+        if (!cur.canSyncWallet()) return Result.success(Unit)
+        walletSyncCallCount++
+        if (simulateNetworkError) {
+            return Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val uid = cur.uid
+        repeat(WALLET_MAX_APPLIED_DEVICES) {
+            val snap = bridge.prepareSyncBatch(uid)
+            val batch = snap.pendingBatch
+            val existing = world.walletsByUid[uid]
+            val cloudCoins = existing?.coins ?: 0
+            val applied = LinkedHashMap<String, Long>(existing?.applied.orEmpty())
+            val nextCoins = if (batch != null) {
+                val lastApplied = applied[batch.deviceId] ?: 0L
+                if (lastApplied < batch.seq) {
+                    applied[batch.deviceId] = batch.seq
+                    (cloudCoins.toLong() + batch.delta).coerceIn(0L, WALLET_COINS_MAX.toLong()).toInt()
+                } else {
+                    cloudCoins.coerceIn(0, WALLET_COINS_MAX)
+                }
+            } else {
+                cloudCoins.coerceIn(0, WALLET_COINS_MAX)
+            }
+            val cappedApplied = LinkedHashMap(capWalletAppliedMap(applied, batch?.deviceId ?: snap.deviceId))
+            val mergedSkins = (existing?.ownedSkinIds.orEmpty() + snap.ownedSkinIds + CosmeticCatalog.starterIds)
+                .filter { it.isNotBlank() && it.length <= WALLET_SKIN_ID_MAX_LEN }
+                .take(WALLET_MAX_SKINS)
+                .toSet()
+            val nextEquipped = when {
+                existing == null -> snap.equippedOrbId.takeIf { it in mergedSkins } ?: "orb_classic"
+                snap.equippedDirty && snap.equippedOrbId in mergedSkins -> snap.equippedOrbId
+                existing.equippedOrbId in mergedSkins -> existing.equippedOrbId
+                snap.equippedOrbId in mergedSkins -> snap.equippedOrbId
+                else -> "orb_classic"
+            }
+            world.walletsByUid[uid] = FakeSocialWorld.FakeWalletDoc(
+                coins = nextCoins,
+                ownedSkinIds = mergedSkins,
+                equippedOrbId = nextEquipped,
+                applied = cappedApplied
+            )
+            bridge.applySyncResult(
+                uid = uid,
+                appliedBatchSeq = batch?.seq,
+                cloud = CloudWalletSnapshot(
+                    coins = nextCoins,
+                    ownedSkinIds = mergedSkins,
+                    equippedOrbId = nextEquipped
+                ),
+                syncedEquippedOrbId = snap.equippedOrbId
+            )
+            if (batch == null) return Result.success(Unit)
+        }
+        return Result.success(Unit)
+    }
+
+    private fun capWalletAppliedMap(applied: Map<String, Long>, keepKey: String): Map<String, Long> {
+        if (applied.size <= WALLET_MAX_APPLIED_DEVICES) return applied
+        val sortedToDrop = applied.entries
+            .filter { it.key != keepKey }
+            .sortedBy { it.value }
+        val out = LinkedHashMap(applied)
+        var idx = 0
+        while (out.size > WALLET_MAX_APPLIED_DEVICES && idx < sortedToDrop.size) {
+            out.remove(sortedToDrop[idx].key)
+            idx++
+        }
+        return out
     }
 
     private fun allocateUniqueFriendCode(): String? {
@@ -954,6 +1062,8 @@ class FakeSocialBackend(
             friendEdges.remove(uid)
             blockedEdges.remove(uid)
             world.privateFcmByUid.remove(uid)
+            world.walletsByUid.remove(uid)
+            walletSyncBridge?.deletePendingBatch(uid)
             val toDeleteReqs = friendRequests.entries
                 .filter { it.value.fromUid == uid || it.value.toUid == uid }
                 .map { it.key }
@@ -1062,6 +1172,7 @@ class FakeSocialBackend(
                 _profile.value = prof
                 updateBackendStatus(uid = cur.uid, clearError = true)
                 return@withLock if (prof != null) {
+                    runCatching { syncWalletLocked() }
                     Result.success(GoogleSignInResult.LinkedExistingProfile(prof))
                 } else {
                     Result.success(GoogleSignInResult.NeedsNewProfile(cur.uid))
@@ -1070,6 +1181,11 @@ class FakeSocialBackend(
 
             if (existingGoogleUid == null) {
                 if (confirmSwitch || cur.uid.isNotBlank()) {
+                    if (cur.canSyncWallet()) {
+                        walletSyncBridge?.parkPendingBatchForSignOut(cur.uid)
+                        runCatching { syncWalletLocked() }
+                        walletSyncBridge?.clearWalletForSignOut()
+                    }
                     clearInMemoryStateLocked()
                     store.clearIdentityAndCaches()
                 }
@@ -1082,6 +1198,11 @@ class FakeSocialBackend(
                 Result.success(GoogleSignInResult.NeedsNewProfile(newUid))
             } else {
                 if (confirmSwitch || (cur.uid.isNotBlank() && existingGoogleUid != cur.uid)) {
+                    if (cur.canSyncWallet()) {
+                        walletSyncBridge?.parkPendingBatchForSignOut(cur.uid)
+                        runCatching { syncWalletLocked() }
+                        walletSyncBridge?.clearWalletForSignOut()
+                    }
                     clearInMemoryStateLocked()
                     store.clearIdentityAndCaches()
                 }
@@ -1093,6 +1214,7 @@ class FakeSocialBackend(
                     Result.success(GoogleSignInResult.NeedsNewProfile(existingGoogleUid))
                 } else {
                     hydrateFromWorldLocked(existingGoogleUid, cloudPlayer, isGoogleLinked = true)
+                    runCatching { syncWalletLocked() }
                     shouldRefreshAfterLock = true
                     val hydrated = store.current()
                     val prof = hydrated.toSocialProfile(isLocalOnly = true)
@@ -1191,7 +1313,13 @@ class FakeSocialBackend(
             runCatching { clearDeviceCredentialState?.invoke() }
             val latest = store.current()
             val hadProfile = before.hasProfile() || latest.hasProfile()
+            val wasGoogleLinked = before.canSyncWallet() || latest.canSyncWallet()
             val uid = latest.uid
+            if (wasGoogleLinked && uid.isNotBlank()) {
+                walletSyncBridge?.parkPendingBatchForSignOut(uid)
+                runCatching { syncWalletLocked() }
+                walletSyncBridge?.clearWalletForSignOut()
+            }
             if (hadProfile && latest.pendingBestScore > 0 && uid.isNotBlank() &&
                 (latest.pendingBestUid.isBlank() || latest.pendingBestUid == uid)
             ) {

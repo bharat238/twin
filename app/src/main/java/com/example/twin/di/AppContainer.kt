@@ -7,6 +7,7 @@ import com.example.twin.data.prefs.SettingsStore
 import com.example.twin.data.repo.TwinRepositoryImpl
 import com.example.twin.domain.repo.SettingsRepository
 import com.example.twin.domain.repo.TwinRepository
+import com.example.twin.domain.repo.WalletSyncBridge
 import com.example.twin.platform.ads.AdsManager
 import com.example.twin.platform.ads.ConsentController
 import com.example.twin.platform.ads.FakeAdsManager
@@ -107,6 +108,7 @@ class AppContainer(
         val clearLocalScoreHook: suspend () -> Unit = {
             twinRepository.clearScoreAndRuns()
         }
+        val walletBridge = twinRepository as? WalletSyncBridge
         when {
             useRealSocial -> FirebaseSocialBackend(
                 context = appContext,
@@ -114,14 +116,16 @@ class AppContainer(
                 crashReporter = crashReporter,
                 onChallengeWinMilestone = milestoneHook,
                 onCloudBestRestored = restoreBestHook,
-                onLocalIdentityCleared = clearLocalScoreHook
+                onLocalIdentityCleared = clearLocalScoreHook,
+                walletSyncBridge = walletBridge
             )
             isReleaseBuild -> UnavailableSocialBackend(store = socialStore)
             else -> FakeSocialBackend(
                 store = socialStore,
                 onChallengeWinMilestone = milestoneHook,
                 onCloudBestRestored = restoreBestHook,
-                onLocalIdentityCleared = clearLocalScoreHook
+                onLocalIdentityCleared = clearLocalScoreHook,
+                walletSyncBridge = walletBridge
             )
         }
     }

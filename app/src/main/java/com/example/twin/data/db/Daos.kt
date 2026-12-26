@@ -117,3 +117,29 @@ interface ChallengeStatsDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface WalletSyncDao {
+    @Query("SELECT * FROM wallet_sync WHERE id = 1")
+    suspend fun get(): WalletSyncEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: WalletSyncEntity)
+}
+
+@Dao
+interface WalletPendingBatchDao {
+    @Query("SELECT * FROM wallet_pending_batches WHERE uid = :uid ORDER BY seq ASC LIMIT 1")
+    suspend fun getOldest(uid: String): WalletPendingBatchEntity?
+
+    @Query("SELECT SUM(delta) FROM wallet_pending_batches WHERE uid = :uid")
+    suspend fun sumDeltaForUid(uid: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: WalletPendingBatchEntity)
+
+    @Query("DELETE FROM wallet_pending_batches WHERE uid = :uid AND seq = :seq")
+    suspend fun delete(uid: String, seq: Long)
+
+    @Query("DELETE FROM wallet_pending_batches WHERE uid = :uid")
+    suspend fun deleteAllForUid(uid: String)
+}

@@ -53,3 +53,23 @@ data class ChallengeStatsEntity(
     val updatedAtMs: Long = 0L
 )
 
+@Entity(tableName = "wallet_sync")
+data class WalletSyncEntity(
+    @PrimaryKey val id: Int = 1,
+    val deviceId: String = "",
+    val ownerUid: String = "",
+    val pendingCoinDelta: Long = 0L,
+    val lastSyncedSeq: Long = 0L,
+    val equippedDirty: Boolean = false
+)
+
+@Entity(
+    tableName = "wallet_pending_batches",
+    primaryKeys = ["uid", "seq"]
+)
+data class WalletPendingBatchEntity(
+    val uid: String,
+    val deviceId: String,
+    val seq: Long,
+    val delta: Long
+)

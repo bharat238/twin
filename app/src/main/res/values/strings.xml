@@ -158,8 +158,8 @@
     <string name="settings_help_world_board">Shows your nickname and best score on the World Board.</string>
     <string name="settings_help_notif_master">Turns friend, challenge, and reminder alerts on or off.</string>
     <string name="settings_help_reset">Clears local progress on this device.</string>
-    <string name="settings_reset_dialog_body_1">Coins and orb skins are erased for good on this device. If you are signed in with Google, your cloud best score will come back.</string>
-    <string name="settings_reset_dialog_body_2">Coins and orb skins cannot be recovered once erased. A signed-in player\'s cloud best score will come back when you reconnect.</string>
+    <string name="settings_reset_dialog_body_1">Guest coins and orb skins are erased for good on this device. If you are signed in with Google, your cloud best score, coins, and orb skins will come back.</string>
+    <string name="settings_reset_dialog_body_2">Guest coins and orb skins are erased for good. A signed-in player\'s cloud best score, coins, and orb skins will come back when you reconnect.</string>
     <string name="settings_about">About</string>
     <string name="settings_age_notice">Twin is for players aged 13 and over.</string>
     <string name="share_chooser_title">Share Score</string>

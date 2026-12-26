@@ -83,7 +83,7 @@
     <h2>Guest vs Google account</h2>
     <ul>
       <li><strong>Guest mode:</strong> No sign-in is required to play solo. In guest mode, Twin keeps your scores, coins, orb skins, and settings on your device only and does not save your game data to our cloud database.</li>
-      <li><strong>Google account:</strong> You can optionally sign in with Google (through Android Credential Manager and <strong>Firebase Authentication</strong>) so your profile, best score, friends, squads, and challenges can be restored after a reinstall.</li>
+      <li><strong>Google account:</strong> You can optionally sign in with Google (through Android Credential Manager and <strong>Firebase Authentication</strong>) so your profile, best score, coins, orb skins, friends, squads, and challenges can be restored after a reinstall.</li>
       <li><strong>Google account details:</strong> <strong>Firebase Authentication</strong> stores Google account details such as your email address and name to manage sign-in, even though Twin does not display those details in the game or save them in Cloud Firestore.</li>
       <li>If you switch to a Google account that already has a Twin profile, the app asks before switching and does not silently merge accounts.</li>
     </ul>
@@ -92,14 +92,14 @@
     <p><strong>On your device (Android Room and DataStore):</strong></p>
     <ul>
       <li>Your best score, challenge win count, play stats, and recent runs (kept up to 50 recent runs plus your best claimable run).</li>
-      <li>Your virtual coin balance and unlocked/equipped orb skins. <strong>Coins and orb skins always stay on your phone</strong> and are never synced to Cloud Firestore.</li>
+      <li>Your virtual coin balance and unlocked/equipped orb skins. In guest mode, coins and orb skins stay on your phone only. If you sign in with Google, they are synced to your owner-only wallet document (<code>users/{uid}/wallet/main</code>) in Cloud Firestore.</li>
       <li>Audio, haptic, control, display, and notification settings.</li>
       <li>A local cache of your social profile and offline ad-free entitlement status (with a short SHA-256 hash of a purchase token for local checks). Android Auto Backup is turned off (<code>allowBackup="false"</code>) so old account data does not unexpectedly copy to another phone.</li>
     </ul>
     <p><strong>In Firebase (when you create a social profile or sign in with Google):</strong></p>
     <ul>
       <li><strong>Firebase Authentication:</strong> Your account ID (<code>uid</code>) and sign-in provider details, including Google account details (such as email and name) when you use Google sign-in.</li>
-      <li><strong>Cloud Firestore:</strong> Your chosen nickname (3–16 characters), lowercase search copy (<code>nameLower</code>), orb avatar ID, country code, discoverability and World Board toggles, random invite codes, all-time and weekly best scores, best run duration, optional SHA-256 run integrity hash, run count, friend requests, friend list, block list, squad memberships, challenges, challenge attempts, gifts, and abuse reports.</li>
+      <li><strong>Cloud Firestore:</strong> Your chosen nickname (3–16 characters), lowercase search copy (<code>nameLower</code>), orb avatar ID, country code, discoverability and World Board toggles, random invite codes, all-time and weekly best scores, best run duration, optional SHA-256 run integrity hash, run count, friend requests, friend list, block list, squad memberships, challenges, challenge attempts, gifts, abuse reports, and—when signed in with Google—your owner-only wallet (<code>users/{uid}/wallet/main</code>: coins, owned orb skins, equipped orb, and device batch counters to prevent double-counting).</li>
       <li><strong>Optional push notifications (Firebase Cloud Messaging):</strong> If you turn on notifications, Twin stores your FCM registration token, timezone offset, and notification category switches in your owner-only document (<code>users/{uid}/private/fcm</code>).</li>
       <li><strong>Crash reporting:</strong> The current build uses <code>NoOpCrashReporter</code> and does not send crash reports.</li>
       <li><strong>Transport security:</strong> Network traffic uses HTTPS/TLS. Cleartext HTTP is disabled via <code>network_security_config.xml</code>.</li>
@@ -108,7 +108,7 @@
     <h2>What others can see</h2>
     <ul>
       <li>Other signed-in players can see your nickname, orb avatar, selected country code, friend code, all-time best score, and weekly best score when they look up your code, find you in search (if discoverable), browse the World Board (if World Board visibility is on), share a squad or challenge with you, or appear on your friend list.</li>
-      <li>Your friend list edges (<code>users/{uid}/friends</code>), block list (<code>users/{uid}/blocked</code>), and notification token document (<code>users/{uid}/private/fcm</code>) are readable only by your account.</li>
+      <li>Your friend list edges (<code>users/{uid}/friends</code>), block list (<code>users/{uid}/blocked</code>), wallet (<code>users/{uid}/wallet/main</code>), and notification token document (<code>users/{uid}/private/fcm</code>) are readable only by your account.</li>
       <li>Your coins, unlocked skins, and Google account email/name are not shown to other players.</li>
     </ul>
 
@@ -133,10 +133,10 @@
 
     <h2>Delete your data</h2>
     <ul>
-      <li><strong>Sign Out (keeps cloud profile):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Sign Out</strong>. Twin tries to upload any pending best score first, removes your FCM token, clears your session, and clears your local best score and run rows on this device (coins, skins, and settings stay). Signing back in restores your cloud best score.</li>
-      <li><strong>Delete My Profile (in-app deletion):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Delete My Profile</strong> and confirm both prompts (you may be asked to re-confirm with Google). Twin deletes your cloud profile (<code>users/{uid}</code>), World Board entry (<code>worldScores/{uid}</code>), friend code, owned friends and block lists, push token document (<code>users/{uid}/private/fcm</code>), outgoing and incoming friend requests, sent and received gifts (including claimed gifts), outgoing challenges and their codes, your own challenge attempt documents, squad memberships, local best score and run rows, and your Firebase Authentication account.</li>
+      <li><strong>Sign Out (keeps cloud profile):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Sign Out</strong>. Twin tries to upload any pending best score and wallet changes first, removes your FCM token, clears your session, and clears your local best score, run rows, coins, and unlocked non-starter orb skins on this device (settings stay; if offline, unsent coin changes stay queued for that same account only). Signing back in restores your cloud best score, coins, and orb skins.</li>
+      <li><strong>Delete My Profile (in-app deletion):</strong> Open <strong>Menu &rarr; Profile icon &rarr; Delete My Profile</strong> and confirm both prompts (you may be asked to re-confirm with Google). Twin deletes your cloud profile (<code>users/{uid}</code>), wallet (<code>users/{uid}/wallet/main</code>), World Board entry (<code>worldScores/{uid}</code>), friend code, owned friends and block lists, push token document (<code>users/{uid}/private/fcm</code>), outgoing and incoming friend requests, sent and received gifts (including claimed gifts), outgoing challenges and their codes, your own challenge attempt documents, squad memberships, local best score and run rows, and your Firebase Authentication account.</li>
       <li><strong>What stays or is anonymised:</strong> Incoming challenges sent to you by another player stay for that sender, but your name and orb are replaced with <code>Deleted player</code> and the default orb. Another player's challenge attempt records and submitted abuse reports may stay as minimal records.</li>
-      <li><strong>Delete local data:</strong> Open <strong>Settings &rarr; Reset Local Progress</strong> (coins and orb skins are erased for good; a signed-in player's cloud best score comes back when reconnected), or uninstall Twin.</li>
+      <li><strong>Delete local data:</strong> Open <strong>Settings &rarr; Reset Local Progress</strong> (guest coins and orb skins are erased for good; a signed-in player's cloud best score, coins, and orb skins come back when reconnected), or uninstall Twin.</li>
       <li><strong>Web / email deletion help:</strong> See <a href="./delete-account.html">Delete Your Twin Account &amp; Data</a> or email <a href="mailto:mrbharat.238@gmail.com">mrbharat.238@gmail.com</a>.</li>
     </ul>
 

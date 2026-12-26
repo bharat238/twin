@@ -21,9 +21,11 @@ import kotlinx.coroutines.CancellationException
         ProfileEntity::class,
         UnlockEntity::class,
         EntitlementEntity::class,
-        ChallengeStatsEntity::class
+        ChallengeStatsEntity::class,
+        WalletSyncEntity::class,
+        WalletPendingBatchEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class TwinDatabase : RoomDatabase() {
@@ -32,6 +34,8 @@ abstract class TwinDatabase : RoomDatabase() {
     abstract fun unlockDao(): UnlockDao
     abstract fun entitlementDao(): EntitlementDao
     abstract fun challengeStatsDao(): ChallengeStatsDao
+    abstract fun walletSyncDao(): WalletSyncDao
+    abstract fun walletPendingBatchDao(): WalletPendingBatchDao
 
     companion object {
         private const val TAG = "TwinDatabase"
@@ -64,17 +68,50 @@ abstract class TwinDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `wallet_sync` (" +
+                        "`id` INTEGER NOT NULL, " +
+                        "`deviceId` TEXT NOT NULL, " +
+                        "`ownerUid` TEXT NOT NULL, " +
+                        "`pendingCoinDelta` INTEGER NOT NULL, " +
+                        "`lastSyncedSeq` INTEGER NOT NULL, " +
+                        "`equippedDirty` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `wallet_pending_batches` (" +
+                        "`uid` TEXT NOT NULL, " +
+                        "`deviceId` TEXT NOT NULL, " +
+                        "`seq` INTEGER NOT NULL, " +
+                        "`delta` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`uid`, `seq`))"
+                )
+                val deviceId = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+                db.execSQL(
+                    "INSERT OR REPLACE INTO `wallet_sync` " +
+                        "(`id`, `deviceId`, `ownerUid`, `pendingCoinDelta`, `lastSyncedSeq`, `equippedDirty`) " +
+                        "VALUES (1, ?, '', " +
+                        "COALESCE((SELECT `coins` FROM `profile` WHERE `id` = 1), 0), " +
+                        "0, " +
+                        "CASE WHEN COALESCE((SELECT `equippedOrbId` FROM `profile` WHERE `id` = 1), 'orb_classic') != 'orb_classic' THEN 1 ELSE 0 END)",
+                    arrayOf(deviceId)
+                )
+            }
+        }
+
         fun create(
             context: Context,
             crashReporter: CrashReporter? = null,
             dbName: String = DEFAULT_DB_NAME,
-            allowDebugDestructiveFallback: Boolean = BuildConfig.DEBUG,
+            allowDebugDestructiveFallback: Boolean = false,
             allowMainThreadQueries: Boolean = false
         ): TwinDatabase {
             val appContext = context.applicationContext
             val builder = Room.databaseBuilder(appContext, TwinDatabase::class.java, dbName)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .openHelperFactory(RecoveringOpenHelperFactory(appContext, dbName, crashReporter))
 
             if (allowDebugDestructiveFallback) {

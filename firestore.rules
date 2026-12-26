@@ -203,6 +203,28 @@ service cloud.firestore {
           && request.resource.data.notifyWorldRank is bool
           && request.resource.data.updatedAtMs is int;
       }
+
+      match /wallet/{docId} {
+        allow read, delete: if isOwner(uid) && docId == 'main';
+        allow create, update: if isOwner(uid)
+          && docId == 'main'
+          && request.resource.data.keys().hasOnly([
+            'coins',
+            'ownedSkinIds',
+            'equippedOrbId',
+            'applied'
+          ])
+          && request.resource.data.coins is int
+          && request.resource.data.coins >= 0
+          && request.resource.data.coins <= 1000000
+          && request.resource.data.ownedSkinIds is list
+          && request.resource.data.ownedSkinIds.size() <= 100
+          && request.resource.data.equippedOrbId is string
+          && request.resource.data.equippedOrbId.size() > 0
+          && request.resource.data.equippedOrbId.size() <= 64
+          && request.resource.data.applied is map
+          && request.resource.data.applied.size() <= 20;
+      }
     }
 
     // Minimal non-PII index used exclusively for Firestore count() world rank aggregation

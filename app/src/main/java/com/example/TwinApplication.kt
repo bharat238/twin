@@ -51,6 +51,9 @@ open class TwinApplication : Application() {
             val socialState = container.socialStore.current()
             if (!trueGuest && socialState.hasProfile()) {
                 container.socialBackend.flushPendingBest()
+                if (socialState.canSyncWallet()) {
+                    runCatching { container.socialBackend.syncWallet() }
+                }
             }
             if (!socialState.installReferrerChecked) {
                 container.socialStore.update { it.copy(installReferrerChecked = true) }

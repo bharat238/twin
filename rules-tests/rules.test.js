@@ -17,12 +17,13 @@ let testEnv;
 
 test.before(async () => {
   const rules = fs.readFileSync(path.join(__dirname, '..', 'firestore.rules'), 'utf8');
+  const [host, portStr] = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080').split(':');
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
       rules,
-      host: '127.0.0.1',
-      port: 8080
+      host,
+      port: Number(portStr) || 8080
     }
   });
 });
@@ -1236,4 +1237,66 @@ test('Part D: account deletion rules allow listing/deleting own CLAIMED gifts, d
     status: 'DONE'
   }));
 });
+
+test('Wallet: users/{uid}/wallet/main is strictly owner-only with allowed fields and bounds', async () => {
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const validWallet = {
+    coins: 150,
+    ownedSkinIds: ['orb_classic', 'orb_teal'],
+    equippedOrbId: 'orb_teal',
+    applied: { dev_1: 1 }
+  };
+
+  // Owner create/read/update succeed
+  await assertSucceeds(alice.doc('users/alice/wallet/main').set(validWallet));
+  const snap = await assertSucceeds(alice.doc('users/alice/wallet/main').get());
+  assert.equal(snap.get('coins'), 150);
+  await assertSucceeds(alice.doc('users/alice/wallet/main').update({ coins: 200 }));
+
+  // Non-owner and unauthenticated access denied
+  await assertFails(bob.doc('users/alice/wallet/main').get());
+  await assertFails(bob.doc('users/alice/wallet/main').set(validWallet));
+  await assertFails(bob.doc('users/alice/wallet/main').update({ coins: 10 }));
+  await assertFails(bob.doc('users/alice/wallet/main').delete());
+  await assertFails(unauth.doc('users/alice/wallet/main').get());
+  await assertFails(unauth.doc('users/alice/wallet/main').set(validWallet));
+
+  // Non-'main' doc ID denied even for owner
+  await assertFails(alice.doc('users/alice/wallet/other').set(validWallet));
+  await assertFails(alice.doc('users/alice/wallet/other').get());
+  await assertFails(alice.doc('users/alice/wallet/other').delete());
+
+  // Extra field rejected
+  await assertFails(alice.doc('users/alice/wallet/main').set({ ...validWallet, extra: true }));
+
+  // Coin bounds enforced (int 0..1000000)
+  await assertSucceeds(alice.doc('users/alice/wallet/main').update({ coins: 0 }));
+  await assertSucceeds(alice.doc('users/alice/wallet/main').update({ coins: 1000000 }));
+  await assertFails(alice.doc('users/alice/wallet/main').update({ coins: -1 }));
+  await assertFails(alice.doc('users/alice/wallet/main').update({ coins: 1000001 }));
+  await assertFails(alice.doc('users/alice/wallet/main').update({ coins: 12.5 }));
+  await assertFails(alice.doc('users/alice/wallet/main').update({ coins: '100' }));
+
+  // ownedSkinIds max 100 entries
+  const maxSkins = Array.from({ length: 100 }, (_, i) => `orb_${i}`);
+  const tooManySkins = Array.from({ length: 101 }, (_, i) => `orb_${i}`);
+  await assertSucceeds(alice.doc('users/alice/wallet/main').update({ ownedSkinIds: maxSkins }));
+  await assertFails(alice.doc('users/alice/wallet/main').update({ ownedSkinIds: tooManySkins }));
+
+  // equippedOrbId validation
+  await assertFails(alice.doc('users/alice/wallet/main').update({ equippedOrbId: '' }));
+  await assertFails(alice.doc('users/alice/wallet/main').update({ equippedOrbId: 'a'.repeat(65) }));
+
+  // applied map max 20 entries
+  const maxApplied = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`dev_${i}`, i + 1]));
+  const tooManyApplied = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`dev_${i}`, i + 1]));
+  await assertSucceeds(alice.doc('users/alice/wallet/main').update({ applied: maxApplied }));
+  await assertFails(alice.doc('users/alice/wallet/main').update({ applied: tooManyApplied }));
+
+  // Owner delete succeeds
+  await assertSucceeds(alice.doc('users/alice/wallet/main').delete());
+});
+
 

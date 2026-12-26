@@ -65,7 +65,7 @@ class ScoreBugsPartATest {
     }
 
     @Test
-    fun `A1 sign out clears Room best score and run rows while keeping coins skins and restoring cloud best on sign in`() = runBlocking {
+    fun `A1 sign out clears Room best score runs coins and non-starter skins and restores them on sign in`() = runBlocking {
         val world = FakeSocialWorld()
         val store = InMemorySocialStore()
         var now = 1_700_000_000_000L
@@ -74,7 +74,8 @@ class ScoreBugsPartATest {
             world = world,
             nowMs = { now },
             onCloudBestRestored = { repo.restoreBestScore(it) },
-            onLocalIdentityCleared = { repo.clearScoreAndRuns() }
+            onLocalIdentityCleared = { repo.clearScoreAndRuns() },
+            walletSyncBridge = repo
         )
 
         playRun("r1", score = 95, durationMs = 45_000L)
@@ -91,12 +92,14 @@ class ScoreBugsPartATest {
 
         assertEquals(0, db.profileDao().get()!!.bestScore)
         assertEquals(0, db.runDao().count())
-        assertEquals(coinsBefore, db.profileDao().get()!!.coins)
-        assertEquals(unlockedBefore, db.unlockDao().getIds().toSet())
+        assertEquals(0, db.profileDao().get()!!.coins)
+        assertEquals(com.example.twin.domain.model.CosmeticCatalog.starterIds, db.unlockDao().getIds().toSet())
 
-        // Sign back in -> cloud best 95 restored.
+        // Sign back in -> cloud best 95, coins, and skins restored.
         assertTrue(backend.signInOrLinkWithGoogle("tok_a").isSuccess)
         assertEquals(95, db.profileDao().get()!!.bestScore)
+        assertEquals(coinsBefore, db.profileDao().get()!!.coins)
+        assertEquals(unlockedBefore, db.unlockDao().getIds().toSet())
     }
 
     @Test

@@ -1518,6 +1518,7 @@ private fun FriendsTabBody(
                                         container.socialBackend.claimGift(gift.id)
                                             .onSuccess { claimed ->
                                                 val credited = container.twinRepository.addGiftCoins(claimed.coinAmount)
+                                                container.ioScope.launch { runCatching { container.socialBackend.syncWallet() } }
                                                 container.audioEngine.playUnlock()
                                                 val remaining = incomingGifts.filterNot { it.id == claimed.id }
                                                 incomingGifts = remaining

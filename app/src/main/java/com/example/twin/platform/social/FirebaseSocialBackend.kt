@@ -5,6 +5,13 @@ import com.example.BuildConfig
 import com.example.twin.data.prefs.SocialLocalState
 import com.example.twin.data.prefs.SocialStore
 import com.example.twin.domain.anticheat.ScorePlausibility
+import com.example.twin.domain.model.CosmeticCatalog
+import com.example.twin.domain.repo.CloudWalletSnapshot
+import com.example.twin.domain.repo.WALLET_COINS_MAX
+import com.example.twin.domain.repo.WALLET_MAX_APPLIED_DEVICES
+import com.example.twin.domain.repo.WALLET_MAX_SKINS
+import com.example.twin.domain.repo.WALLET_SKIN_ID_MAX_LEN
+import com.example.twin.domain.repo.WalletSyncBridge
 import com.example.twin.domain.social.ActiveChallengeRun
 import com.example.twin.domain.social.BackendSelfTestStatus
 import com.example.twin.domain.social.BackendSelfTestStep
@@ -60,6 +67,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -84,7 +92,8 @@ class FirebaseSocialBackend(
     private val crashReporter: CrashReporter? = null,
     private val onChallengeWinMilestone: (suspend (Int) -> Boolean)? = null,
     private val onCloudBestRestored: (suspend (Int) -> Unit)? = null,
-    private val onLocalIdentityCleared: (suspend () -> Unit)? = null
+    private val onLocalIdentityCleared: (suspend () -> Unit)? = null,
+    private val walletSyncBridge: WalletSyncBridge? = null
 ) : SocialBackend {
 
     override val isRealBackend: Boolean = true
@@ -257,6 +266,9 @@ class FirebaseSocialBackend(
                                 cloudBestRestorePending = false
                             }
                         }
+                        if (store.current().canSyncWallet()) {
+                            mutex.withLock { runCatching { syncWalletLocked() } }
+                        }
                     } else if (cur.hasProfile() && linked) {
                         // Repair already-affected phones immediately from local store even when offline.
                         if (cur.best > 0) {
@@ -281,6 +293,9 @@ class FirebaseSocialBackend(
                             } else {
                                 cloudBestRestorePending = false
                             }
+                        }
+                        if (store.current().canSyncWallet()) {
+                            mutex.withLock { runCatching { syncWalletLocked() } }
                         }
                         runCatching { syncRemoteBlockedUids(authUser.uid) }
                     } else if (cur.hasProfile()) {
@@ -343,6 +358,9 @@ class FirebaseSocialBackend(
                     }
                 } else {
                     cloudBestRestorePending = false
+                }
+                if (store.current().canSyncWallet()) {
+                    runCatching { syncWalletLocked() }
                 }
                 recordBackendReadSuccess(uidOverride = authUser.uid)
             }.onFailure { err ->
@@ -540,9 +558,139 @@ class FirebaseSocialBackend(
             }
             _profile.value = prof
             memoryFriendsCache = null
+            if (isLinked) {
+                runCatching { syncWalletLocked() }
+            }
             refreshBackendStatus(uidOverride = uid, clearError = true)
             Result.success(prof)
         }
+    }
+
+    override suspend fun syncWallet(): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            syncWalletLocked()
+        }
+    }
+
+    private suspend fun syncWalletLocked(): Result<Unit> {
+        val bridge = walletSyncBridge ?: return Result.success(Unit)
+        val cur = store.current()
+        if (!cur.canSyncWallet()) return Result.success(Unit)
+        if (!ensureFirebaseReady()) {
+            return Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Online features unavailable"))
+        }
+        val authUser = runCatching { auth().currentUser }.getOrNull()
+            ?: return Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Not signed in"))
+        val uid = cur.uid
+        if (authUser.uid != uid) {
+            return Result.failure(SocialException(SocialErrorReason.NOT_SIGNED_IN, "Account mismatch"))
+        }
+        val firestore = db()
+        val walletRef = firestore.collection("users").document(uid)
+            .collection("wallet").document("main")
+        return try {
+            repeat(WALLET_MAX_APPLIED_DEVICES) {
+                val localSnap = bridge.prepareSyncBatch(uid)
+                val batch = localSnap.pendingBatch
+                val cloudResult = firestore.runTransaction { tx ->
+                    val snap = tx.get(walletRef)
+                    val exists = snap.exists()
+                    val cloudCoins = if (exists) {
+                        ((snap.get("coins") as? Number)?.toLong() ?: 0L)
+                            .coerceIn(0L, WALLET_COINS_MAX.toLong())
+                            .toInt()
+                    } else {
+                        0
+                    }
+                    val cloudSkins = if (exists) {
+                        (snap.get("ownedSkinIds") as? List<*>)
+                            ?.mapNotNull { it as? String }
+                            ?.toSet()
+                            .orEmpty()
+                    } else {
+                        emptySet()
+                    }
+                    val cloudEquipped = if (exists) snap.getString("equippedOrbId").orEmpty() else ""
+                    val applied = LinkedHashMap<String, Long>()
+                    if (exists) {
+                        (snap.get("applied") as? Map<*, *>)?.forEach { (k, v) ->
+                            val key = k as? String
+                            val seq = (v as? Number)?.toLong()
+                            if (!key.isNullOrBlank() && seq != null) {
+                                applied[key] = seq
+                            }
+                        }
+                    }
+                    val nextCoins = if (batch != null) {
+                        val lastApplied = applied[batch.deviceId] ?: 0L
+                        if (lastApplied < batch.seq) {
+                            applied[batch.deviceId] = batch.seq
+                            (cloudCoins.toLong() + batch.delta)
+                                .coerceIn(0L, WALLET_COINS_MAX.toLong())
+                                .toInt()
+                        } else {
+                            cloudCoins
+                        }
+                    } else {
+                        cloudCoins
+                    }
+                    val cappedApplied = capWalletAppliedMap(applied, batch?.deviceId ?: localSnap.deviceId)
+                    val mergedSkins = (cloudSkins + localSnap.ownedSkinIds + CosmeticCatalog.starterIds)
+                        .filter { it.isNotBlank() && it.length <= WALLET_SKIN_ID_MAX_LEN }
+                        .take(WALLET_MAX_SKINS)
+                        .toSet()
+                    val nextEquipped = when {
+                        !exists -> localSnap.equippedOrbId.takeIf { it in mergedSkins } ?: "orb_classic"
+                        localSnap.equippedDirty && localSnap.equippedOrbId in mergedSkins -> localSnap.equippedOrbId
+                        cloudEquipped in mergedSkins -> cloudEquipped
+                        localSnap.equippedOrbId in mergedSkins -> localSnap.equippedOrbId
+                        else -> "orb_classic"
+                    }
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "coins" to nextCoins.toLong(),
+                            "ownedSkinIds" to mergedSkins.toList(),
+                            "equippedOrbId" to nextEquipped,
+                            "applied" to cappedApplied
+                        )
+                    )
+                    CloudWalletSnapshot(
+                        coins = nextCoins,
+                        ownedSkinIds = mergedSkins,
+                        equippedOrbId = nextEquipped
+                    )
+                }.await()
+                bridge.applySyncResult(
+                    uid = uid,
+                    appliedBatchSeq = batch?.seq,
+                    cloud = cloudResult,
+                    syncedEquippedOrbId = localSnap.equippedOrbId
+                )
+                if (batch == null) return Result.success(Unit)
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            recordBackendError(err)
+            crashReporter?.recordNonFatal(err)
+            Result.failure(err)
+        }
+    }
+
+    private fun capWalletAppliedMap(applied: Map<String, Long>, keepKey: String): Map<String, Long> {
+        if (applied.size <= WALLET_MAX_APPLIED_DEVICES) return applied
+        val sortedToDrop = applied.entries
+            .filter { it.key != keepKey }
+            .sortedBy { it.value }
+        val out = LinkedHashMap(applied)
+        var idx = 0
+        while (out.size > WALLET_MAX_APPLIED_DEVICES && idx < sortedToDrop.size) {
+            out.remove(sortedToDrop[idx].key)
+            idx++
+        }
+        return out
     }
 
     override suspend fun updateProfile(
@@ -1089,6 +1237,9 @@ class FirebaseSocialBackend(
     }
 
     private suspend fun clearDeletedAccountPendingAndPreProfileLocked(uid: String) {
+        if (uid.isNotBlank()) {
+            walletSyncBridge?.deletePendingBatch(uid)
+        }
         store.update { st ->
             val clearPending = st.pendingBestUid.isBlank() || st.pendingBestUid == uid
             val clearPreProfile = st.legacyClaimUid.isBlank() || st.legacyClaimUid == uid
@@ -1218,6 +1369,7 @@ class FirebaseSocialBackend(
             batch.delete(firestore.collection("friendCodes").document(codeToDelete))
         }
         batch.delete(firestore.collection("users").document(uid).collection("private").document("fcm"))
+        batch.delete(firestore.collection("users").document(uid).collection("wallet").document("main"))
         batch.delete(firestore.collection("worldScores").document(uid))
         batch.delete(firestore.collection("users").document(uid))
         batch.commit().await()
@@ -1250,6 +1402,7 @@ class FirebaseSocialBackend(
                         Result.success(GoogleSignInResult.NeedsNewProfile(uid))
                     } else {
                         hydrateFromCloudDocLocked(uid, userSnap, isGoogleLinked = true)
+                        runCatching { syncWalletLocked() }
                         shouldRefreshAfterLock = true
                         val prof = store.current().toSocialProfile(isLocalOnly = false)
                             ?: return@withLock Result.success(GoogleSignInResult.NeedsNewProfile(uid))
@@ -1273,9 +1426,20 @@ class FirebaseSocialBackend(
 
             return@withLock runCatching {
                 val previousUid = currentUser?.uid
+                val prevCanSyncWallet = curStore.canSyncWallet()
+                if (confirmSwitch && prevCanSyncWallet) {
+                    walletSyncBridge?.parkPendingBatchForSignOut(curStore.uid)
+                    runCatching { syncWalletLocked() }
+                    walletSyncBridge?.clearWalletForSignOut()
+                } else if (prevCanSyncWallet) {
+                    walletSyncBridge?.parkPendingBatchForSignOut(curStore.uid)
+                }
                 val signInRes = auth().signInWithCredential(cred).await()
                 val uid = signInRes.user?.uid ?: error("Google sign-in returned null user")
                 if (confirmSwitch || (previousUid != null && previousUid != uid)) {
+                    if (!confirmSwitch && prevCanSyncWallet && previousUid != null && previousUid != uid) {
+                        walletSyncBridge?.clearWalletForSignOut()
+                    }
                     clearInMemoryStateLocked()
                     store.clearIdentityAndCaches()
                 }
@@ -1287,6 +1451,7 @@ class FirebaseSocialBackend(
                     GoogleSignInResult.NeedsNewProfile(uid)
                 } else {
                     hydrateFromCloudDocLocked(uid, userSnap, isGoogleLinked = true)
+                    runCatching { syncWalletLocked() }
                     shouldRefreshAfterLock = true
                     val restored = store.current()
                     val prof = restored.toSocialProfile(isLocalOnly = false)
@@ -1337,8 +1502,14 @@ class FirebaseSocialBackend(
                 runCatching { clearDeviceCredentialState?.invoke() }
                 val latest = store.current()
                 val hadProfile = before.hasProfile() || latest.hasProfile()
+                val wasGoogleLinked = before.canSyncWallet() || latest.canSyncWallet()
                 val uid = latest.uid.ifBlank {
                     if (ensureFirebaseReady()) auth().currentUser?.uid.orEmpty() else ""
+                }
+                if (wasGoogleLinked && uid.isNotBlank()) {
+                    walletSyncBridge?.parkPendingBatchForSignOut(uid)
+                    runCatching { syncWalletLocked() }
+                    walletSyncBridge?.clearWalletForSignOut()
                 }
                 if (hadProfile && latest.pendingBestScore > 0 && latest.uid.isNotBlank() &&
                     (latest.pendingBestUid.isBlank() || latest.pendingBestUid == latest.uid)

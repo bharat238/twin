@@ -50,6 +50,7 @@ interface SocialBackend {
 
     suspend fun restoreLocalSession()
     suspend fun retryCloudBestRestoreIfNeeded(): Result<Unit> = Result.success(Unit)
+    suspend fun syncWallet(): Result<Unit> = Result.success(Unit)
     suspend fun ensureSignedIn(): Result<String>
 
     suspend fun createProfile(

@@ -102,6 +102,8 @@ data class SocialLocalState(
 ) {
     fun hasProfile(): Boolean = uid.isNotBlank() && friendCode.isNotBlank() && nickname.isNotBlank()
 
+    fun canSyncWallet(): Boolean = hasProfile() && isGoogleLinked && uid.isNotBlank()
+
     fun toSocialProfile(isLocalOnly: Boolean): SocialProfile? =
         if (!hasProfile()) null
         else SocialProfile(

@@ -83,6 +83,7 @@
     <h3>What is deleted immediately</h3>
     <ul>
       <li>Your public player profile (<code>users/{uid}</code>: nickname, orb avatar, country code, friend code, scores, run metadata).</li>
+      <li>Your cloud wallet (<code>users/{uid}/wallet/main</code>: coins, owned orb skins, equipped orb, and batch counters).</li>
       <li>Your World Board entry (<code>worldScores/{uid}</code>).</li>
       <li>Your notification settings and push token document (<code>users/{uid}/private/fcm</code>), if present.</li>
       <li>Your friend code mapping (<code>friendCodes/{code}</code>), owned friend edges (<code>users/{uid}/friends</code>), and block list (<code>users/{uid}/blocked</code>).</li>
@@ -98,8 +99,8 @@
     <ul>
       <li><strong>Incoming challenges from another player:</strong> The sender's challenge stays, but your recipient name and orb are replaced with <code>Deleted player</code> and the default orb (<code>orb_classic</code>), and the challenge is marked done.</li>
       <li><strong>Minimal retained records:</strong> Other players' challenge attempt documents and submitted abuse reports may stay as minimal records.</li>
-      <li><strong>Local coins, skins, and settings:</strong> Virtual coins, unlocked orb skins, and preferences stay on your phone until you use <strong>Settings &rarr; Reset Local Progress</strong> (which erases coins and skins for good) or uninstall Twin.</li>
-      <li><strong>Sign Out (keeps cloud profile):</strong> Choosing <strong>Sign Out</strong> instead of <strong>Delete My Profile</strong> clears your session and local best score/runs on this phone while keeping your cloud profile intact.</li>
+      <li><strong>Local coins, skins, and settings:</strong> On-device copies of coins, unlocked orb skins, and preferences stay on your phone until you use <strong>Settings &rarr; Reset Local Progress</strong> (which erases guest coins and skins for good; signed-in players restore cloud coins and skins when reconnected) or uninstall Twin.</li>
+      <li><strong>Sign Out (keeps cloud profile):</strong> Choosing <strong>Sign Out</strong> instead of <strong>Delete My Profile</strong> tries to sync your wallet and pending best score, clears your session, and clears your local best score, runs, coins, and unlocked non-starter orb skins on this phone while keeping your cloud profile and wallet intact.</li>
     </ul>
 
     <h2>Option 2: Request Deletion by Email</h2>

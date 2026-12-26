@@ -250,6 +250,7 @@ class GameViewModel(
                 }
                 val result = runCatching { container.twinRepository.applyRunSummary(toApply) }.getOrNull()
                 if (result != null) {
+                    container.ioScope.launch { runCatching { container.socialBackend.syncWallet() } }
                     persistAppliedResultToSavedState(result)
                     _uiState.update { cur ->
                         cur.copy(
@@ -752,6 +753,7 @@ class GameViewModel(
             var result: RunApplyResult? = null
             try {
                 result = container.twinRepository.applyRunSummary(toApply)
+                container.ioScope.launch { runCatching { container.socialBackend.syncWallet() } }
                 persistAppliedResultToSavedState(result)
                 if (!toApply.isContinuation && result.newBest && toApply.score >= com.example.twin.domain.usecase.EconomyConfig.NEW_BEST_MIN_SCORE) {
                     firstDeathPaidNewBestBonus = true
