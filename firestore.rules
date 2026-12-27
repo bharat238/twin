@@ -448,8 +448,8 @@ service cloud.firestore {
           && request.resource.data.uid == request.auth.uid
           && validScore(request.resource.data.score)
           && request.resource.data.atMs is int
-          && request.resource.data.atMs >= request.time.toMillis() - 5000
-          && request.resource.data.atMs <= request.time.toMillis() + 5000
+          && request.resource.data.atMs >= request.time.toMillis() - 600000
+          && request.resource.data.atMs <= request.time.toMillis() + 600000
           && exists(/databases/$(database)/documents/challenges/$(challengeId))
           && (
             get(/databases/$(database)/documents/challenges/$(challengeId)).data.fromUid == request.auth.uid

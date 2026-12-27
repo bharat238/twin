@@ -235,7 +235,9 @@ test('BF4: squad memberCount jump rejected and stranger cannot delete squadCodes
         best: 15,
         weekId: '2026-W50',
         weekBest: 15,
-        bestAtMs: 1001
+        bestAtMs: 1001,
+        bestDurationMs: 6_000,
+        bestServerAt: FieldValue.serverTimestamp()
       });
       tx.update(bob.doc('squads/sq1'), { memberCount: 2 });
     })
@@ -716,7 +718,8 @@ test('F2: anti-cheat closes dur==0, server-time rate, mandatory runHash >150, pr
 
   // 4. Slow legitimate increase accepted when server time elapsed >= (newBest - oldBest) * 300 ms
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().doc('users/alice').update({
+    const adminDb = ctx.firestore();
+    await adminDb.doc('users/alice').update({
       bestServerAt: Timestamp.fromMillis(Date.now() - 40_000)
     });
   });
@@ -733,7 +736,8 @@ test('F2: anti-cheat closes dur==0, server-time rate, mandatory runHash >150, pr
 
   // 5. Squad member docs enforce the exact same dur==0, runHash >150, and server-time rate rules
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().doc('squads/sq1').set({
+    const adminDb = ctx.firestore();
+    await adminDb.doc('squads/sq1').set({
       name: 'Alpha Squad',
       code: 'TW-SQ01',
       ownerUid: 'alice',
@@ -787,17 +791,19 @@ test('F2: anti-cheat closes dur==0, server-time rate, mandatory runHash >150, pr
   // 6. Owner cannot create or update private/pushRate (or any doc != 'fcm'), but may read/delete
   await assertFails(alice.doc('users/alice/private/pushRate').set({ count: 0, resetAtMs: nowMs }));
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().doc('users/alice/private/pushRate').set({ count: 5, resetAtMs: nowMs });
+    const adminDb = ctx.firestore();
+    await adminDb.doc('users/alice/private/pushRate').set({ count: 5, resetAtMs: nowMs });
   });
   await assertFails(alice.doc('users/alice/private/pushRate').update({ count: 0 }));
   await assertSucceeds(alice.doc('users/alice/private/pushRate').get());
   await assertSucceeds(alice.doc('users/alice/private/pushRate').delete());
   await assertFails(alice.doc('users/alice/private/otherDoc').set({ foo: 'bar' }));
 
-  // 7. Challenge attempt atMs must be within ±5s of request.time.toMillis()
+  // 7. Challenge attempt atMs must be within ±10 minutes (±600s) of request.time.toMillis()
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().doc('users/bob/friends/alice').set({ uid: 'alice', sinceMs: nowMs - 1000 });
-    await ctx.firestore().doc('challenges/ch_f2').set({
+    const adminDb = ctx.firestore();
+    await adminDb.doc('users/bob/friends/alice').set({ uid: 'alice', sinceMs: nowMs - 1000 });
+    await adminDb.doc('challenges/ch_f2').set({
       code: 'TW-CH-F2',
       fromUid: 'alice',
       fromName: 'Alice',
@@ -813,18 +819,32 @@ test('F2: anti-cheat closes dur==0, server-time rate, mandatory runHash >150, pr
     bob.doc('challenges/ch_f2/attempts/bob_1').set({
       uid: 'bob',
       score: 40,
-      atMs: Date.now() - 10_000
+      atMs: Date.now() - 11 * 60_000
     })
   );
   await assertFails(
     bob.doc('challenges/ch_f2/attempts/bob_1').set({
       uid: 'bob',
       score: 40,
-      atMs: Date.now() + 10_000
+      atMs: Date.now() + 11 * 60_000
     })
   );
   await assertSucceeds(
     bob.doc('challenges/ch_f2/attempts/bob_1').set({
+      uid: 'bob',
+      score: 40,
+      atMs: Date.now() - 2 * 60_000
+    })
+  );
+  await assertSucceeds(
+    bob.doc('challenges/ch_f2/attempts/bob_2').set({
+      uid: 'bob',
+      score: 40,
+      atMs: Date.now() + 2 * 60_000
+    })
+  );
+  await assertSucceeds(
+    bob.doc('challenges/ch_f2/attempts/bob_3').set({
       uid: 'bob',
       score: 40,
       atMs: Date.now()
@@ -1116,17 +1136,17 @@ test('P6: gifts enforces mutual friends, server day key, exact coinAmount 25, si
   // Self-gift rejected
   await assertFails(alice.doc(`gifts/alice_alice_${dayKey}`).set(baseGift({ toUid: 'alice' })));
   // Inflated coinAmount rejected
-  await assertFails(alice.doc(giftId).set(baseGift({ coinAmount: 100 })));
+  await assertFails(alice.doc(`gifts/${giftId}`).set(baseGift({ coinAmount: 100 })));
   // Spoofed dayKey rejected
   await assertFails(alice.doc(`gifts/alice_bob_2099-01-01`).set(baseGift({ dayKey: '2099-01-01' })));
   // Extra field rejected
-  await assertFails(alice.doc(giftId).set(baseGift({ extra: 'nope' })));
+  await assertFails(alice.doc(`gifts/${giftId}`).set(baseGift({ extra: 'nope' })));
 
   // Valid mutual-friend gift succeeds
-  await assertSucceeds(alice.doc(giftId).set(baseGift()));
+  await assertSucceeds(alice.doc(`gifts/${giftId}`).set(baseGift()));
 
   // Duplicate gift on same day fails (create-only doc ID)
-  await assertFails(alice.doc(giftId).set(baseGift()));
+  await assertFails(alice.doc(`gifts/${giftId}`).set(baseGift()));
 
   // Exact Kotlin query shapes succeed for owner/receiver; stranger denied
   await assertSucceeds(
@@ -1147,16 +1167,16 @@ test('P6: gifts enforces mutual friends, server day key, exact coinAmount 25, si
   await assertFails(charlie.collection('gifts').limit(20).get());
 
   // Sender and stranger cannot claim bob's gift
-  await assertFails(alice.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
-  await assertFails(charlie.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+  await assertFails(alice.doc(`gifts/${giftId}`).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+  await assertFails(charlie.doc(`gifts/${giftId}`).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
 
   // Bob claims once; second claim fails
-  await assertSucceeds(bob.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
-  await assertFails(bob.doc(giftId).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+  await assertSucceeds(bob.doc(`gifts/${giftId}`).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
+  await assertFails(bob.doc(`gifts/${giftId}`).update({ status: 'CLAIMED', claimedAtMs: Date.now() }));
 
   // Cleanup delete allowed for receiver/sender only
-  await assertFails(charlie.doc(giftId).delete());
-  await assertSucceeds(bob.doc(giftId).delete());
+  await assertFails(charlie.doc(`gifts/${giftId}`).delete());
+  await assertSucceeds(bob.doc(`gifts/${giftId}`).delete());
 });
 
 test('Part D: account deletion rules allow listing/deleting own CLAIMED gifts, deleting own attempts only, and anonymising expired incoming challenges', async () => {
