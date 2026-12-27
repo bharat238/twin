@@ -231,6 +231,8 @@ class UnavailableSocialBackend(
 
     override suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?> = unavailable()
 
+    override suspend fun flushPendingChallengeAttempts(): Result<Unit> = unavailable()
+
     override suspend fun loadMyChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> = unavailable()
 
     override suspend fun loadIncomingChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> = unavailable()

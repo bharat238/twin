@@ -14,6 +14,7 @@ import com.example.twin.domain.social.ChallengeStatus
 import com.example.twin.domain.social.CountryUtils
 import com.example.twin.domain.social.FriendEntry
 import com.example.twin.domain.social.LeaderboardMetric
+import com.example.twin.domain.social.PendingChallengeAttempt
 import com.example.twin.domain.social.SocialConfig
 import com.example.twin.domain.social.SocialProfile
 import com.example.twin.domain.social.SquadSummary
@@ -98,7 +99,8 @@ data class SocialLocalState(
     val legacyClaimDone: Boolean = false,
     val preProfileBestScore: Int = 0,
     val preProfileBestDurationMs: Long = 0L,
-    val preProfileBestRunHash: String = ""
+    val preProfileBestRunHash: String = "",
+    val pendingChallengeAttempts: List<PendingChallengeAttempt> = emptyList()
 ) {
     fun hasProfile(): Boolean = uid.isNotBlank() && friendCode.isNotBlank() && nickname.isNotBlank()
 
@@ -162,7 +164,8 @@ class InMemorySocialStore(initial: SocialLocalState = SocialLocalState()) : Soci
                 legacyClaimDone = prev.legacyClaimDone,
                 preProfileBestScore = prev.preProfileBestScore,
                 preProfileBestDurationMs = prev.preProfileBestDurationMs,
-                preProfileBestRunHash = prev.preProfileBestRunHash
+                preProfileBestRunHash = prev.preProfileBestRunHash,
+                pendingChallengeAttempts = prev.pendingChallengeAttempts.filter { it.uid.isNotBlank() }
             )
         }
     }
@@ -237,6 +240,7 @@ class SocialIdentityStore internal constructor(
         val PRE_PROFILE_BEST_SCORE = intPreferencesKey("pre_profile_best_score")
         val PRE_PROFILE_BEST_DURATION_MS = longPreferencesKey("pre_profile_best_duration_ms")
         val PRE_PROFILE_BEST_RUN_HASH = stringPreferencesKey("pre_profile_best_run_hash")
+        val PENDING_CHALLENGE_ATTEMPTS_JSON = stringPreferencesKey("pending_challenge_attempts_json")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + decodeDispatcher)
@@ -325,7 +329,8 @@ class SocialIdentityStore internal constructor(
                     legacyClaimDone = cur.legacyClaimDone,
                     preProfileBestScore = cur.preProfileBestScore,
                     preProfileBestDurationMs = cur.preProfileBestDurationMs,
-                    preProfileBestRunHash = cur.preProfileBestRunHash
+                    preProfileBestRunHash = cur.preProfileBestRunHash,
+                    pendingChallengeAttempts = cur.pendingChallengeAttempts.filter { it.uid.isNotBlank() }
                 )
                 prefs.clear()
                 writeChangedState(prefs, prev = null, next = next)
@@ -423,7 +428,10 @@ class SocialIdentityStore internal constructor(
             notificationDeniedCount = raw.notificationDeniedCount.coerceAtLeast(0),
             friendsCache = clampedFriends,
             squadsCache = clampedSquads,
-            challengesCache = clampedChallenges
+            challengesCache = clampedChallenges,
+            pendingChallengeAttempts = raw.pendingChallengeAttempts.map {
+                it.copy(score = it.score.coerceIn(0, Config.SCORE_CAP))
+            }
         )
     }
 
@@ -487,7 +495,8 @@ class SocialIdentityStore internal constructor(
             legacyClaimDone = prefs[Keys.LEGACY_CLAIM_DONE] ?: false,
             preProfileBestScore = clampSocialScore(prefs[Keys.PRE_PROFILE_BEST_SCORE] ?: 0, "preProfileBestScore"),
             preProfileBestDurationMs = (prefs[Keys.PRE_PROFILE_BEST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
-            preProfileBestRunHash = prefs[Keys.PRE_PROFILE_BEST_RUN_HASH].orEmpty()
+            preProfileBestRunHash = prefs[Keys.PRE_PROFILE_BEST_RUN_HASH].orEmpty(),
+            pendingChallengeAttempts = decodePendingChallengeAttempts(prefs[Keys.PENDING_CHALLENGE_ATTEMPTS_JSON])
         )
     }
 
@@ -573,6 +582,9 @@ class SocialIdentityStore internal constructor(
         if (prev == null || prev.preProfileBestScore != next.preProfileBestScore) prefs[Keys.PRE_PROFILE_BEST_SCORE] = next.preProfileBestScore.coerceIn(0, Config.SCORE_CAP)
         if (prev == null || prev.preProfileBestDurationMs != next.preProfileBestDurationMs) prefs[Keys.PRE_PROFILE_BEST_DURATION_MS] = next.preProfileBestDurationMs.coerceAtLeast(0L)
         if (prev == null || prev.preProfileBestRunHash != next.preProfileBestRunHash) prefs[Keys.PRE_PROFILE_BEST_RUN_HASH] = next.preProfileBestRunHash
+        if (prev == null || (prev.pendingChallengeAttempts !== next.pendingChallengeAttempts && prev.pendingChallengeAttempts != next.pendingChallengeAttempts)) {
+            prefs[Keys.PENDING_CHALLENGE_ATTEMPTS_JSON] = encodePendingChallengeAttempts(next.pendingChallengeAttempts)
+        }
     }
 
     private fun decodeLongList(raw: String?): List<Long> =
@@ -798,5 +810,44 @@ class SocialIdentityStore internal constructor(
             }
             result
         }.getOrDefault(emptyMap())
+    }
+
+    private fun encodePendingChallengeAttempts(items: List<PendingChallengeAttempt>): String {
+        val arr = JSONArray()
+        items.forEach { p ->
+            arr.put(JSONObject().apply {
+                put("uid", p.uid)
+                put("challengeId", p.challengeId)
+                put("attemptDocId", p.attemptDocId)
+                put("score", p.score.coerceIn(0, Config.SCORE_CAP))
+                put("atMs", p.atMs)
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun decodePendingChallengeAttempts(raw: String?): List<PendingChallengeAttempt> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val uid = o.optString("uid", "")
+                    val chId = o.optString("challengeId", "")
+                    if (uid.isNotBlank() && chId.isNotBlank()) {
+                        add(
+                            PendingChallengeAttempt(
+                                uid = uid,
+                                challengeId = chId,
+                                attemptDocId = o.optString("attemptDocId", ""),
+                                score = clampSocialScore(o.optInt("score", 0), "pendingChallengeAttempt.score"),
+                                atMs = o.optLong("atMs", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }

@@ -1354,9 +1354,17 @@ test('Challenge attempts: owner can finalize reserved score=0 attempt once befor
     bob.doc('challenges/chReserveExpired/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() }),
   );
 
-  // Owner can finalize reserved score=0 slot with valid score and timestamp
+  // Owner cannot finalize when atMs is 11 minutes off (behind or ahead)
+  await assertFails(
+    bob.doc('challenges/chReserve/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() - 11 * 60 * 1000 }),
+  );
+  await assertFails(
+    bob.doc('challenges/chReserve/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() + 11 * 60 * 1000 }),
+  );
+
+  // Owner can finalize reserved score=0 slot with atMs 2 minutes off
   await assertSucceeds(
-    bob.doc('challenges/chReserve/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() }),
+    bob.doc('challenges/chReserve/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() - 2 * 60 * 1000 }),
   );
 
   // Owner cannot update again once finalized (score > 0)

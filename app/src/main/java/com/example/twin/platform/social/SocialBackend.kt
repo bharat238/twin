@@ -144,6 +144,7 @@ interface SocialBackend {
     suspend fun giveUpChallenge(challengeId: String): Result<ChallengeRecord>
     fun clearActiveChallenge()
     suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?>
+    suspend fun flushPendingChallengeAttempts(): Result<Unit> = Result.success(Unit)
     suspend fun loadMyChallenges(forceRefresh: Boolean = false): Result<List<ChallengeRecord>>
     suspend fun loadIncomingChallenges(forceRefresh: Boolean = false): Result<List<ChallengeRecord>>
     suspend fun deleteChallenge(challengeId: String): Result<Unit>

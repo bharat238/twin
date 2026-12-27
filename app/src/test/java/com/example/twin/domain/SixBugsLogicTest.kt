@@ -218,4 +218,55 @@ class SixBugsLogicTest {
         assertEquals(ChallengeStatus.DONE, done.status)
         assertEquals(0, bob.incomingChallengeCount.value)
     }
+
+    @Test
+    fun `pendingChallengeAttempt_survivesRestartAndRetriesReservedSlotWithoutLeakingToOtherAccount`() = runTest {
+        val now = 1_800_000_000_000L
+        val world = FakeSocialWorld()
+        val alice = FakeSocialBackend(InMemorySocialStore(), nowMs = { now }, world = world)
+        val bobStore = InMemorySocialStore()
+        val bob = FakeSocialBackend(bobStore, nowMs = { now }, world = world)
+
+        alice.createProfile("Alice", "orb_classic", 60, 5).getOrThrow()
+        val bProf = bob.createProfile("Bob", "orb_teal", 40, 3).getOrThrow()
+        alice.sendFriendRequest(bProf.uid, FriendRequestSource.CODE).getOrThrow()
+        val reqs = bob.loadFriendRequests(forceRefresh = true).getOrThrow()
+        bob.respondToFriendRequest(reqs.incoming.first().id, accept = true, block = false).getOrThrow()
+        alice.loadFriendRequests(forceRefresh = true).getOrThrow()
+
+        val ch = alice.createChallenge(50, bProf.uid).getOrThrow()
+        bob.startChallengeRun(ch)
+        bob.consumeChallengeAttemptStart().getOrThrow()
+
+        // Simulate offline failure while finalizing score 44
+        bob.simulateNetworkError = true
+        assertTrue(bob.recordChallengeAttempt(44).isFailure)
+        assertEquals(1, bobStore.current().pendingChallengeAttempts.size)
+        assertEquals(44, bobStore.current().pendingChallengeAttempts.first().score)
+
+        // Simulate app restart with a fresh backend instance sharing only persisted store & world
+        val bobRestarted = FakeSocialBackend(bobStore, nowMs = { now }, world = world)
+        bobRestarted.flushPendingChallengeAttempts().getOrThrow()
+
+        assertTrue(bobStore.current().pendingChallengeAttempts.isEmpty())
+        val refreshed = bobRestarted.loadIncomingChallenges(forceRefresh = true).getOrThrow().first()
+        assertEquals(listOf(44), refreshed.attemptsFor(bProf.uid))
+        assertEquals(2, refreshed.attemptsRemainingFor(bProf.uid))
+
+        // Account isolation: pending entry for Bob survives clearIdentityAndCaches and is NOT flushed by Charlie
+        bobRestarted.startChallengeRun(refreshed)
+        bobRestarted.consumeChallengeAttemptStart().getOrThrow()
+        bobRestarted.simulateNetworkError = true
+        assertTrue(bobRestarted.recordChallengeAttempt(55).isFailure)
+        bobRestarted.simulateNetworkError = false
+        bobStore.clearIdentityAndCaches()
+        assertEquals(1, bobStore.current().pendingChallengeAttempts.size)
+        assertEquals(bProf.uid, bobStore.current().pendingChallengeAttempts.first().uid)
+
+        val charlie = FakeSocialBackend(bobStore, nowMs = { now }, world = world)
+        charlie.createProfile("Charlie", "orb_classic", 10, 1).getOrThrow()
+        charlie.flushPendingChallengeAttempts().getOrThrow()
+        // Still pending for Bob, untouched by Charlie
+        assertEquals(1, bobStore.current().pendingChallengeAttempts.size)
+    }
 }

@@ -1129,6 +1129,7 @@ class FirebaseSocialBackend(
     }
 
     override suspend fun flushPendingBest(): Result<Unit> {
+        runCatching { squadsAndChallenges.flushPendingChallengeAttempts() }
         val cur = store.current()
         val pending = cur.pendingBestScore
         if (pending <= 0) return Result.success(Unit)
@@ -1250,7 +1251,8 @@ class FirebaseSocialBackend(
                 pendingBestUid = if (clearPending) "" else st.pendingBestUid,
                 preProfileBestScore = if (clearPreProfile) 0 else st.preProfileBestScore,
                 preProfileBestDurationMs = if (clearPreProfile) 0L else st.preProfileBestDurationMs,
-                preProfileBestRunHash = if (clearPreProfile) "" else st.preProfileBestRunHash
+                preProfileBestRunHash = if (clearPreProfile) "" else st.preProfileBestRunHash,
+                pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { it.uid == uid }
             )
         }
     }
@@ -2437,6 +2439,9 @@ class FirebaseSocialBackend(
 
     override suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?> =
         squadsAndChallenges.recordChallengeAttempt(score)
+
+    override suspend fun flushPendingChallengeAttempts(): Result<Unit> =
+        squadsAndChallenges.flushPendingChallengeAttempts()
 
     override suspend fun loadMyChallenges(forceRefresh: Boolean): Result<List<ChallengeRecord>> =
         squadsAndChallenges.loadMyChallenges(forceRefresh)

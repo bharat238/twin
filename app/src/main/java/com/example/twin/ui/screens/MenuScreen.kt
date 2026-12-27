@@ -275,6 +275,9 @@ fun MenuScreen(
         if (!settings.isGuestMode && container.socialBackend.isAvailable) {
             container.socialBackend.retryCloudBestRestoreIfNeeded()
         }
+        if (!settings.isGuestMode && socialProfile != null && container.socialBackend.isAvailable) {
+            container.socialBackend.flushPendingChallengeAttempts()
+        }
         if (socialProfile != null && container.socialBackend.isAvailable) {
             val st = container.socialStore.current()
             val legacyRun = container.twinRepository.getBestClaimableLegacyRun()

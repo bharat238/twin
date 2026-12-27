@@ -988,6 +988,7 @@ class FakeSocialBackend(
     }
 
     override suspend fun flushPendingBest(): Result<Unit> {
+        runCatching { flushPendingChallengeAttempts() }
         val cur = store.current()
         val pending = cur.pendingBestScore
         if (pending <= 0) return Result.success(Unit)
@@ -1110,7 +1111,8 @@ class FakeSocialBackend(
                 pendingBestUid = if (clearPending) "" else st.pendingBestUid,
                 preProfileBestScore = if (clearPreProfile) 0 else st.preProfileBestScore,
                 preProfileBestDurationMs = if (clearPreProfile) 0L else st.preProfileBestDurationMs,
-                preProfileBestRunHash = if (clearPreProfile) "" else st.preProfileBestRunHash
+                preProfileBestRunHash = if (clearPreProfile) "" else st.preProfileBestRunHash,
+                pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { it.uid == uid }
             )
         }
         clearInMemoryStateLocked()
@@ -2681,7 +2683,10 @@ class FakeSocialBackend(
             store.update {
                 it.copy(
                     challengesCache = listOf(updatedRec) + it.challengesCache.filterNot { c -> c.id == updatedRec.id },
-                    challengeWinsCount = newWinsCount
+                    challengeWinsCount = newWinsCount,
+                    pendingChallengeAttempts = it.pendingChallengeAttempts.filterNot { p ->
+                        p.uid == cur.uid && p.challengeId == active.challengeId
+                    }
                 )
             }
             refreshIncomingChallengeCount(nextCache, cur.uid, now)
@@ -2715,10 +2720,144 @@ class FakeSocialBackend(
         val errReason = (result.exceptionOrNull() as? SocialException)?.reason
         if (errReason == SocialErrorReason.NOT_FOUND ||
             errReason == SocialErrorReason.EXPIRED ||
-            errReason == SocialErrorReason.NO_ATTEMPTS_LEFT ||
-            errReason == SocialErrorReason.PERMISSION_DENIED
+            errReason == SocialErrorReason.NO_ATTEMPTS_LEFT
         ) {
             _activeChallenge.value = null
+            val curUid = store.current().uid
+            store.update { st ->
+                st.copy(
+                    pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { p ->
+                        p.uid == curUid && p.challengeId == active.challengeId
+                    }
+                )
+            }
+        } else {
+            val curUid = store.current().uid
+            if (curUid.isNotBlank()) {
+                val pending = com.example.twin.domain.social.PendingChallengeAttempt(
+                    uid = curUid,
+                    challengeId = active.challengeId,
+                    attemptDocId = active.reservedAttemptDocId.orEmpty(),
+                    score = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE),
+                    atMs = nowMs()
+                )
+                store.update { st ->
+                    val others = st.pendingChallengeAttempts.filterNot { p ->
+                        p.uid == pending.uid &&
+                            p.challengeId == pending.challengeId &&
+                            p.attemptDocId == pending.attemptDocId
+                    }
+                    st.copy(pendingChallengeAttempts = others + pending)
+                }
+            }
+        }
+        return result
+    }
+
+    override suspend fun flushPendingChallengeAttempts(): Result<Unit> {
+        val cur = store.current()
+        if (!cur.hasProfile() || cur.uid.isBlank()) return Result.success(Unit)
+        val mine = cur.pendingChallengeAttempts.filter { it.uid == cur.uid }
+        if (mine.isEmpty()) return Result.success(Unit)
+        val winMilestones = mutableListOf<Int>()
+        val result = mutex.withLock {
+            if (simulateNetworkError) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+            }
+            val now = nowMs()
+            val uid = cur.uid
+            for (pending in mine) {
+                val rawRec = challenges[pending.challengeId]
+                if (rawRec == null) {
+                    store.update { st ->
+                        st.copy(
+                            pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { p ->
+                                p.uid == pending.uid && p.challengeId == pending.challengeId && p.attemptDocId == pending.attemptDocId
+                            }
+                        )
+                    }
+                    continue
+                }
+                val rec = materializeWithAttempts(rawRec, now)
+                if (rec.isExpiredAt(now) || !rec.isParticipant(uid)) {
+                    store.update { st ->
+                        st.copy(
+                            pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { p ->
+                                p.uid == pending.uid && p.challengeId == pending.challengeId && p.attemptDocId == pending.attemptDocId
+                            }
+                        )
+                    }
+                    continue
+                }
+                val prevAttempts = rec.attemptsFor(uid)
+                val clamped = pending.score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
+                val attemptsMap = challengeAttempts.getOrPut(rec.id) { LinkedHashMap() }
+                val targetId = if (pending.attemptDocId.isNotBlank()) {
+                    pending.attemptDocId
+                } else {
+                    attemptsMap.entries.firstOrNull { it.value.uid == uid && it.value.score == 0 }?.key.orEmpty()
+                }
+                val existingEntry = if (targetId.isNotBlank()) attemptsMap[targetId] else null
+                if (existingEntry != null && existingEntry.uid == uid) {
+                    if (existingEntry.score > 0) {
+                        store.update { st ->
+                            st.copy(
+                                pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { p ->
+                                    p.uid == pending.uid && p.challengeId == pending.challengeId && p.attemptDocId == pending.attemptDocId
+                                }
+                            )
+                        }
+                        continue
+                    }
+                    attemptsMap[targetId] = FakeSocialWorld.ChallengeAttemptEntry(uid = uid, score = clamped, atMs = now)
+                } else if (prevAttempts.size < SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
+                    val docId = targetId.ifBlank { "${uid}_${prevAttempts.size + 1}" }
+                    attemptsMap[docId] = FakeSocialWorld.ChallengeAttemptEntry(uid = uid, score = clamped, atMs = now)
+                } else {
+                    store.update { st ->
+                        st.copy(
+                            pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { p ->
+                                p.uid == pending.uid && p.challengeId == pending.challengeId && p.attemptDocId == pending.attemptDocId
+                            }
+                        )
+                    }
+                    continue
+                }
+                val receiverUpdated = if (uid == rawRec.toUid) {
+                    rawRec.copy(toName = cur.nickname, toOrb = cur.avatarOrb, status = ChallengeStatus.ACCEPTED)
+                } else rawRec
+                val updatedRec = materializeWithAttempts(receiverUpdated, now)
+                challenges[rawRec.id] = updatedRec
+                val nextAttempts = updatedRec.attemptsFor(uid)
+                val bestScore = nextAttempts.maxOrNull() ?: clamped
+                val won = clamped > rec.targetScore || bestScore > rec.targetScore
+                val firstWin = won && (prevAttempts.maxOrNull() ?: -1) <= rec.targetScore
+                val latest = store.current()
+                val newWinsCount = if (firstWin) latest.challengeWinsCount + 1 else latest.challengeWinsCount
+                val nextCache = listOf(updatedRec) + latest.challengesCache.filterNot { c -> c.id == updatedRec.id }
+                store.update { st ->
+                    st.copy(
+                        challengesCache = listOf(updatedRec) + st.challengesCache.filterNot { c -> c.id == updatedRec.id },
+                        challengeWinsCount = newWinsCount,
+                        pendingChallengeAttempts = st.pendingChallengeAttempts.filterNot { p ->
+                            p.uid == pending.uid && p.challengeId == pending.challengeId && p.attemptDocId == pending.attemptDocId
+                        }
+                    )
+                }
+                refreshIncomingChallengeCount(nextCache, uid, now)
+                if (_activeChallenge.value?.challengeId == pending.challengeId) {
+                    _activeChallenge.value = null
+                }
+                if (won || newWinsCount >= SocialConfig.CHALLENGE_WIN_MILESTONE) {
+                    winMilestones.add(newWinsCount)
+                }
+            }
+            Result.success(Unit)
+        }
+        if (result.isSuccess) {
+            for (wins in winMilestones) {
+                onChallengeWinMilestone?.invoke(wins)
+            }
         }
         return result
     }

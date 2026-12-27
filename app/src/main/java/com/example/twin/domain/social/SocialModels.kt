@@ -318,6 +318,14 @@ data class ActiveChallengeRun(
     val reservedAttemptDocId: String? = null
 )
 
+data class PendingChallengeAttempt(
+    val uid: String,
+    val challengeId: String,
+    val attemptDocId: String,
+    val score: Int,
+    val atMs: Long
+)
+
 data class ChallengeAttemptOutcome(
     val challengeId: String,
     val code: String,
