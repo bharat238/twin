@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -294,9 +297,9 @@ fun RankHero(
     val cardAccessibilityDesc = when (state) {
         is RankHeroState.Ranked -> {
             if (state.topPercent != null) {
-                "World rank ${state.rank}, top ${state.topPercent} percent"
+                "Your best ${state.bestScore}, world rank ${state.rank}, top ${state.topPercent} percent"
             } else {
-                "World rank ${state.rank}"
+                "Your best ${state.bestScore}, world rank ${state.rank}"
             }
         }
         is RankHeroState.Record -> "Your record, best ${state.bestScore}"
@@ -333,26 +336,26 @@ fun RankHero(
                         label = "hero_best"
                     )
                     Text(
-                        text = stringResource(R.string.menu_rank_caption).uppercase(),
+                        text = stringResource(R.string.menu_rank_best_caption).uppercase(),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.muted,
                         maxLines = 1
                     )
                     Text(
-                        text = "#${NumberFormat.getIntegerInstance().format(animRank)}",
+                        text = animBest.toString(),
                         style = if (compact) {
                             MaterialTheme.typography.displayLarge.copy(fontSize = 36.sp, lineHeight = 38.sp)
                         } else {
                             MaterialTheme.typography.displayLarge.copy(lineHeight = 46.sp)
                         },
                         color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 1
                     )
+                    val rankText = NumberFormat.getIntegerInstance().format(animRank)
                     val subBase = if (state.topPercent != null) {
-                        stringResource(R.string.menu_rank_top_pct_best, state.topPercent, animBest)
+                        stringResource(R.string.menu_rank_world_pct, rankText, state.topPercent)
                     } else {
-                        stringResource(R.string.best_label, animBest)
+                        stringResource(R.string.menu_rank_world_only, rankText)
                     }
                     val subFull = if (state.updatedAgoText != null) {
                         "$subBase · ${stringResource(R.string.menu_rank_updated_ago, state.updatedAgoText)}"
@@ -579,52 +582,44 @@ fun ChallengeFriendCard(
         .padding(horizontal = 14.dp, vertical = 6.dp)
         .testTag("menu_challenge_card")
 
-    if (showChooseFriend) {
+    Row(
+        modifier = cardModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (!compact) {
+            OverlappingMiniOrbs(
+                orbAColor = colors.orbA,
+                orbBColor = colors.orbB,
+                inkColor = colors.ink
+            )
+        }
         Column(
-            modifier = cardModifier,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OverlappingMiniOrbs(
-                    orbAColor = colors.orbA,
-                    orbBColor = colors.orbB,
-                    inkColor = colors.ink
+            Text(
+                text = stringResource(R.string.menu_challenge_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+                maxLines = 2
+            )
+            if (!compact) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    maxLines = 2,
+                    modifier = Modifier.testTag("menu_challenge_subtitle")
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = stringResource(R.string.menu_challenge_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.ink,
-                        maxLines = 2
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
-                        maxLines = 2,
-                        modifier = Modifier.testTag("menu_challenge_subtitle")
-                    )
-                }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            if (showChooseFriend) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(role = Role.Button, onClick = onChooseFriendClick)
-                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                        .padding(vertical = 4.dp)
                         .testTag("menu_challenge_choose_friend"),
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -635,45 +630,9 @@ fun ChallengeFriendCard(
                         maxLines = 2
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                sendButton()
             }
         }
-    } else {
-        Row(
-            modifier = cardModifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (!compact) {
-                OverlappingMiniOrbs(
-                    orbAColor = colors.orbA,
-                    orbBColor = colors.orbB,
-                    inkColor = colors.ink
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.menu_challenge_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.ink,
-                    maxLines = 2
-                )
-                if (!compact) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
-                        maxLines = 2,
-                        modifier = Modifier.testTag("menu_challenge_subtitle")
-                    )
-                }
-            }
-            sendButton()
-        }
+        sendButton()
     }
 }
 
@@ -711,21 +670,53 @@ fun MenuStreakAndTipStrip(
     val tipIndex = state.dailyTipIndex
     if (streak == null && tipIndex == null) return
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(colors.card.copy(alpha = 0.45f))
             .border(1.5.dp, colors.ink.copy(alpha = 0.28f), shape)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         if (streak != null) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
+            val fontScale = LocalDensity.current.fontScale
+            val stackVertically = maxWidth < 268.dp || fontScale > 1.3001f
+            if (stackVertically) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TwinChip(
+                            text = pluralStringResource(
+                                R.plurals.menu_streak_day,
+                                streak.streakDays,
+                                streak.streakDays
+                            ),
+                            containerColor = colors.card.copy(alpha = 0.85f),
+                            modifier = Modifier.testTag("menu_streak_chip")
+                        )
+                        StreakDotsRow(
+                            lastSevenDays = streak.lastSevenDays,
+                            playedCount = streak.playedDaysInWeek
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.menu_streak_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                val maxChipWidth = ((maxWidth - 62.dp - 16.dp) * 0.52f).coerceAtLeast(80.dp)
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -736,20 +727,25 @@ fun MenuStreakAndTipStrip(
                             streak.streakDays
                         ),
                         containerColor = colors.card.copy(alpha = 0.85f),
-                        modifier = Modifier.testTag("menu_streak_chip")
+                        modifier = Modifier
+                            .widthIn(max = maxChipWidth)
+                            .testTag("menu_streak_chip")
                     )
                     StreakDotsRow(
                         lastSevenDays = streak.lastSevenDays,
                         playedCount = streak.playedDaysInWeek
                     )
+                    Text(
+                        text = stringResource(R.string.menu_streak_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 2,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("menu_streak_hint")
+                    )
                 }
-                Text(
-                    text = stringResource(R.string.menu_streak_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.muted,
-                    maxLines = 2,
-                    textAlign = TextAlign.Center
-                )
             }
         } else if (tipIndex != null) {
             val tipRes = when (tipIndex) {

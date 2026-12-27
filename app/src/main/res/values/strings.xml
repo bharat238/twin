@@ -37,6 +37,9 @@
     <string name="menu_rank_first_line">Score 10 to enter the ranking</string>
     <string name="menu_rank_signin_hint">Sign in with Google to see your rank</string>
     <string name="menu_rank_top_pct_best">Top %1$d%% · Best %2$d</string>
+    <string name="menu_rank_best_caption">Your Best</string>
+    <string name="menu_rank_world_pct">World rank #%1$s · Top %2$d%%</string>
+    <string name="menu_rank_world_only">World rank #%1$s</string>
     <string name="menu_rank_updated_ago">updated %1$s</string>
     <string name="menu_streak_hint">Play today to keep it</string>
     <string name="menu_streak_dots_desc">Played %1$d of the last 7 days</string>
