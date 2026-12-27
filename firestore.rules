@@ -456,7 +456,16 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/challenges/$(challengeId)).data.toUid == request.auth.uid
           )
           && request.time.toMillis() < get(/databases/$(database)/documents/challenges/$(challengeId)).data.expiresAtMs;
-        allow update: if false;
+        allow update: if signedIn()
+          && resource.data.uid == request.auth.uid
+          && resource.data.score == 0
+          && request.resource.data.keys().hasOnly(["uid", "score", "atMs"])
+          && request.resource.data.uid == request.auth.uid
+          && validScore(request.resource.data.score)
+          && request.resource.data.atMs is int
+          && request.resource.data.atMs >= request.time.toMillis() - 5000
+          && request.resource.data.atMs <= request.time.toMillis() + 5000
+          && request.time.toMillis() < get(/databases/$(database)/documents/challenges/$(challengeId)).data.expiresAtMs;
         allow delete: if signedIn() && resource.data.uid == request.auth.uid;
       }
     }

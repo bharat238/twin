@@ -94,14 +94,20 @@ fun GameScreen(
         }
     }
 
-    fun sendDirectBragChallenge(targetUid: String, targetName: String, score: Int) {
+    var pendingReplaceChallenge by remember { mutableStateOf<Triple<String, String, Pair<Int, Int>>?>(null) }
+
+    fun executeDirectBragChallenge(targetUid: String, targetName: String, score: Int, replaceExisting: Boolean) {
         if (challengeCreateInFlight) return
         challengeCreateInFlight = true
         challengeActionFeedback = null
         challengeActionError = null
         scope.launch {
             val res = try {
-                container.socialBackend.createChallenge(score = score, toUid = targetUid)
+                container.socialBackend.createChallenge(
+                    score = score,
+                    toUid = targetUid,
+                    replaceExisting = replaceExisting
+                )
             } finally {
                 challengeCreateInFlight = false
             }
@@ -114,6 +120,18 @@ fun GameScreen(
                     SocialErrorReason.RATE_LIMITED -> challengeActionError = context.getString(R.string.challenge_toast_rate_limit)
                     else -> challengeActionError = err.message ?: context.getString(R.string.menu_challenge_sub_offline)
                 }
+            }
+        }
+    }
+
+    fun sendDirectBragChallenge(targetUid: String, targetName: String, score: Int) {
+        if (challengeCreateInFlight) return
+        scope.launch {
+            val existing = container.socialBackend.findActiveChallengeForFriend(targetUid)
+            if (existing != null && score > existing.targetScore) {
+                pendingReplaceChallenge = Triple(targetUid, targetName, existing.targetScore to score)
+            } else {
+                executeDirectBragChallenge(targetUid, targetName, score, replaceExisting = false)
             }
         }
     }
@@ -412,9 +430,13 @@ fun GameScreen(
     }
 
     if (showLeaveDialog) {
+        val inChallengeRun = uiState.activeChallengeOpponentName != null ||
+            container.socialBackend.activeChallenge.value != null
         TwinConfirmDialog(
             title = stringResource(R.string.leave_run_title),
-            body = stringResource(R.string.leave_run_body),
+            body = stringResource(
+                if (inChallengeRun) R.string.leave_run_challenge_body else R.string.leave_run_body
+            ),
             confirmText = stringResource(R.string.btn_confirm),
             dismissText = stringResource(R.string.btn_cancel),
             onConfirm = {
@@ -424,6 +446,21 @@ fun GameScreen(
                 onExitToMenu()
             },
             onDismiss = { showLeaveDialog = false }
+        )
+    }
+
+    pendingReplaceChallenge?.let { (targetUid, targetName, targets) ->
+        val (oldTarget, newTarget) = targets
+        TwinConfirmDialog(
+            title = stringResource(R.string.challenge_replace_title),
+            body = stringResource(R.string.challenge_replace_body, targetName, oldTarget, newTarget),
+            confirmText = stringResource(R.string.challenge_replace_confirm),
+            dismissText = stringResource(R.string.btn_cancel),
+            onConfirm = {
+                pendingReplaceChallenge = null
+                executeDirectBragChallenge(targetUid, targetName, newTarget, replaceExisting = true)
+            },
+            onDismiss = { pendingReplaceChallenge = null }
         )
     }
 }

@@ -204,7 +204,13 @@ class UnavailableSocialBackend(
 
     override suspend fun removeSquadMember(squadId: String, memberUid: String): Result<Unit> = unavailable()
 
-    override suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> = unavailable()
+    override suspend fun findActiveChallengeForFriend(toUid: String): ChallengeRecord? = null
+
+    override suspend fun createChallenge(
+        score: Int,
+        toUid: String?,
+        replaceExisting: Boolean
+    ): Result<ChallengeRecord> = unavailable()
 
     override suspend fun createOrReuseChallenge(score: Int): Result<ChallengeRecord> = unavailable()
 
@@ -214,6 +220,10 @@ class UnavailableSocialBackend(
         unavailable()
 
     override suspend fun startChallengeRun(challenge: ChallengeRecord) = Unit
+
+    override suspend fun consumeChallengeAttemptStart(): Result<Unit> = unavailable()
+
+    override suspend fun giveUpChallenge(challengeId: String): Result<ChallengeRecord> = unavailable()
 
     override fun clearActiveChallenge() {
         _activeChallenge.value = null

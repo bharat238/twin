@@ -702,8 +702,7 @@ fun ProfileScreen(
                                 text = "${prof.name} ${CountryUtils.flagEmoji(prof.country)}",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                maxLines = 2,
                                 modifier = Modifier.testTag("profile_display_name")
                             )
                             Text(
@@ -1489,8 +1488,7 @@ internal fun CountryPickerDialog(
                             text = "$name ($code)",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 2
                         )
                     }
                 }

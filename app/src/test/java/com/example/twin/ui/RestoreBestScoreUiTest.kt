@@ -97,10 +97,15 @@ class RestoreBestScoreUiTest {
 
         awaitTag("menu_play_button")
         composeRule.pumpFrames(6, 16L)
-        val bestNodes = composeRule.onAllNodesWithText("Best 83", ignoreCase = true)
-        assertEquals(2, bestNodes.fetchSemanticsNodes().size)
-        bestNodes[0].assertIsDisplayed()
-        bestNodes[1].assertIsDisplayed()
+        val bestChip = composeRule.onNodeWithText("Best 83", ignoreCase = true)
+        bestChip.assertIsDisplayed()
+        val bestSubNodes = composeRule.onAllNodesWithText("Best 83", substring = true, ignoreCase = true)
+        assertTrue(
+            "Expected Best 83 in header, RankHero, and challenge card",
+            bestSubNodes.fetchSemanticsNodes().size >= 2
+        )
+        bestSubNodes[0].assertIsDisplayed()
+        bestSubNodes[1].assertIsDisplayed()
 
         runBlocking {
             val profile = app.container.twinRepository.observeProfile().first()

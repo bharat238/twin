@@ -130,11 +130,18 @@ interface SocialBackend {
     suspend fun removeSquadMember(squadId: String, memberUid: String): Result<Unit>
 
     // P4: Challenges
-    suspend fun createChallenge(score: Int, toUid: String? = null): Result<ChallengeRecord>
+    suspend fun findActiveChallengeForFriend(toUid: String): ChallengeRecord? = null
+    suspend fun createChallenge(
+        score: Int,
+        toUid: String? = null,
+        replaceExisting: Boolean = false
+    ): Result<ChallengeRecord>
     suspend fun createOrReuseChallenge(score: Int): Result<ChallengeRecord>
     suspend fun getChallengeByCode(rawCode: String): Result<ChallengeRecord>
     suspend fun acceptChallenge(challengeId: String, alsoAddFriend: Boolean = false): Result<ChallengeRecord>
     suspend fun startChallengeRun(challenge: ChallengeRecord)
+    suspend fun consumeChallengeAttemptStart(): Result<Unit> = Result.success(Unit)
+    suspend fun giveUpChallenge(challengeId: String): Result<ChallengeRecord>
     fun clearActiveChallenge()
     suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?>
     suspend fun loadMyChallenges(forceRefresh: Boolean = false): Result<List<ChallengeRecord>>

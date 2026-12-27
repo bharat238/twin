@@ -1299,4 +1299,70 @@ test('Wallet: users/{uid}/wallet/main is strictly owner-only with allowed fields
   await assertSucceeds(alice.doc('users/alice/wallet/main').delete());
 });
 
+test('Challenge attempts: owner can finalize reserved score=0 attempt once before expiry', async () => {
+  const now = Date.now();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc('challenges/chReserve').set({
+      fromUid: 'alice',
+      toUid: 'bob',
+      targetScore: 25,
+      status: 'ACCEPTED',
+      createdAtMs: now - 1000,
+      expiresAtMs: now + 60_000,
+    });
+    await db.doc('challenges/chReserve/attempts/bob_1').set({
+      uid: 'bob',
+      score: 0,
+      atMs: now - 500,
+    });
+    await db.doc('challenges/chReserve/attempts/bob_2').set({
+      uid: 'bob',
+      score: 15,
+      atMs: now - 400,
+    });
+    await db.doc('challenges/chReserveExpired').set({
+      fromUid: 'alice',
+      toUid: 'bob',
+      targetScore: 25,
+      status: 'ACCEPTED',
+      createdAtMs: now - 60_000,
+      expiresAtMs: now - 1000,
+    });
+    await db.doc('challenges/chReserveExpired/attempts/bob_1').set({
+      uid: 'bob',
+      score: 0,
+      atMs: now - 50_000,
+    });
+  });
+
+  const alice = authedDb('alice');
+  const bob = authedDb('bob');
+
+  // Non-owner cannot update reserved slot
+  await assertFails(
+    alice.doc('challenges/chReserve/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() }),
+  );
+
+  // Owner cannot update an already-scored attempt (score > 0)
+  await assertFails(
+    bob.doc('challenges/chReserve/attempts/bob_2').update({ uid: 'bob', score: 30, atMs: Date.now() }),
+  );
+
+  // Owner cannot finalize after expiry
+  await assertFails(
+    bob.doc('challenges/chReserveExpired/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() }),
+  );
+
+  // Owner can finalize reserved score=0 slot with valid score and timestamp
+  await assertSucceeds(
+    bob.doc('challenges/chReserve/attempts/bob_1').update({ uid: 'bob', score: 28, atMs: Date.now() }),
+  );
+
+  // Owner cannot update again once finalized (score > 0)
+  await assertFails(
+    bob.doc('challenges/chReserve/attempts/bob_1').update({ uid: 'bob', score: 42, atMs: Date.now() }),
+  );
+});
+
 

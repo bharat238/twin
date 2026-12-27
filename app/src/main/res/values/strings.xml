@@ -35,7 +35,7 @@
     <string name="menu_rank_record_caption">Your Record</string>
     <string name="menu_rank_first_caption">First Run</string>
     <string name="menu_rank_first_line">Score 10 to enter the ranking</string>
-    <string name="menu_rank_signin_hint">Sign in to see your world rank</string>
+    <string name="menu_rank_signin_hint">Sign in with Google to see your rank</string>
     <string name="menu_rank_top_pct_best">Top %1$d%% · Best %2$d</string>
     <string name="menu_rank_updated_ago">updated %1$s</string>
     <string name="menu_streak_hint">Play today to keep it</string>
@@ -60,6 +60,7 @@
     <string name="paused_title">Paused</string>
     <string name="leave_run_title">Quit this run?</string>
     <string name="leave_run_body">Your current run score will not be saved.</string>
+    <string name="leave_run_challenge_body">This challenge try has already been counted because the run started. Your current run score will not be saved.</string>
     <string name="game_over_crossed">Crossed</string>
     <string name="game_over_new_best">New Best!</string>
     <string name="game_over_mastered">MASTER - you cleared Twin</string>
@@ -351,14 +352,29 @@
     <string name="challenge_also_share_link">Also share a link</string>
     <string name="challenge_friend_add_first">Add %1$s as a friend first or share a challenge link</string>
     <string name="challenge_section_incoming">Incoming</string>
+    <string name="challenge_section_in_progress">In progress</string>
     <string name="challenge_section_sent">Sent</string>
     <string name="challenge_section_finished">Finished</string>
     <string name="challenge_incoming_empty">No incoming challenges right now.</string>
+    <string name="challenge_in_progress_empty">No challenges in progress right now.</string>
     <string name="challenge_sent_empty">Challenge a friend above or share a code.</string>
     <string name="challenge_finished_empty">Completed challenges appear here.</string>
     <string name="challenge_waiting_on_friend">Waiting on %1$s</string>
     <string name="challenge_waiting_on_open">Waiting for someone to accept</string>
     <string name="challenge_tries_left_short">%1$d tries left</string>
+    <plurals name="challenge_tries_left">
+        <item quantity="one">%1$d try left</item>
+        <item quantity="other">%1$d tries left</item>
+    </plurals>
+    <string name="challenge_target_label">Target %1$d</string>
+    <string name="challenge_my_best">My best %1$d</string>
+    <string name="challenge_my_best_none">My best —</string>
+    <string name="challenge_give_up">Give up</string>
+    <string name="challenge_give_up_title">Give up challenge?</string>
+    <string name="challenge_give_up_body">This marks the challenge from %1$s as finished and you cannot retry it.</string>
+    <string name="challenge_replace_title">Replace active challenge?</string>
+    <string name="challenge_replace_body">%1$s already has an active challenge from you (target %2$d). Replace it with your higher target %3$d?</string>
+    <string name="challenge_replace_confirm">Replace</string>
     <string name="challenge_you_won">You won</string>
     <string name="challenge_opponent_won">%1$s won</string>
     <string name="challenge_tied">Tied</string>

@@ -2304,14 +2304,14 @@ class FakeSocialBackend(
             )
         }
         val now = nowMs()
-        val reusable = cur.challengesCache.firstOrNull { ch ->
-            val live = challenges[ch.id] ?: ch
-            live.fromUid == cur.uid &&
-                live.toUid == null &&
-                live.status == ChallengeStatus.OPEN &&
-                live.targetScore == clamped &&
-                !live.isExpiredAt(now)
-        }?.let { challenges[it.id] ?: it }
+        val reusable = (cur.challengesCache.map { challenges[it.id] ?: it } + challenges.values)
+            .distinctBy { it.id }
+            .firstOrNull { live ->
+                live.fromUid == cur.uid &&
+                    live.toUid == null &&
+                    live.status == ChallengeStatus.OPEN &&
+                    !live.isExpiredAt(now)
+            }
         if (reusable != null) {
             return@withLock Result.success(reusable)
         }
@@ -2325,7 +2325,33 @@ class FakeSocialBackend(
         createChallengeLocked(cur, clamped, now, toUid = null)
     }
 
-    override suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> = mutex.withLock {
+    override suspend fun findActiveChallengeForFriend(toUid: String): ChallengeRecord? = mutex.withLock {
+        val cur = store.current()
+        if (!cur.hasProfile() || toUid.isBlank()) return@withLock null
+        findActiveChallengeForFriendLocked(cur.uid, toUid, nowMs())
+    }
+
+    private fun findActiveChallengeForFriendLocked(
+        fromUid: String,
+        toUid: String,
+        now: Long
+    ): ChallengeRecord? = challenges.values
+        .map { materializeWithAttempts(it, now) }
+        .filter { ch ->
+            ch.fromUid == fromUid &&
+                ch.toUid == toUid &&
+                ch.status != ChallengeStatus.DONE &&
+                !ch.isExpiredAt(now) &&
+                ch.attemptsRemainingFor(toUid) > 0 &&
+                !ch.hasBeatenTarget(toUid)
+        }
+        .maxByOrNull { it.createdAtMs }
+
+    override suspend fun createChallenge(
+        score: Int,
+        toUid: String?,
+        replaceExisting: Boolean
+    ): Result<ChallengeRecord> = mutex.withLock {
         if (simulateNetworkError) {
             return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
         }
@@ -2358,6 +2384,18 @@ class FakeSocialBackend(
                     )
                 )
             }
+            val existing = findActiveChallengeForFriendLocked(cur.uid, targetUid, now)
+            if (existing != null) {
+                if (clamped <= existing.targetScore || !replaceExisting) {
+                    return@withLock Result.success(existing)
+                }
+                challenges.remove(existing.id)
+                challengeCodeToId.remove(existing.code)
+                challengeAttempts.remove(existing.id)
+                store.update { state ->
+                    state.copy(challengesCache = state.challengesCache.filterNot { it.id == existing.id })
+                }
+            }
         }
         val recentCreates = cur.challengeCreateTimestampsMs.filter { now - it < SocialConfig.CHALLENGE_RATE_LIMIT_WINDOW_MS }
         if (recentCreates.size >= SocialConfig.CHALLENGE_CREATE_RATE_LIMIT_PER_HOUR) {
@@ -2365,7 +2403,7 @@ class FakeSocialBackend(
                 SocialException(SocialErrorReason.RATE_LIMITED, "Too many challenges. Try again later")
             )
         }
-        createChallengeLocked(cur, clamped, now, toUid = targetUid)
+        createChallengeLocked(store.current(), clamped, now, toUid = targetUid)
     }
 
     private suspend fun createChallengeLocked(
@@ -2493,6 +2531,93 @@ class FakeSocialBackend(
         )
     }
 
+    override suspend fun consumeChallengeAttemptStart(): Result<Unit> {
+        val active = _activeChallenge.value ?: return Result.success(Unit)
+        if (active.reservedAttemptDocId != null) return Result.success(Unit)
+        return mutex.withLock {
+            if (simulateNetworkError) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+            }
+            val cur = store.current()
+            val rawRec = challenges[active.challengeId]
+                ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge missing"))
+            val now = nowMs()
+            val rec = materializeWithAttempts(rawRec, now)
+            if (rec.isExpiredAt(now)) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.EXPIRED, "Challenge expired"))
+            }
+            if (rec.status == ChallengeStatus.DONE) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "Challenge finished"))
+            }
+            if (!rec.isParticipant(cur.uid)) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Not a participant"))
+            }
+            val prevAttempts = rec.attemptsFor(cur.uid)
+            if (prevAttempts.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
+                return@withLock Result.failure(SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left"))
+            }
+            val attemptsMap = challengeAttempts.getOrPut(rec.id) { LinkedHashMap() }
+            val nextSlot = (1..SocialConfig.CHALLENGE_MAX_ATTEMPTS)
+                .firstOrNull { !attemptsMap.containsKey("${cur.uid}_$it") }
+                ?: return@withLock Result.failure(SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left"))
+            val attemptDocId = "${cur.uid}_$nextSlot"
+            attemptsMap[attemptDocId] = FakeSocialWorld.ChallengeAttemptEntry(uid = cur.uid, score = 0, atMs = now)
+            val receiverUpdated = if (cur.uid == rawRec.toUid) {
+                rawRec.copy(
+                    toName = cur.nickname,
+                    toOrb = cur.avatarOrb,
+                    status = ChallengeStatus.ACCEPTED
+                )
+            } else rawRec
+            val updatedRec = materializeWithAttempts(receiverUpdated, now)
+            challenges[rawRec.id] = updatedRec
+            val nextCache = listOf(updatedRec) + cur.challengesCache.filterNot { c -> c.id == updatedRec.id }
+            store.update {
+                it.copy(challengesCache = listOf(updatedRec) + it.challengesCache.filterNot { c -> c.id == updatedRec.id })
+            }
+            refreshIncomingChallengeCount(nextCache, cur.uid, now)
+            _activeChallenge.value = active.copy(reservedAttemptDocId = attemptDocId)
+            Result.success(Unit)
+        }
+    }
+
+    override suspend fun giveUpChallenge(challengeId: String): Result<ChallengeRecord> = mutex.withLock {
+        if (simulateNetworkError) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.NETWORK_ERROR, "Offline"))
+        }
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val rawRec = challenges[challengeId]
+            ?: return@withLock Result.failure(SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found"))
+        val now = nowMs()
+        if (rawRec.isExpiredAt(now)) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.EXPIRED, "Challenge expired"))
+        }
+        if (rawRec.fromUid == cur.uid || rawRec.toUid != cur.uid) {
+            return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Only recipient can give up"))
+        }
+        val updated = materializeWithAttempts(
+            rawRec.copy(
+                toName = cur.nickname,
+                toOrb = cur.avatarOrb,
+                status = ChallengeStatus.DONE
+            ),
+            now
+        )
+        challenges[challengeId] = updated
+        val nextCache = listOf(updated) + cur.challengesCache.filterNot { c -> c.id == challengeId }
+        store.update {
+            it.copy(challengesCache = listOf(updated) + it.challengesCache.filterNot { c -> c.id == challengeId })
+        }
+        refreshIncomingChallengeCount(nextCache, cur.uid, now)
+        if (_activeChallenge.value?.challengeId == challengeId) {
+            _activeChallenge.value = null
+        }
+        Result.success(updated)
+    }
+
     override fun clearActiveChallenge() {
         _activeChallenge.value = null
     }
@@ -2518,17 +2643,22 @@ class FakeSocialBackend(
                 return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Not a participant"))
             }
             val prevAttempts = rec.attemptsFor(cur.uid)
-            if (prevAttempts.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
-                return@withLock Result.failure(SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left"))
-            }
             val clamped = score.coerceIn(0, SocialConfig.MAX_PLAUSIBLE_SCORE)
-            val n = prevAttempts.size + 1
-            val attemptDocId = "${cur.uid}_$n"
             val attemptsMap = challengeAttempts.getOrPut(rec.id) { LinkedHashMap() }
-            if (attemptsMap.containsKey(attemptDocId)) {
-                return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Attempt doc immutable"))
+            val reservedId = active.reservedAttemptDocId
+            if (reservedId != null && attemptsMap[reservedId]?.let { it.uid == cur.uid && it.score == 0 } == true) {
+                attemptsMap[reservedId] = FakeSocialWorld.ChallengeAttemptEntry(uid = cur.uid, score = clamped, atMs = now)
+            } else {
+                if (prevAttempts.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
+                    return@withLock Result.failure(SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left"))
+                }
+                val n = prevAttempts.size + 1
+                val attemptDocId = "${cur.uid}_$n"
+                if (attemptsMap.containsKey(attemptDocId)) {
+                    return@withLock Result.failure(SocialException(SocialErrorReason.PERMISSION_DENIED, "Attempt doc immutable"))
+                }
+                attemptsMap[attemptDocId] = FakeSocialWorld.ChallengeAttemptEntry(uid = cur.uid, score = clamped, atMs = now)
             }
-            attemptsMap[attemptDocId] = FakeSocialWorld.ChallengeAttemptEntry(uid = cur.uid, score = clamped, atMs = now)
 
             val receiverUpdated = if (cur.uid == rawRec.toUid) {
                 rawRec.copy(

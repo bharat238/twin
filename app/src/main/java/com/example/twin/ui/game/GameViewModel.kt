@@ -457,6 +457,10 @@ class GameViewModel(
                 val bestNow = maxOf(_uiState.value.bestScore, profile.value.bestScore)
                 refreshRivalTarget(bestNow)
             }
+        } else if (challenge.reservedAttemptDocId == null) {
+            viewModelScope.launch {
+                container.socialBackend.consumeChallengeAttemptStart()
+            }
         }
         container.analytics.logEvent("run_start")
     }

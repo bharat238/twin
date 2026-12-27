@@ -56,7 +56,12 @@ class MenuModulesUiTest {
         fakeGames?.setTestSignedIn(false, null)
         fakeGames?.fakeMyRank = null
         fakeGames?.simulateRankOffline = false
-        runBlocking { app.container.socialBackend.deleteProfile() }
+        runBlocking {
+            val fakeSocial = app.container.socialBackend as? FakeSocialBackend
+            fakeSocial?.removeTestPlayer("u_rank_top_1")
+            fakeSocial?.removeTestPlayer("u_rank_top_2")
+            app.container.socialBackend.deleteProfile()
+        }
     }
 
     private fun pump(steps: Int = 10, stepMs: Long = 16L) {
@@ -71,9 +76,14 @@ class MenuModulesUiTest {
     @Config(qualifiers = "w360dp-h640dp")
     fun `compact 360x640 at 1_3x font scale keeps PLAY centered within 8 percent and shows RankHero and ChallengeFriendCard`() {
         val app = ApplicationProvider.getApplicationContext<TwinApplication>()
-        val fakeGames = app.container.playGamesManager as FakePlayGamesManager
-        fakeGames.setTestSignedIn(true, "Player")
-        fakeGames.fakeMyRank = MyRank(rank = 1200L, score = 81L, totalPlayers = 10_000L)
+        val fakeSocial = app.container.socialBackend as FakeSocialBackend
+        val week = WeekClock.weekId(System.currentTimeMillis())
+        runBlocking {
+            fakeSocial.signInOrLinkWithGoogle("fake_id_token_menu_test").getOrThrow()
+            fakeSocial.createProfile("Player", "orb_classic", 81, 5).getOrThrow()
+            fakeSocial.seedTestPlayer(RawSocialPlayer("u_rank_top_1", "TopOne", "orb_teal", "TW-TOP001", 120, week, 120, 100L))
+            fakeSocial.seedTestPlayer(RawSocialPlayer("u_rank_top_2", "TopTwo", "orb_teal", "TW-TOP002", 100, week, 100, 100L))
+        }
         val today = LocalDate.now().toEpochDay()
 
         composeRule.mainClock.autoAdvance = false
@@ -102,10 +112,10 @@ class MenuModulesUiTest {
                 }
             }
         }
-        pump(16)
+        pump(20)
 
         composeRule.onNodeWithTag("menu_rank_hero").assertIsDisplayed()
-        composeRule.onNodeWithText("#1,200").assertIsDisplayed()
+        composeRule.onNodeWithText("#3").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_challenge_card").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_challenge_send").assertIsDisplayed()
         composeRule.onNodeWithTag("menu_streak_chip").assertIsDisplayed()

@@ -2403,8 +2403,15 @@ class FirebaseSocialBackend(
     override suspend fun removeSquadMember(squadId: String, memberUid: String): Result<Unit> =
         squadsAndChallenges.removeSquadMember(squadId, memberUid)
 
-    override suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> =
-        squadsAndChallenges.createChallenge(score, toUid)
+    override suspend fun findActiveChallengeForFriend(toUid: String): ChallengeRecord? =
+        squadsAndChallenges.findActiveChallengeForFriend(toUid)
+
+    override suspend fun createChallenge(
+        score: Int,
+        toUid: String?,
+        replaceExisting: Boolean
+    ): Result<ChallengeRecord> =
+        squadsAndChallenges.createChallenge(score, toUid, replaceExisting)
 
     override suspend fun createOrReuseChallenge(score: Int): Result<ChallengeRecord> =
         squadsAndChallenges.createOrReuseChallenge(score)
@@ -2417,6 +2424,12 @@ class FirebaseSocialBackend(
 
     override suspend fun startChallengeRun(challenge: ChallengeRecord) =
         squadsAndChallenges.startChallengeRun(challenge)
+
+    override suspend fun consumeChallengeAttemptStart(): Result<Unit> =
+        squadsAndChallenges.consumeChallengeAttemptStart()
+
+    override suspend fun giveUpChallenge(challengeId: String): Result<ChallengeRecord> =
+        squadsAndChallenges.giveUpChallenge(challengeId)
 
     override fun clearActiveChallenge() {
         _activeChallenge.value = null

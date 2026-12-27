@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +119,7 @@ fun SkinsScreen(
         .collectAsStateWithLifecycle(initialValue = GameSettings())
     var confirmBuySkin by remember { mutableStateOf<OrbSkin?>(null) }
     var shortfallSkin by remember { mutableStateOf<OrbSkin?>(null) }
+    var studioExpanded by rememberSaveable { mutableStateOf(false) }
     var isStarted by remember { mutableStateOf(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { isStarted = true }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isStarted = false }
@@ -261,6 +263,8 @@ fun SkinsScreen(
                     CustomColorStudioCard(
                         settings = settings,
                         equippedSkin = equippedSkin,
+                        expanded = studioExpanded,
+                        onToggleExpanded = { studioExpanded = !studioExpanded },
                         onUpdateSettings = { transform ->
                             scope.launch { container.settingsRepository.update(transform) }
                         },
@@ -431,11 +435,12 @@ fun SkinsScreen(
 private fun CustomColorStudioCard(
     settings: GameSettings,
     equippedSkin: OrbSkin,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     onUpdateSettings: ((GameSettings) -> GameSettings) -> Unit,
     onPlayTap: () -> Unit
 ) {
     val colors = LocalTwinColors.current
-    var expanded by remember { mutableStateOf(settings.customSkinEnabled) }
 
     TwinCard(
         modifier = Modifier
@@ -448,7 +453,7 @@ private fun CustomColorStudioCard(
                 .defaultMinSize(minHeight = 48.dp)
                 .clickable {
                     onPlayTap()
-                    expanded = !expanded
+                    onToggleExpanded()
                 },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically

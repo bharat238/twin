@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -171,15 +172,15 @@ fun TwinButton(
                     role = Role.Button,
                     onClick = onClick
                 )
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = text.uppercase(),
                 style = MaterialTheme.typography.labelLarge,
                 color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2,
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -260,8 +261,7 @@ fun TwinTopBar(
             style = MaterialTheme.typography.headlineMedium,
             color = colors.ink,
             modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 2
         )
         if (trailing != null) {
             Box(contentAlignment = Alignment.CenterEnd, content = trailing)
@@ -288,9 +288,8 @@ fun TwinChip(
             text = text.uppercase(),
             style = MaterialTheme.typography.labelSmall,
             color = textColor,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 2,
+            textAlign = TextAlign.Center
         )
     }
 }

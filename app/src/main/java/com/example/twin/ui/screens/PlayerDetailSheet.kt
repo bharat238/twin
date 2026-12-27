@@ -1,20 +1,34 @@
 package com.example.twin.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,7 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -76,12 +90,45 @@ fun PlayerDetailBottomSheet(
     var actionBusy by remember(targetUid) { mutableStateOf(false) }
     var showBlockConfirm by remember(targetUid) { mutableStateOf(false) }
     var showReportDialog by remember(targetUid) { mutableStateOf(false) }
+    var codeCopied by remember(targetUid) { mutableStateOf(false) }
+    var giftSentToday by remember(targetUid) { mutableStateOf(false) }
+    var pendingReplaceChallenge by remember(targetUid) { mutableStateOf<Pair<ChallengeRecord, PlayerPublicProfile>?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    fun performChallengeSend(player: PlayerPublicProfile, replaceExisting: Boolean) {
+        actionBusy = true
+        actionError = null
+        scope.launch {
+            container.socialBackend.createChallenge(myBestScore, player.uid, replaceExisting = replaceExisting)
+                .onSuccess { rec ->
+                    onChallengeSent(rec, player.name)
+                    onBlockedOrUpdated()
+                    onDismiss()
+                }
+                .onFailure { err ->
+                    actionError = when ((err as? SocialException)?.reason) {
+                        SocialErrorReason.FRIEND_REQUIRED ->
+                            context.getString(R.string.challenge_friend_add_first, player.name)
+                        SocialErrorReason.RATE_LIMITED ->
+                            context.getString(R.string.challenge_toast_rate_limit)
+                        else -> err.message ?: context.getString(R.string.menu_challenge_sub_offline)
+                    }
+                }
+            actionBusy = false
+        }
+    }
 
     LaunchedEffect(targetUid, retryNonce) {
         loading = true
         loadError = null
         container.socialBackend.getPlayerPublicProfile(targetUid)
-            .onSuccess { publicProfile = it }
+            .onSuccess { prof ->
+                publicProfile = prof
+                if (prof.isFriend) {
+                    container.socialBackend.loadSentGiftRecipientUidsToday(forceRefresh = false)
+                        .onSuccess { sentSet -> giftSentToday = prof.uid in sentSet }
+                }
+            }
             .onFailure { err ->
                 loadError = when ((err as? SocialException)?.reason) {
                     SocialErrorReason.NOT_FOUND -> context.getString(R.string.friends_player_gone)
@@ -94,11 +141,15 @@ fun PlayerDetailBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = colors.card
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.75f)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
                 .testTag("player_detail_sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -142,31 +193,61 @@ fun PlayerDetailBottomSheet(
                     val player = publicProfile!!
                     val pendingNow = player.isPendingOutgoing || player.uid in outgoingPendingUids
                     TwinCard(containerColor = colors.laneA) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             OrbAvatarCircle(
                                 orbId = player.avatarOrb,
                                 label = player.name,
-                                size = 54.dp,
+                                size = 72.dp,
                                 desc = player.name
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${player.name} ${CountryUtils.flagEmoji(player.country)}",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("player_detail_name")
-                                )
+                            Text(
+                                text = "${player.name} ${CountryUtils.flagEmoji(player.country)}",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.ink,
+                                maxLines = 2,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_detail_name")
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
                                 Text(
                                     text = "${stringResource(R.string.player_detail_friend_code)}: ${player.friendCode}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.muted,
+                                    maxLines = 1,
                                     modifier = Modifier.testTag("player_detail_code")
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Twin Friend Code", player.friendCode))
+                                        codeCopied = true
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("player_detail_copy_code")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = stringResource(R.string.profile_copy_code),
+                                        tint = colors.ink,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            if (codeCopied) {
+                                Text(
+                                    text = stringResource(R.string.profile_code_copied),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.orbB
                                 )
                             }
                             when {
@@ -182,20 +263,31 @@ fun PlayerDetailBottomSheet(
                         }
                     }
 
-                    TwinCard(
-                        containerColor = colors.bg,
-                        modifier = Modifier.testTag("player_detail_scores")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max)
+                            .testTag("player_detail_scores"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        TwinCard(
+                            containerColor = colors.bg,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text(
                                     text = stringResource(R.string.player_detail_all_time).uppercase(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.muted
+                                    color = colors.muted,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center
                                 )
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = player.best.toString(),
                                     style = MaterialTheme.typography.headlineMedium,
@@ -209,12 +301,25 @@ fun PlayerDetailBottomSheet(
                                     )
                                 }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                        }
+                        TwinCard(
+                            containerColor = colors.bg,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text(
                                     text = stringResource(R.string.player_detail_this_week).uppercase(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.muted
+                                    color = colors.muted,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center
                                 )
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = player.weekBest.toString(),
                                     style = MaterialTheme.typography.headlineMedium,
@@ -254,26 +359,60 @@ fun PlayerDetailBottomSheet(
                                         actionBusy = true
                                         actionError = null
                                         scope.launch {
-                                            container.socialBackend.createChallenge(myBestScore, player.uid)
-                                                .onSuccess { rec ->
-                                                    onChallengeSent(rec, player.name)
+                                            val existing = container.socialBackend.findActiveChallengeForFriend(player.uid)
+                                            if (existing != null && myBestScore > existing.targetScore) {
+                                                actionBusy = false
+                                                pendingReplaceChallenge = existing to player
+                                            } else {
+                                                performChallengeSend(player, replaceExisting = false)
+                                            }
+                                        }
+                                    },
+                                    enabled = !actionBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "player_detail_challenge_button"
+                                )
+                                TwinButton(
+                                    text = if (giftSentToday) {
+                                        stringResource(R.string.gifts_sent_today)
+                                    } else {
+                                        stringResource(R.string.gifts_send_btn)
+                                    },
+                                    onClick = {
+                                        actionBusy = true
+                                        actionError = null
+                                        actionFeedback = null
+                                        scope.launch {
+                                            container.socialBackend.sendGift(player.uid)
+                                                .onSuccess { gift ->
+                                                    giftSentToday = true
+                                                    actionFeedback = context.getString(
+                                                        R.string.gifts_sent_toast,
+                                                        gift.coinAmount,
+                                                        player.name
+                                                    )
                                                     onBlockedOrUpdated()
-                                                    onDismiss()
                                                 }
                                                 .onFailure { err ->
                                                     actionError = when ((err as? SocialException)?.reason) {
-                                                        SocialErrorReason.FRIEND_REQUIRED ->
-                                                            context.getString(R.string.challenge_friend_add_first, player.name)
+                                                        SocialErrorReason.ALREADY_REQUESTED -> {
+                                                            giftSentToday = true
+                                                            context.getString(R.string.gifts_already_sent_today)
+                                                        }
                                                         SocialErrorReason.RATE_LIMITED ->
-                                                            context.getString(R.string.challenge_toast_rate_limit)
+                                                            context.getString(R.string.gifts_daily_limit)
+                                                        SocialErrorReason.FRIEND_REQUIRED ->
+                                                            context.getString(R.string.gifts_mutual_required)
                                                         else -> err.message ?: context.getString(R.string.menu_challenge_sub_offline)
                                                     }
                                                 }
                                             actionBusy = false
                                         }
                                     },
-                                    enabled = !actionBusy,
-                                    testTag = "player_detail_challenge_button"
+                                    style = TwinButtonStyle.SECONDARY,
+                                    enabled = !actionBusy && !giftSentToday,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "player_detail_gift_button"
                                 )
                             }
                             pendingNow -> {
@@ -304,13 +443,16 @@ fun PlayerDetailBottomSheet(
                                         }
                                     },
                                     enabled = !actionBusy,
+                                    modifier = Modifier.fillMaxWidth(),
                                     testTag = "player_detail_add_button"
                                 )
                             }
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             TwinButton(
@@ -318,7 +460,9 @@ fun PlayerDetailBottomSheet(
                                 onClick = { showReportDialog = true },
                                 enabled = !actionBusy,
                                 style = TwinButtonStyle.GHOST,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
                                 testTag = "player_detail_report_button"
                             )
                             TwinButton(
@@ -326,7 +470,9 @@ fun PlayerDetailBottomSheet(
                                 onClick = { showBlockConfirm = true },
                                 enabled = !actionBusy,
                                 style = TwinButtonStyle.GHOST,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
                                 testTag = "player_detail_block_button"
                             )
                         }
@@ -360,6 +506,20 @@ fun PlayerDetailBottomSheet(
                 }
             },
             onDismiss = { showBlockConfirm = false }
+        )
+    }
+
+    pendingReplaceChallenge?.let { (existing, player) ->
+        TwinConfirmDialog(
+            title = stringResource(R.string.challenge_replace_title),
+            body = stringResource(R.string.challenge_replace_body, player.name, existing.targetScore, myBestScore),
+            confirmText = stringResource(R.string.challenge_replace_confirm),
+            dismissText = stringResource(R.string.btn_cancel),
+            onConfirm = {
+                pendingReplaceChallenge = null
+                performChallengeSend(player, replaceExisting = true)
+            },
+            onDismiss = { pendingReplaceChallenge = null }
         )
     }
 

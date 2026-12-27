@@ -314,7 +314,8 @@ data class ActiveChallengeRun(
     val opponentName: String,
     val opponentOrb: String,
     val attemptsUsedBefore: Int,
-    val opponentUid: String? = null
+    val opponentUid: String? = null,
+    val reservedAttemptDocId: String? = null
 )
 
 data class ChallengeAttemptOutcome(

@@ -284,7 +284,8 @@ fun RankHero(
     reducedMotion: Boolean,
     onSignInClick: () -> Unit,
     onRivalClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val colors = LocalTwinColors.current
     val intSpec = if (reducedMotion) snap<Int>() else tween<Int>(durationMillis = 400)
@@ -339,7 +340,11 @@ fun RankHero(
                     )
                     Text(
                         text = "#${NumberFormat.getIntegerInstance().format(animRank)}",
-                        style = MaterialTheme.typography.displayLarge.copy(lineHeight = 46.sp),
+                        style = if (compact) {
+                            MaterialTheme.typography.displayLarge.copy(fontSize = 36.sp, lineHeight = 38.sp)
+                        } else {
+                            MaterialTheme.typography.displayLarge.copy(lineHeight = 46.sp)
+                        },
                         color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -358,8 +363,7 @@ fun RankHero(
                         text = subFull,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 2,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -397,8 +401,7 @@ fun RankHero(
                                 text = stringResource(R.string.menu_rank_signin_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                maxLines = 2,
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -407,7 +410,8 @@ fun RankHero(
                             text = stringResource(R.string.lb_rank_updating),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.muted,
-                            maxLines = 1,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.testTag("menu_rank_updating")
                         )
                     }
@@ -429,8 +433,7 @@ fun RankHero(
                         text = stringResource(R.string.menu_rank_first_line),
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 2,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(4.dp))
@@ -472,8 +475,8 @@ fun RankHero(
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -525,79 +528,15 @@ fun ChallengeFriendCard(
         state !is ChallengeCardState.Locked &&
         state != ChallengeCardState.Offline
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = if (compact) 56.dp else 72.dp)
-            .alpha(if (isLocked) 0.6f else 1f)
-            .clip(shape)
-            .background(colors.card.copy(alpha = 0.85f))
-            .border(2.dp, colors.ink, shape)
-            .combinedClickable(
-                onClick = onCardClick,
-                onLongClick = onLongPress
-            )
-            .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 8.dp)
-            .testTag("menu_challenge_card"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (!compact) {
-            OverlappingMiniOrbs(
-                orbAColor = colors.orbA,
-                orbBColor = colors.orbB,
-                inkColor = colors.ink
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = stringResource(R.string.menu_challenge_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!compact) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("menu_challenge_subtitle")
-                )
-                if (showChooseFriend) {
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(role = Role.Button, onClick = onChooseFriendClick!!)
-                            .padding(vertical = 4.dp)
-                            .testTag("menu_challenge_choose_friend"),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = stringResource(R.string.challenge_choose_friend),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.orbB,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-        val sendBg = when {
-            isLocked -> if (colors.isDark) com.example.twin.ui.theme.TwinTokens.DarkDisabledBg else com.example.twin.ui.theme.TwinTokens.LightDisabledBg
-            else -> colors.orbB
-        }
-        val sendFg = when {
-            isLocked -> if (colors.isDark) com.example.twin.ui.theme.TwinTokens.DarkDisabledFg else com.example.twin.ui.theme.TwinTokens.LightDisabledFg
-            else -> Color.White
-        }
+    val sendBg = when {
+        isLocked -> if (colors.isDark) com.example.twin.ui.theme.TwinTokens.DarkDisabledBg else com.example.twin.ui.theme.TwinTokens.LightDisabledBg
+        else -> colors.orbB
+    }
+    val sendFg = when {
+        isLocked -> if (colors.isDark) com.example.twin.ui.theme.TwinTokens.DarkDisabledFg else com.example.twin.ui.theme.TwinTokens.LightDisabledFg
+        else -> Color.White
+    }
+    val sendButton: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .defaultMinSize(minWidth = 76.dp, minHeight = 48.dp)
@@ -623,6 +562,117 @@ fun ChallengeFriendCard(
                     maxLines = 1
                 )
             }
+        }
+    }
+
+    val cardModifier = modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = if (compact) 56.dp else 72.dp)
+        .alpha(if (isLocked) 0.6f else 1f)
+        .clip(shape)
+        .background(colors.card.copy(alpha = 0.85f))
+        .border(2.dp, colors.ink, shape)
+        .combinedClickable(
+            onClick = onCardClick,
+            onLongClick = onLongPress
+        )
+        .padding(horizontal = 14.dp, vertical = 6.dp)
+        .testTag("menu_challenge_card")
+
+    if (showChooseFriend) {
+        Column(
+            modifier = cardModifier,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OverlappingMiniOrbs(
+                    orbAColor = colors.orbA,
+                    orbBColor = colors.orbB,
+                    inkColor = colors.ink
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.menu_challenge_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                        maxLines = 2
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        maxLines = 2,
+                        modifier = Modifier.testTag("menu_challenge_subtitle")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button, onClick = onChooseFriendClick)
+                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                        .testTag("menu_challenge_choose_friend"),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = stringResource(R.string.challenge_choose_friend),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.orbB,
+                        maxLines = 2
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                sendButton()
+            }
+        }
+    } else {
+        Row(
+            modifier = cardModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!compact) {
+                OverlappingMiniOrbs(
+                    orbAColor = colors.orbA,
+                    orbBColor = colors.orbB,
+                    inkColor = colors.ink
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.menu_challenge_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                    maxLines = 2
+                )
+                if (!compact) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                        maxLines = 2,
+                        modifier = Modifier.testTag("menu_challenge_subtitle")
+                    )
+                }
+            }
+            sendButton()
         }
     }
 }
@@ -667,13 +717,13 @@ fun MenuStreakAndTipStrip(
             .clip(shape)
             .background(colors.card.copy(alpha = 0.45f))
             .border(1.5.dp, colors.ink.copy(alpha = 0.28f), shape)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         if (streak != null) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -693,13 +743,12 @@ fun MenuStreakAndTipStrip(
                         playedCount = streak.playedDaysInWeek
                     )
                 }
-                Spacer(Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.menu_streak_hint),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    textAlign = TextAlign.Center
                 )
             }
         } else if (tipIndex != null) {
@@ -716,7 +765,6 @@ fun MenuStreakAndTipStrip(
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.muted,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("menu_daily_tip"),

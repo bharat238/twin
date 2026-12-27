@@ -293,14 +293,23 @@ class FriendsSquadsChallengesTest {
             assertEquals(c1.id, c2.id)
             assertEquals(c1.code, c2.code)
 
-            // Higher best creates a new challenge; 5 new creations allowed per hour, 6th blocked
+            // Single unclaimed open share-code challenge is reused even when best score changes
             val c3 = backend.createOrReuseChallenge(21).getOrThrow()
-            assertNotEquals(c1.id, c3.id)
-            backend.createOrReuseChallenge(22).getOrThrow()
-            backend.createOrReuseChallenge(23).getOrThrow()
-            backend.createOrReuseChallenge(24).getOrThrow() // 5th new challenge in 1h
-            val sixth = backend.createOrReuseChallenge(25)
+            assertEquals(c1.id, c3.id)
+
+            // 5 new creations allowed per hour (c1 already used 1), 6th blocked
+            backend.deleteChallenge(c1.id).getOrThrow()
+            val c22 = backend.createOrReuseChallenge(22).getOrThrow()
+            backend.deleteChallenge(c22.id).getOrThrow()
+            val c23 = backend.createOrReuseChallenge(23).getOrThrow()
+            backend.deleteChallenge(c23.id).getOrThrow()
+            val c24 = backend.createOrReuseChallenge(24).getOrThrow()
+            backend.deleteChallenge(c24.id).getOrThrow()
+            val c25 = backend.createOrReuseChallenge(25).getOrThrow() // 5th new challenge in 1h
+            backend.deleteChallenge(c25.id).getOrThrow()
+            val sixth = backend.createOrReuseChallenge(26)
             assertEquals(SocialErrorReason.RATE_LIMITED, (sixth.exceptionOrNull() as SocialException).reason)
+            backend.seedChallenge(c1)
 
             // Self accept fails and sends zero friend requests
             val reqBeforeSelf = backend.getAllFriendRequests().size

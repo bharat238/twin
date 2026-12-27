@@ -179,7 +179,9 @@ fun countActionableIncomingChallenges(
         .distinctBy { it.id }
         .count { record ->
             val view = challengeView(record, myUid, nowMs)
-            view.role == ChallengeRole.RECEIVER && view.waitingFor == ChallengeWaitingFor.ME
+            view.role == ChallengeRole.RECEIVER &&
+                view.waitingFor == ChallengeWaitingFor.ME &&
+                view.myBest == null
         }
 }
 

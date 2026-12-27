@@ -67,10 +67,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
@@ -164,6 +168,14 @@ fun CompeteScreen(
 
     var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var refreshNonce by remember { mutableIntStateOf(0) }
+    var didInitialResume by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (!didInitialResume) {
+            didInitialResume = true
+            return@LifecycleEventEffect
+        }
+        refreshNonce++
+    }
     var isRefreshing by remember { mutableStateOf(false) }
     var showCreateProfileSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -581,6 +593,16 @@ private fun FriendsTabBody(
     var reportTargetEntry by remember { mutableStateOf<FriendEntry?>(null) }
     var reportTargetRequest by remember { mutableStateOf<FriendRequest?>(null) }
     var detailTarget by remember { mutableStateOf<Pair<String, FriendRequestSource>?>(null) }
+    var confirmGiveUpChallenge by remember { mutableStateOf<ChallengeRecord?>(null) }
+    var pendingReplaceChallenge by remember { mutableStateOf<Triple<FriendEntry, ChallengeRecord, Int>?>(null) }
+    val liveLocalState by container.socialBackend.localState.collectAsStateWithLifecycle(initialValue = SocialLocalState())
+
+    LaunchedEffect(liveLocalState.challengesCache) {
+        if (liveLocalState.challengesCache.isNotEmpty() || challenges.isNotEmpty()) {
+            challenges = liveLocalState.challengesCache
+            tabCache.challenges = liveLocalState.challengesCache
+        }
+    }
 
     fun mapSocialError(err: Throwable): String {
         return when ((err as? SocialException)?.reason) {
@@ -593,22 +615,12 @@ private fun FriendsTabBody(
         }
     }
 
-    fun triggerFriendChallenge(entry: FriendEntry) {
-        container.audioEngine.playUiTap()
-        if (myBestScore < SocialConfig.CHALLENGE_MIN_SCORE) {
-            scope.launch {
-                snackbarHostState.showSnackbar(
-                    message = context.getString(R.string.challenge_toast_need_score),
-                    duration = SnackbarDuration.Short
-                )
-            }
-            return
-        }
+    fun executeFriendChallenge(entry: FriendEntry, replaceExisting: Boolean) {
         if (challengeBusyUid != null) return
         challengeBusyUid = entry.uid
         actionError = null
         scope.launch {
-            container.socialBackend.createChallenge(myBestScore, entry.uid)
+            container.socialBackend.createChallenge(myBestScore, entry.uid, replaceExisting = replaceExisting)
                 .onSuccess { rec ->
                     onChallengeSent(rec, entry.name)
                     onRefresh()
@@ -625,6 +637,28 @@ private fun FriendsTabBody(
                     snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
                 }
             challengeBusyUid = null
+        }
+    }
+
+    fun triggerFriendChallenge(entry: FriendEntry) {
+        container.audioEngine.playUiTap()
+        if (myBestScore < SocialConfig.CHALLENGE_MIN_SCORE) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    message = context.getString(R.string.challenge_toast_need_score),
+                    duration = SnackbarDuration.Short
+                )
+            }
+            return
+        }
+        if (challengeBusyUid != null) return
+        scope.launch {
+            val existing = container.socialBackend.findActiveChallengeForFriend(entry.uid)
+            if (existing != null && myBestScore > existing.targetScore) {
+                pendingReplaceChallenge = Triple(entry, existing, myBestScore)
+            } else {
+                executeFriendChallenge(entry, replaceExisting = false)
+            }
         }
     }
 
@@ -793,8 +827,16 @@ private fun FriendsTabBody(
     }
     val incomingViews = remember(challengeViews) {
         challengeViews.filter {
-            (it.role == ChallengeRole.RECEIVER || it.role == ChallengeRole.UNCLAIMED_VIEWER) &&
+            ((it.role == ChallengeRole.RECEIVER && it.myBest == null) ||
+                it.role == ChallengeRole.UNCLAIMED_VIEWER) &&
                 it.waitingFor == ChallengeWaitingFor.ME
+        }
+    }
+    val inProgressViews = remember(challengeViews) {
+        challengeViews.filter {
+            it.role == ChallengeRole.RECEIVER &&
+                it.waitingFor == ChallengeWaitingFor.ME &&
+                it.myBest != null
         }
     }
     val sentViews = remember(challengeViews) {
@@ -806,7 +848,8 @@ private fun FriendsTabBody(
     }
     val finishedViews = remember(challengeViews) {
         challengeViews.filter {
-            it.waitingFor == ChallengeWaitingFor.DONE || it.expired
+            (it.waitingFor == ChallengeWaitingFor.DONE || it.expired) &&
+                !(it.record.toUid == null && it.expired)
         }
     }
 
@@ -1644,6 +1687,49 @@ private fun FriendsTabBody(
                                 onStartChallengeRun()
                             }
                         },
+                        onGiveUp = { confirmGiveUpChallenge = view.record },
+                        onShare = { shareChallengeRecord(context, view.record) }
+                    )
+                }
+            }
+        }
+
+        if (inProgressViews.isNotEmpty()) {
+            item(key = "challenges_in_progress_header", contentType = "challenge_subheader") {
+                LazyCardSlice(
+                    edge = LazyCardEdge.MIDDLE,
+                    modifier = itemWidthMod,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.challenge_section_in_progress).uppercase(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.ink,
+                        modifier = Modifier.testTag("challenges_in_progress_header")
+                    )
+                }
+            }
+            itemsIndexed(
+                items = inProgressViews,
+                key = { _, v -> "ch_prog_${v.record.id}" },
+                contentType = { _, _ -> "challenge_row" }
+            ) { _, view ->
+                LazyCardSlice(
+                    edge = LazyCardEdge.MIDDLE,
+                    modifier = itemWidthMod,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp)
+                ) {
+                    ChallengeSummaryRow(
+                        view = view,
+                        friendNamesByUid = friendNamesByUid,
+                        onOpen = { onOpenChallenge(view.record.code) },
+                        onPlayIncoming = {
+                            scope.launch {
+                                container.socialBackend.startChallengeRun(view.record)
+                                onStartChallengeRun()
+                            }
+                        },
+                        onGiveUp = { confirmGiveUpChallenge = view.record },
                         onShare = { shareChallengeRecord(context, view.record) }
                     )
                 }
@@ -1695,6 +1781,7 @@ private fun FriendsTabBody(
                         friendNamesByUid = friendNamesByUid,
                         onOpen = { onOpenChallenge(view.record.code) },
                         onPlayIncoming = {},
+                        onGiveUp = {},
                         onShare = { shareChallengeRecord(context, view.record) }
                     )
                 }
@@ -1752,6 +1839,7 @@ private fun FriendsTabBody(
                         friendNamesByUid = friendNamesByUid,
                         onOpen = { onOpenChallenge(view.record.code) },
                         onPlayIncoming = {},
+                        onGiveUp = {},
                         onShare = { shareChallengeRecord(context, view.record) }
                     )
                 }
@@ -1823,6 +1911,45 @@ private fun FriendsTabBody(
                 }
             },
             onDismiss = { reportTargetRequest = null }
+        )
+    }
+
+    confirmGiveUpChallenge?.let { ch ->
+        TwinConfirmDialog(
+            title = stringResource(R.string.challenge_give_up_title),
+            body = stringResource(R.string.challenge_give_up_body, ch.fromName),
+            confirmText = stringResource(R.string.challenge_give_up),
+            dismissText = stringResource(R.string.btn_cancel),
+            onConfirm = {
+                confirmGiveUpChallenge = null
+                scope.launch {
+                    container.socialBackend.giveUpChallenge(ch.id)
+                        .onSuccess {
+                            onRefresh()
+                        }
+                        .onFailure { err ->
+                            snackbarHostState.showSnackbar(
+                                message = err.message ?: context.getString(R.string.menu_challenge_sub_offline),
+                                duration = SnackbarDuration.Short
+                            )
+                        }
+                }
+            },
+            onDismiss = { confirmGiveUpChallenge = null }
+        )
+    }
+
+    pendingReplaceChallenge?.let { (entry, existing, newTarget) ->
+        TwinConfirmDialog(
+            title = stringResource(R.string.challenge_replace_title),
+            body = stringResource(R.string.challenge_replace_body, entry.name, existing.targetScore, newTarget),
+            confirmText = stringResource(R.string.challenge_replace_confirm),
+            dismissText = stringResource(R.string.btn_cancel),
+            onConfirm = {
+                pendingReplaceChallenge = null
+                executeFriendChallenge(entry, replaceExisting = true)
+            },
+            onDismiss = { pendingReplaceChallenge = null }
         )
     }
 
@@ -2128,6 +2255,7 @@ private fun ChallengeSummaryRow(
     friendNamesByUid: Map<String, String>,
     onOpen: () -> Unit,
     onPlayIncoming: () -> Unit,
+    onGiveUp: () -> Unit,
     onShare: () -> Unit
 ) {
     val colors = LocalTwinColors.current
@@ -2140,44 +2268,13 @@ private fun ChallengeSummaryRow(
         else -> challenge.fromName
     }
     val countdown = WeekClock.formatResetCountdown((challenge.expiresAtMs - now).coerceAtLeast(0L))
-
-    val titleText = when (view.role) {
-        ChallengeRole.SENDER -> {
-            val targetLabel = recipientName ?: challenge.code
-            "$targetLabel · ${stringResource(R.string.challenge_beat_target, challenge.targetScore)}"
-        }
-        else -> "${challenge.fromName} · ${stringResource(R.string.challenge_beat_target, challenge.targetScore)}"
+    val targetText = stringResource(R.string.challenge_target_label, challenge.targetScore)
+    val myBestText = if (view.myBest != null) {
+        stringResource(R.string.challenge_my_best, view.myBest)
+    } else {
+        stringResource(R.string.challenge_my_best_none)
     }
-
-    val subtitleText = when {
-        view.waitingFor == ChallengeWaitingFor.ME -> {
-            val tries = stringResource(R.string.challenge_tries_left_short, view.triesLeft)
-            "$tries · $countdown"
-        }
-        view.waitingFor == ChallengeWaitingFor.THEM -> {
-            val waiting = if (recipientName != null) {
-                stringResource(R.string.challenge_waiting_on_friend, recipientName)
-            } else {
-                stringResource(R.string.challenge_waiting_on_open)
-            }
-            "$waiting · $countdown"
-        }
-        view.waitingFor == ChallengeWaitingFor.DONE -> {
-            val outcomeLabel = when (view.winner) {
-                ChallengeWinner.ME -> stringResource(R.string.challenge_you_won)
-                ChallengeWinner.THEM -> stringResource(R.string.challenge_opponent_won, opponentLabel)
-                ChallengeWinner.TIE -> stringResource(R.string.challenge_tied)
-                ChallengeWinner.NONE -> stringResource(R.string.challenge_expired)
-            }
-            val scoreSummary = if (view.myBest != null && view.theirBest != null) {
-                "${view.myBest} vs ${view.theirBest}"
-            } else {
-                stringResource(R.string.challenge_beat_target, challenge.targetScore)
-            }
-            "$outcomeLabel · $scoreSummary"
-        }
-        else -> stringResource(R.string.challenge_expired)
-    }
+    val triesText = pluralStringResource(R.plurals.challenge_tries_left, view.triesLeft, view.triesLeft)
 
     val rowBg = when {
         view.waitingFor == ChallengeWaitingFor.ME -> colors.laneA.copy(alpha = 0.45f)
@@ -2185,7 +2282,7 @@ private fun ChallengeSummaryRow(
         else -> colors.bg
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
@@ -2195,75 +2292,119 @@ private fun ChallengeSummaryRow(
             .clickable(onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag("challenge_row_${challenge.code}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OrbAvatarCircle(
-            orbId = if (view.role == ChallengeRole.SENDER) challenge.toOrb ?: challenge.fromOrb else challenge.fromOrb,
-            label = opponentLabel,
-            size = 36.dp,
-            desc = opponentLabel
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = titleText,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OrbAvatarCircle(
+                orbId = if (view.role == ChallengeRole.SENDER) challenge.toOrb ?: challenge.fromOrb else challenge.fromOrb,
+                label = opponentLabel,
+                size = 36.dp,
+                desc = opponentLabel
             )
-            Text(
-                text = subtitleText,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = if (view.role == ChallengeRole.SENDER) recipientName ?: challenge.code else challenge.fromName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                    maxLines = 2
+                )
+                Text(
+                    text = "$targetText · $myBestText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    maxLines = 2
+                )
+            }
         }
+
         when {
             view.waitingFor == ChallengeWaitingFor.ME -> {
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onPlayIncoming)
-                        .padding(horizontal = 4.dp)
-                        .testTag("challenge_incoming_play_${challenge.id}"),
-                    contentAlignment = Alignment.Center
+                Text(
+                    text = "$triesText · $countdown",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    maxLines = 2
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TwinChip(
+                    TwinButton(
                         text = stringResource(R.string.btn_play),
-                        containerColor = colors.orbB,
-                        textColor = Color.White
+                        onClick = onPlayIncoming,
+                        style = TwinButtonStyle.SECONDARY,
+                        minHeight = 48.dp,
+                        modifier = Modifier.weight(1f),
+                        testTag = "challenge_incoming_play_${challenge.id}"
+                    )
+                    if (view.role == ChallengeRole.RECEIVER) {
+                        TwinButton(
+                            text = stringResource(R.string.challenge_give_up),
+                            onClick = onGiveUp,
+                            style = TwinButtonStyle.GHOST,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(1f),
+                            testTag = "challenge_incoming_give_up_${challenge.id}"
+                        )
+                    }
+                }
+            }
+            view.waitingFor == ChallengeWaitingFor.THEM -> {
+                val waiting = if (recipientName != null) {
+                    stringResource(R.string.challenge_waiting_on_friend, recipientName)
+                } else {
+                    stringResource(R.string.challenge_waiting_on_open)
+                }
+                Text(
+                    text = "$waiting · $triesText · $countdown",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    maxLines = 2
+                )
+                if (view.role == ChallengeRole.SENDER && challenge.toUid == null && !view.expired) {
+                    TwinButton(
+                        text = stringResource(R.string.btn_share),
+                        onClick = onShare,
+                        style = TwinButtonStyle.GHOST,
+                        minHeight = 48.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "challenge_share_${challenge.code}"
                     )
                 }
             }
-            view.role == ChallengeRole.SENDER && challenge.toUid == null && !view.expired -> {
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onShare)
-                        .padding(horizontal = 4.dp)
-                        .testTag("challenge_share_${challenge.code}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    TwinChip(
-                        text = stringResource(R.string.btn_share),
-                        containerColor = colors.laneB
-                    )
+            view.waitingFor == ChallengeWaitingFor.DONE -> {
+                val outcomeLabel = when (view.winner) {
+                    ChallengeWinner.ME -> stringResource(R.string.challenge_you_won)
+                    ChallengeWinner.THEM -> stringResource(R.string.challenge_opponent_won, opponentLabel)
+                    ChallengeWinner.TIE -> stringResource(R.string.challenge_tied)
+                    ChallengeWinner.NONE -> stringResource(R.string.challenge_expired)
                 }
+                val scoreSummary = if (view.myBest != null && view.theirBest != null) {
+                    "${view.myBest} vs ${view.theirBest}"
+                } else {
+                    targetText
+                }
+                Text(
+                    text = "$outcomeLabel · $scoreSummary",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.ink,
+                    maxLines = 2
+                )
             }
             else -> {
-                val badgeText = when (view.winner) {
-                    ChallengeWinner.ME -> stringResource(R.string.challenge_you_won)
-                    ChallengeWinner.THEM -> opponentLabel
-                    ChallengeWinner.TIE -> stringResource(R.string.challenge_tied)
-                    ChallengeWinner.NONE -> if (view.expired) stringResource(R.string.challenge_expired) else countdown
-                }
-                TwinChip(
-                    text = badgeText,
-                    containerColor = colors.card
+                Text(
+                    text = stringResource(R.string.challenge_expired),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    maxLines = 2
                 )
             }
         }

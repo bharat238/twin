@@ -424,22 +424,38 @@ internal class FirebaseSocialSquadsChallenges(
             ch.fromUid == cur.uid &&
                 ch.toUid == null &&
                 ch.status == ChallengeStatus.OPEN &&
-                ch.targetScore == clamped &&
                 !ch.isExpiredAt(now)
         }
-        if (cachedMatch != null) {
-            // Confirm on server if reachable that it is still unclaimed & unexpired
-            val uid = ensureAuthUid().getOrNull()
-            if (uid != null) {
-                val remote = runCatching {
-                    dbProvider().collection("challenges").document(cachedMatch.id).get().await()
-                }.getOrNull()
-                if (remote != null && remote.exists()) {
-                    val rec = remote.toChallengeRecordWithAttempts(emptyList(), now)
-                    if (rec.toUid == null && rec.status == ChallengeStatus.OPEN && !rec.isExpiredAt(now)) {
-                        return@withContext Result.success(rec)
-                    }
+        val uidForLookup = ensureAuthUid().getOrNull()
+        if (cachedMatch != null && uidForLookup != null) {
+            val remote = runCatching {
+                dbProvider().collection("challenges").document(cachedMatch.id).get().await()
+            }.getOrNull()
+            if (remote != null && remote.exists()) {
+                val rec = remote.toChallengeRecordWithAttempts(emptyList(), now)
+                if (rec.toUid == null && rec.status == ChallengeStatus.OPEN && !rec.isExpiredAt(now)) {
+                    return@withContext Result.success(rec)
                 }
+            }
+        } else if (uidForLookup != null) {
+            val remoteOpen = runCatching {
+                dbProvider().collection("challenges")
+                    .whereEqualTo("fromUid", uidForLookup)
+                    .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                    .limit(20)
+                    .get()
+                    .await()
+                    .documents
+                    .map { it.toChallengeRecordWithAttempts(emptyList(), now) }
+                    .firstOrNull { ch ->
+                        ch.toUid == null && ch.status == ChallengeStatus.OPEN && !ch.isExpiredAt(now)
+                    }
+            }.getOrNull()
+            if (remoteOpen != null) {
+                store.update { state ->
+                    state.copy(challengesCache = listOf(remoteOpen) + state.challengesCache.filterNot { it.id == remoteOpen.id })
+                }
+                return@withContext Result.success(remoteOpen)
             }
         }
 
@@ -450,10 +466,54 @@ internal class FirebaseSocialSquadsChallenges(
                 SocialException(SocialErrorReason.RATE_LIMITED, "Too many challenges. Try again later")
             )
         }
-        createChallenge(clamped, null)
+        createChallenge(clamped, null, replaceExisting = false)
     }
 
-    suspend fun createChallenge(score: Int, toUid: String?): Result<ChallengeRecord> = withContext(Dispatchers.IO) {
+    suspend fun findActiveChallengeForFriend(toUid: String): ChallengeRecord? = withContext(Dispatchers.IO) {
+        val cur = store.current()
+        if (!cur.hasProfile() || toUid.isBlank()) return@withContext null
+        val now = System.currentTimeMillis()
+        val cached = cur.challengesCache
+            .filter { ch ->
+                ch.fromUid == cur.uid &&
+                    ch.toUid == toUid &&
+                    ch.status != ChallengeStatus.DONE &&
+                    !ch.isExpiredAt(now) &&
+                    ch.attemptsRemainingFor(toUid) > 0 &&
+                    !ch.hasBeatenTarget(toUid)
+            }
+            .maxByOrNull { it.createdAtMs }
+        if (cached != null) {
+            val uid = ensureAuthUid().getOrNull()
+            if (uid != null) {
+                val remote = runCatching {
+                    val chRef = dbProvider().collection("challenges").document(cached.id)
+                    val snap = chRef.get().await()
+                    if (!snap.exists()) null else {
+                        val attemptDocs = runCatching {
+                            chRef.collection("attempts").limit(10).get().await().documents
+                        }.getOrDefault(emptyList())
+                        snap.toChallengeRecordWithAttempts(attemptDocs, now)
+                    }
+                }.getOrNull()
+                if (remote != null) {
+                    val stillActive = remote.status != ChallengeStatus.DONE &&
+                        !remote.isExpiredAt(now) &&
+                        remote.attemptsRemainingFor(toUid) > 0 &&
+                        !remote.hasBeatenTarget(toUid)
+                    return@withContext if (stillActive) remote else null
+                }
+            }
+            return@withContext cached
+        }
+        null
+    }
+
+    suspend fun createChallenge(
+        score: Int,
+        toUid: String?,
+        replaceExisting: Boolean = false
+    ): Result<ChallengeRecord> = withContext(Dispatchers.IO) {
         val cur = store.current()
         if (!cur.hasProfile()) {
             return@withContext Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
@@ -479,6 +539,13 @@ internal class FirebaseSocialSquadsChallenges(
                 return@withContext Result.failure(
                     SocialException(SocialErrorReason.FRIEND_REQUIRED, "Add as friend first or share a link")
                 )
+            }
+            val existing = findActiveChallengeForFriend(targetUid)
+            if (existing != null) {
+                if (clamped <= existing.targetScore || !replaceExisting) {
+                    return@withContext Result.success(existing)
+                }
+                deleteChallenge(existing.id)
             }
         }
         val now = System.currentTimeMillis()
@@ -688,6 +755,111 @@ internal class FirebaseSocialSquadsChallenges(
         )
     }
 
+    suspend fun consumeChallengeAttemptStart(): Result<Unit> = withContext(Dispatchers.IO) {
+        val active = activeChallengeState.value ?: return@withContext Result.success(Unit)
+        if (active.reservedAttemptDocId != null) return@withContext Result.success(Unit)
+        val cur = store.current()
+        val uid = ensureAuthUid().getOrElse { return@withContext Result.failure(it) }
+        val firestore = dbProvider()
+        val now = System.currentTimeMillis()
+        return@withContext runCatching {
+            val chRef = firestore.collection("challenges").document(active.challengeId)
+            val snap = chRef.get().await()
+            if (!snap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
+            val attemptDocs = chRef.collection("attempts").limit(10).get().await().documents
+            val rec = snap.toChallengeRecordWithAttempts(attemptDocs, now)
+            if (rec.isExpiredAt(now)) throw SocialException(SocialErrorReason.EXPIRED, "Challenge expired")
+            if (rec.status == ChallengeStatus.DONE) {
+                throw SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "Challenge finished")
+            }
+            val existingIds = attemptDocs.map { it.id }.toSet()
+            val nextSlot = (1..SocialConfig.CHALLENGE_MAX_ATTEMPTS)
+                .firstOrNull { "${uid}_$it" !in existingIds }
+                ?: throw SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left")
+            val attemptDocId = "${uid}_$nextSlot"
+            chRef.collection("attempts").document(attemptDocId).set(
+                mapOf("uid" to uid, "score" to 0, "atMs" to now)
+            ).await()
+            if (uid == rec.toUid && (rec.toName == null || rec.status != ChallengeStatus.ACCEPTED)) {
+                runCatching {
+                    chRef.update(
+                        mapOf(
+                            "toName" to cur.nickname,
+                            "toOrb" to cur.avatarOrb,
+                            "status" to ChallengeStatus.ACCEPTED.name
+                        )
+                    ).await()
+                }
+            }
+            val prev = rec.attemptsFor(uid)
+            val prevTimes = rec.attemptTimesFor(uid)
+            val updatedRec = rec.copy(
+                toName = if (uid == rec.toUid) cur.nickname else rec.toName,
+                toOrb = if (uid == rec.toUid) cur.avatarOrb else rec.toOrb,
+                status = if (uid == rec.toUid) ChallengeStatus.ACCEPTED else rec.status,
+                attemptsByUid = rec.attemptsByUid + (uid to (prev + 0)),
+                attemptTimestampsByUid = rec.attemptTimestampsByUid + (uid to (prevTimes + now))
+            )
+            val nextCache = listOf(updatedRec) + cur.challengesCache.filterNot { c -> c.id == updatedRec.id }
+            store.update {
+                it.copy(challengesCache = listOf(updatedRec) + it.challengesCache.filterNot { c -> c.id == updatedRec.id })
+            }
+            incomingChallengeCountState.value = countActionableIncomingChallenges(nextCache, uid, now)
+            activeChallengeState.value = active.copy(reservedAttemptDocId = attemptDocId)
+            Unit
+        }.onFailure { err ->
+            onError(err)
+            crashReporter?.recordNonFatal(err)
+        }
+    }
+
+    suspend fun giveUpChallenge(challengeId: String): Result<ChallengeRecord> = withContext(Dispatchers.IO) {
+        val cur = store.current()
+        if (!cur.hasProfile()) {
+            return@withContext Result.failure(SocialException(SocialErrorReason.PROFILE_REQUIRED, "Create profile first"))
+        }
+        val uid = ensureAuthUid().getOrElse { return@withContext Result.failure(it) }
+        val firestore = dbProvider()
+        val now = System.currentTimeMillis()
+        return@withContext runCatching {
+            val chRef = firestore.collection("challenges").document(challengeId)
+            val snap = chRef.get().await()
+            if (!snap.exists()) throw SocialException(SocialErrorReason.NOT_FOUND, "Challenge not found")
+            val attemptDocs = runCatching {
+                chRef.collection("attempts").limit(10).get().await().documents
+            }.getOrDefault(emptyList())
+            val rec = snap.toChallengeRecordWithAttempts(attemptDocs, now)
+            if (rec.isExpiredAt(now)) throw SocialException(SocialErrorReason.EXPIRED, "Challenge expired")
+            if (rec.fromUid == uid || rec.toUid != uid) {
+                throw SocialException(SocialErrorReason.PERMISSION_DENIED, "Only recipient can give up")
+            }
+            chRef.update(
+                mapOf(
+                    "toName" to cur.nickname,
+                    "toOrb" to cur.avatarOrb,
+                    "status" to ChallengeStatus.DONE.name
+                )
+            ).await()
+            val updated = rec.copy(
+                toName = cur.nickname,
+                toOrb = cur.avatarOrb,
+                status = ChallengeStatus.DONE
+            )
+            val nextCache = listOf(updated) + cur.challengesCache.filterNot { c -> c.id == challengeId }
+            store.update {
+                it.copy(challengesCache = listOf(updated) + it.challengesCache.filterNot { c -> c.id == challengeId })
+            }
+            incomingChallengeCountState.value = countActionableIncomingChallenges(nextCache, uid, now)
+            if (activeChallengeState.value?.challengeId == challengeId) {
+                activeChallengeState.value = null
+            }
+            updated
+        }.onFailure { err ->
+            onError(err)
+            crashReporter?.recordNonFatal(err)
+        }
+    }
+
     suspend fun recordChallengeAttempt(score: Int): Result<ChallengeAttemptOutcome?> = withContext(Dispatchers.IO) {
         val active = activeChallengeState.value ?: return@withContext Result.success(null)
         val cur = store.current()
@@ -704,22 +876,53 @@ internal class FirebaseSocialSquadsChallenges(
             val rec = snap.toChallengeRecordWithAttempts(attemptDocs, now)
             if (rec.isExpiredAt(now)) throw SocialException(SocialErrorReason.EXPIRED, "Challenge expired")
             val prev = rec.attemptsFor(uid)
-            if (prev.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
-                throw SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left")
+            val reservedId = active.reservedAttemptDocId
+            val reservedDoc = reservedId?.let { id -> attemptDocs.firstOrNull { it.id == id } }
+            val usedReservedSlot = reservedId != null &&
+                reservedDoc != null &&
+                reservedDoc.getString("uid") == uid &&
+                (reservedDoc.getLong("score") ?: -1L) == 0L
+
+            val nextAttempts: List<Int>
+            val nextTimes: List<Long>
+            if (usedReservedSlot && reservedId != null) {
+                chRef.collection("attempts").document(reservedId).update(
+                    mapOf(
+                        "uid" to uid,
+                        "score" to clamped,
+                        "atMs" to now
+                    )
+                ).await()
+                val refreshedDocs = runCatching {
+                    chRef.collection("attempts").limit(10).get().await().documents
+                }.getOrNull()
+                if (refreshedDocs != null) {
+                    val (parsedScores, parsedTimes) = parseAttemptDocs(refreshedDocs)
+                    nextAttempts = parsedScores[uid].orEmpty()
+                    nextTimes = parsedTimes[uid].orEmpty()
+                } else {
+                    val replaceIdx = prev.indexOfFirst { it == 0 }
+                    nextAttempts = if (replaceIdx >= 0) prev.toMutableList().apply { set(replaceIdx, clamped) } else prev + clamped
+                    val pt = rec.attemptTimesFor(uid)
+                    nextTimes = if (replaceIdx in pt.indices) pt.toMutableList().apply { set(replaceIdx, now) } else pt + now
+                }
+            } else {
+                if (prev.size >= SocialConfig.CHALLENGE_MAX_ATTEMPTS) {
+                    throw SocialException(SocialErrorReason.NO_ATTEMPTS_LEFT, "No attempts left")
+                }
+                val nextIndex = prev.size + 1
+                val attemptDocId = "${uid}_$nextIndex"
+                chRef.collection("attempts").document(attemptDocId).set(
+                    mapOf(
+                        "uid" to uid,
+                        "score" to clamped,
+                        "atMs" to now
+                    )
+                ).await()
+                nextAttempts = prev + clamped
+                nextTimes = rec.attemptTimesFor(uid) + now
             }
 
-            val nextIndex = prev.size + 1
-            val attemptDocId = "${uid}_$nextIndex"
-            chRef.collection("attempts").document(attemptDocId).set(
-                mapOf(
-                    "uid" to uid,
-                    "score" to clamped,
-                    "atMs" to now
-                )
-            ).await()
-
-            val nextAttempts = prev + clamped
-            val nextTimes = rec.attemptTimesFor(uid) + now
             val bestAttempt = nextAttempts.maxOrNull() ?: clamped
             val won = clamped > rec.targetScore || bestAttempt > rec.targetScore
             val left = (SocialConfig.CHALLENGE_MAX_ATTEMPTS - nextAttempts.size).coerceAtLeast(0)
